@@ -1,0 +1,49 @@
+name: recon-validate
+
+# CI for the office-map recon manifests in this repo (apps/recon*.yaml): schema-validate them offline and syntax-
+# check the generated engine scripts inside the ConfigMap. Read-only: never talks to the cluster (Flux applies
+# apps/ on its own). See .agents/skills/recon-splat-jobs/SKILL.md.
+
+on:
+  push:
+    branches: [main]
+    paths: ['apps/recon*.yaml', '.github/workflows/recon-validate.yaml']
+  pull_request:
+    paths: ['apps/recon*.yaml', '.github/workflows/recon-validate.yaml']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  validate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7.0.1
+
+      - name: Install kubeconform v0.8.0 (sha256-pinned)
+        run: |
+          curl -sSfL -o /tmp/kc.tgz https://github.com/yannh/kubeconform/releases/download/v0.8.0/kubeconform-linux-amd64.tar.gz
+          echo "9bc2bffbf71f261128533edaf912153948b7ff238f9a531ae6d34466ec287883  /tmp/kc.tgz" | sha256sum -c -
+          tar -xzf /tmp/kc.tgz -C /usr/local/bin kubeconform
+
+      - name: Schema-validate apps/recon*.yaml
+        run: kubeconform -strict -summary -kubernetes-version 1.34.0 apps/recon*.yaml
+
+      - name: Jobs never set ttlSecondsAfterFinished (Flux would recreate them)
+        run: |
+          ! grep -nE '^[[:space:]]+ttlSecondsAfterFinished:' apps/recon-jobs.yaml
+
+      - name: Syntax-check the scripts shipped in the recon-scripts ConfigMap
+        run: |
+          mkdir -p /tmp/scripts
+          python3 - <<'PY'
+          import yaml
+          cm = next(d for d in yaml.safe_load_all(open("apps/recon-scripts.yaml")) if d and d.get("kind") == "ConfigMap")
+          for name, body in cm["data"].items():
+              open(f"/tmp/scripts/{name}", "w").write(body)
+              print("extracted", name)
+          PY
+          for f in /tmp/scripts/*.sh; do bash -n "$f" && echo "ok $f"; done
+          python3 -m py_compile /tmp/scripts/*.py && echo "python ok"
