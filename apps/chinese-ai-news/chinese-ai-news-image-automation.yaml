@@ -1,0 +1,61 @@
+# Chinese AI News — Flux image automation (tracks the latest green main build).
+# CI (dbirks/chinese-ai-news .github/workflows/ci.yml) publishes a moving :main tag after tests pass;
+# the policy elects `main` and reflects its digest, so every green push to main rolls out.
+# Private package: scans with communication-ghcr-pull (read:packages PAT); pushes via the
+# flux-image-automation read-write deploy key (see .agents/skills/flux-image-automation).
+---
+apiVersion: image.toolkit.fluxcd.io/v1
+kind: ImageRepository
+metadata:
+  name: chinese-ai-news
+  namespace: flux-system
+spec:
+  image: ghcr.io/dbirks/chinese-ai-news
+  interval: 5m0s
+  secretRef:
+    name: communication-ghcr-pull
+---
+apiVersion: image.toolkit.fluxcd.io/v1
+kind: ImagePolicy
+metadata:
+  name: chinese-ai-news
+  namespace: flux-system
+spec:
+  imageRepositoryRef:
+    name: chinese-ai-news
+  filterTags:
+    pattern: '^main$'
+  policy:
+    alphabetical:
+      order: asc
+  digestReflectionPolicy: Always
+  interval: 5m0s
+---
+apiVersion: image.toolkit.fluxcd.io/v1
+kind: ImageUpdateAutomation
+metadata:
+  name: chinese-ai-news
+  namespace: flux-system
+spec:
+  interval: 5m0s
+  sourceRef:
+    kind: GitRepository
+    name: flux-image-automation
+  git:
+    checkout:
+      ref:
+        branch: main
+    commit:
+      author:
+        name: fluxcdbot
+        email: fluxcdbot@users.noreply.github.com
+      messageTemplate: |
+        chore(images): bump chinese-ai-news to latest main
+
+        {{ range .Changed.Changes -}}
+        - {{ .OldValue }} -> {{ .NewValue }}
+        {{ end -}}
+    push:
+      branch: main
+  update:
+    path: ./apps/chinese-ai-news
