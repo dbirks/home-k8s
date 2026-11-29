@@ -1,0 +1,63 @@
+# Chinese AI News — nightly database backup (cain backup dump: portable gzip COPY format, no pg_dump version coupling).
+# Writes to its own PVC, keeps 14 days. Restore: `cain backup restore <file>` into an empty database (docs/RUNBOOK.md).
+# Dumps contain fetched article text: keep them private; the PVC never leaves the cluster.
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: chinese-ai-news-backups
+  namespace: default
+spec:
+  accessModes: [ReadWriteOnce]
+  storageClassName: local-path
+  resources: {requests: {storage: 5Gi}}
+---
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: chinese-ai-news-backup
+  namespace: default
+spec:
+  schedule: "30 3 * * *"
+  concurrencyPolicy: Forbid
+  successfulJobsHistoryLimit: 3
+  failedJobsHistoryLimit: 3
+  jobTemplate:
+    spec:
+      backoffLimit: 2
+      template:
+        spec:
+          restartPolicy: OnFailure
+          enableServiceLinks: false
+          imagePullSecrets:
+            - name: market-agent-ghcr-pull
+          securityContext:
+            runAsNonRoot: true
+            runAsUser: 10001
+            fsGroup: 10001
+            seccompProfile: {type: RuntimeDefault}
+          containers:
+            - name: backup
+              image: ghcr.io/dbirks/chinese-ai-news:main # {"$imagepolicy": "flux-system:chinese-ai-news"}
+              command:
+                - sh
+                - -c
+                - |
+                  set -e
+                  f=/backups/cain-$(date -u +%Y%m%dT%H%M%SZ).cainbak.gz
+                  cain backup dump "$f" --json
+                  find /backups -name 'cain-*.cainbak.gz' -mtime +14 -delete
+                  ls -la /backups
+              envFrom:
+                - secretRef: {name: chinese-ai-news-secrets}
+              resources:
+                requests: {cpu: 50m, memory: 128Mi}
+                limits: {memory: 512Mi}
+              securityContext:
+                allowPrivilegeEscalation: false
+                capabilities: {drop: [ALL]}
+              volumeMounts:
+                - {name: backups, mountPath: /backups}
+          volumes:
+            - name: backups
+              persistentVolumeClaim: {claimName: chinese-ai-news-backups}
