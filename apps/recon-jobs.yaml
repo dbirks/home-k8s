@@ -5,7 +5,7 @@
 ---
 apiVersion: batch/v1
 kind: Job
-metadata: { name: recon-truck-t1-n-build, namespace: default, labels: { app: recon, recon/engine: t1 } }
+metadata: { name: recon-truck-t1-n-smoke, namespace: default, labels: { app: recon, recon/engine: t1 } }
 spec:
   backoffLimit: 0
   activeDeadlineSeconds: 9000
@@ -13,6 +13,7 @@ spec:
     metadata: { labels: { app: recon, recon/engine: t1, recon/run: run_truck_t1_n } }
     spec:
       restartPolicy: Never
+      runtimeClassName: nvidia
       nodeSelector: { kubernetes.io/hostname: talos-8me-tcy }
       initContainers:
         - name: wait-prep
@@ -27,7 +28,7 @@ spec:
           env:
             - { name: RUN_ID, value: run_truck_t1_n }
             - { name: ENGINE, value: t1 }
-            - { name: MODE, value: build }
+            - { name: MODE, value: train }
             - { name: CAPTURE, value: cap_tnt_truck }
             - { name: STEPS, value: "7000" }
             - { name: TORCH_CUDA_ARCH_LIST, value: "12.0" }
@@ -40,7 +41,7 @@ spec:
             - { name: HOME, value: /data/cache/recon/home }
           resources:
             requests: { cpu: "4", memory: 5Gi }
-            limits: { memory: 12Gi }
+            limits: { memory: 12Gi, nvidia.com/gpu: "1", nvidia.com/gpumem: "10000" }
           volumeMounts:
             - { name: data, mountPath: /data }
             - { name: scripts, mountPath: /scripts }
