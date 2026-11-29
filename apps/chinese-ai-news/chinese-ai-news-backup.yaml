@@ -1,7 +1,3 @@
-# Chinese AI News — nightly database backup (cain backup dump: portable gzip COPY format, no pg_dump version coupling).
-# Writes to its own PVC, keeps 14 days. Restore: `cain backup restore <file>` into an empty database (docs/RUNBOOK.md).
-# Dumps contain fetched article text: keep them private; the PVC never leaves the cluster.
----
 apiVersion: v1
 kind: PersistentVolumeClaim
 metadata:
@@ -38,7 +34,7 @@ spec:
             seccompProfile: {type: RuntimeDefault}
           containers:
             - name: backup
-              image: ghcr.io/dbirks/chinese-ai-news:main # {"$imagepolicy": "flux-system:chinese-ai-news"}
+              image: ghcr.io/dbirks/chinese-ai-news:main@sha256:f1a46e99572babcf4040aa611061e3bf9491772040f0d2edd56e22fb1efca9e1 # {"$imagepolicy": "flux-system:chinese-ai-news"}
               command:
                 - sh
                 - -c
