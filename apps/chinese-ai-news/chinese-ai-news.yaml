@@ -80,13 +80,13 @@ spec:
       initContainers:
         # Idempotent: migrations + source registry sync + glossary seed.
         - name: bootstrap
-          image: ghcr.io/dbirks/chinese-ai-news:main@sha256:d5f0f0e8e5e8c5f17236f9b19192b603ac295bf954d0cf8428c18dafe3d80d4c # {"$imagepolicy": "flux-system:chinese-ai-news"}
+          image: ghcr.io/dbirks/chinese-ai-news:main@sha256:23d696a6dd0a44e51ec4d29f674ede997dfd679fc3cbf4ed453003ff980c11d6 # {"$imagepolicy": "flux-system:chinese-ai-news"}
           command: [cain, bootstrap]
           envFrom:
             - secretRef: {name: chinese-ai-news-secrets}
       containers:
         - name: api
-          image: ghcr.io/dbirks/chinese-ai-news:main@sha256:d5f0f0e8e5e8c5f17236f9b19192b603ac295bf954d0cf8428c18dafe3d80d4c # {"$imagepolicy": "flux-system:chinese-ai-news"}
+          image: ghcr.io/dbirks/chinese-ai-news:main@sha256:23d696a6dd0a44e51ec4d29f674ede997dfd679fc3cbf4ed453003ff980c11d6 # {"$imagepolicy": "flux-system:chinese-ai-news"}
           command: [cain, api, --host, 0.0.0.0, --port, "8000"]
           ports:
             - {containerPort: 8000, name: http}
@@ -134,7 +134,7 @@ spec:
         seccompProfile: {type: RuntimeDefault}
       containers:
         - name: worker
-          image: ghcr.io/dbirks/chinese-ai-news:main@sha256:d5f0f0e8e5e8c5f17236f9b19192b603ac295bf954d0cf8428c18dafe3d80d4c # {"$imagepolicy": "flux-system:chinese-ai-news"}
+          image: ghcr.io/dbirks/chinese-ai-news:main@sha256:23d696a6dd0a44e51ec4d29f674ede997dfd679fc3cbf4ed453003ff980c11d6 # {"$imagepolicy": "flux-system:chinese-ai-news"}
           command: [cain, worker]
           envFrom:
             - secretRef: {name: chinese-ai-news-secrets}
