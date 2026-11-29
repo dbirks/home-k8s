@@ -551,6 +551,15 @@ data:
         if [ -f "$RECON_VCPKG_ROOT/.git/shallow" ]; then git -C "$RECON_VCPKG_ROOT" fetch -q --unshallow; fi
       fi
       cp "/scripts/$id-setup.sh" "$D/setup.sh"; cp "/scripts/$id-train.sh" "$D/train.sh"; chmod +x "$D"/*.sh
+      if [ "$MODE" = build ]; then  # CPU-only Job: compile the engine into the PVC cache, no GPU held
+        local attempt
+        for attempt in 1 2 3 4; do
+          RECON_DIR=$D RECON_CACHE=$CACHE bash "$D/setup.sh" 2>&1 | tee "$RUN/logs/build.log" && { echo "RECON_RESULT {\"ok\":true,\"build\":\"$id\"}"; exit 0; }
+          grep -qE "Couldn't resolve host|Could not resolve host|Temporary failure in name resolution" "$RUN/logs/build.log" || break
+          echo "-- build attempt $attempt hit a DNS failure; retrying in 30 s"; sleep 30
+        done
+        echo "FATAL: $id build failed"; exit 7
+      fi
       # In-cluster DNS lookups of github.com fail intermittently (measured twice for T1); vcpkg calls that
       # non-transient and stops. Retry only network failures, a bounded number of times — finished packages are in
       # the PVC binary cache, so each attempt resumes.
@@ -649,7 +658,8 @@ data:
         -DCMAKE_TOOLCHAIN_FILE="${VCPKG_ROOT}/scripts/buildsystems/vcpkg.cmake" \
         -DCMAKE_CUDA_COMPILER="${CUDA_PATH}/bin/nvcc" \
         -DCMAKE_CUDA_ARCHITECTURES="${TORCH_CUDA_ARCH_LIST//./}" \
-        -DVCPKG_MANIFEST_MODE=ON
+        -DVCPKG_MANIFEST_MODE=ON \
+        -DLFS_VCPKG_CLEAN_AFTER_BUILD=ON  # vcpkg build trees otherwise exhaust a CI runner's disk
       cmake --build "${PREFIX}/build" --target LichtFeld-Studio -j "${MAX_JOBS:-4}"
       find "${PREFIX}/build" -name LichtFeld-Studio -type f -exec cp -f {} "${BIN}" \;
       [[ -x "${BIN}" ]] || { echo "t1 build produced no LichtFeld-Studio binary" >&2; exit 1; }
