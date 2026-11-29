@@ -5,12 +5,12 @@
 ---
 apiVersion: batch/v1
 kind: Job
-metadata: { name: recon-truck-t1-m-build, namespace: default, labels: { app: recon, recon/engine: t1 } }
+metadata: { name: recon-truck-t1-n-build, namespace: default, labels: { app: recon, recon/engine: t1 } }
 spec:
   backoffLimit: 0
   activeDeadlineSeconds: 9000
   template:
-    metadata: { labels: { app: recon, recon/engine: t1, recon/run: run_truck_t1_m } }
+    metadata: { labels: { app: recon, recon/engine: t1, recon/run: run_truck_t1_n } }
     spec:
       restartPolicy: Never
       nodeSelector: { kubernetes.io/hostname: talos-8me-tcy }
@@ -25,7 +25,7 @@ spec:
           image: pytorch/pytorch:2.7.1-cuda12.8-cudnn9-devel@sha256:3d614dfd422b7e43647491cbf07d6acc516c032fc49c594a94afdebd52552fb9
           command: [bash, /scripts/run_engine.sh]
           env:
-            - { name: RUN_ID, value: run_truck_t1_m }
+            - { name: RUN_ID, value: run_truck_t1_n }
             - { name: ENGINE, value: t1 }
             - { name: MODE, value: build }
             - { name: CAPTURE, value: cap_tnt_truck }

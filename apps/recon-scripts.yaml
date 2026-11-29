@@ -654,6 +654,12 @@ data:
       # Measured 2026-11-28: without an explicit toolchain the build looked for vcpkg under the script dir, and
       # "12.0" must become CMake's "120" (not "12").
       export VCPKG_ROOT="${RECON_VCPKG_ROOT:-$(dirname "$(command -v vcpkg)")}"
+      # A cached build tree keeps its first compiler even when CC/CXX change (measured: GCC 11 stuck after the switch
+      # to GCC 14, "fatal error: format"). Drop the CMake cache, keep vcpkg_installed, when the compiler differs.
+      if [[ -f "${PREFIX}/build/CMakeCache.txt" ]] && ! grep -q "CMAKE_CXX_COMPILER:[A-Z]*=.*${CXX:-c++}\$" "${PREFIX}/build/CMakeCache.txt"; then
+        echo "t1: compiler changed to ${CXX:-default}; resetting the CMake cache"
+        rm -rf "${PREFIX}/build/CMakeCache.txt" "${PREFIX}/build/CMakeFiles"
+      fi
       cmake -S "${SRC}" -B "${PREFIX}/build" -G Ninja -DCMAKE_BUILD_TYPE=Release \
         -DCMAKE_TOOLCHAIN_FILE="${VCPKG_ROOT}/scripts/buildsystems/vcpkg.cmake" \
         -DCMAKE_CUDA_COMPILER="${CUDA_PATH}/bin/nvcc" \
