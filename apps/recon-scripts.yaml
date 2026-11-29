@@ -686,6 +686,10 @@ data:
     PIN="${RECON_T1_PIN:-v0.5.4.3}"
     PREFIX="${RECON_CACHE:-/data/cache/recon}/t1/${PIN}"
     BIN="${PREFIX}/bin/LichtFeld-Studio"
+    # The binary links LichtFeld's own shared libraries (liblfs_*.so) that stay in the build tree (measured: exit 127,
+    # "liblfs_mcp.so: cannot open shared object file"). Put every build-tree library dir on the loader path.
+    LFS_LIBS="$(find "${PREFIX}/build" -name '*.so*' -type f -printf '%h\n' 2>/dev/null | sort -u | tr '\n' ':')"
+    export LD_LIBRARY_PATH="${LFS_LIBS}${PREFIX}/build/vcpkg_installed/x64-linux/lib:${LD_LIBRARY_PATH:-}"
     WORK="$(mktemp -d "${TMPDIR:-/tmp}/recon-t1-XXXXXX")"
     START=$(date +%s)
 
