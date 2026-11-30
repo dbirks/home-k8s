@@ -93,7 +93,7 @@ spec:
           envFrom:
             - secretRef: {name: chinese-ai-news-secrets}
           env:
-            - {name: CAIN_PUBLIC_BASE_URL, value: "https://chinese-ai-news.beluga-wyvern.ts.net"}
+            - {name: CAIN_PUBLIC_BASE_URL, value: "https://chinese-ai.news"}   # public via Cloudflare Tunnel (#172); admin stays tailnet-only
           readinessProbe:
             httpGet: {path: /api/health, port: http}
             periodSeconds: 15
