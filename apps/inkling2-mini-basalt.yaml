@@ -89,7 +89,7 @@ metadata:
   labels:
     app.kubernetes.io/name: inkling-2-mini
 spec:
-  replicas: 1                     # LIVE 2026-11-22 (Strata lab 2026-11-22 lost on every axis: apps/inkling2-mini-strata.yaml.hold)
+  replicas: 0                     # PARKED 2026-11-30: 5090 lent to Qwen-Image-2.1 (#173). Was LIVE 2026-11-22 (Strata lost: apps/inkling2-mini-strata.yaml.hold)
   strategy:
     type: Recreate
   selector:
