@@ -8,12 +8,14 @@
 #       (sglang#48635: a non-matching dir name picks the wrong pipeline config).
 #   /models/benny/                  BennyDaBall/Qwen-Image-2.1-Turbo-NVFP4 @ 6ad5f127 (ComfyUI single files, comfy_quant
 #       nvfp4 markers, weight-only NVFP4 + dynamic activation quant at runtime): both DiT variants (plain and _BdB_SR,
-#       5.69 GB each) + the NVFP4 Qwen3-VL-8B encoder (9.33 GB).
+#       5.69 GB each) + the NVFP4 Qwen3-VL-8B encoder (9.33 GB) + the ComfyUI-format VAE (0.68 GB, added -v2 for the
+#       ComfyUI engine) + the author's workflows. Layout = ComfyUI's models/ dirs, wired via extra_model_paths.
+# Job name carries a -v2 suffix: a Job's pod template is immutable, so a changed Job gets a new name.
 ---
 apiVersion: batch/v1
 kind: Job
 metadata:
-  name: qwen-image-models-download
+  name: qwen-image-models-download-v2
   namespace: default
 spec:
   ttlSecondsAfterFinished: 86400
@@ -32,7 +34,7 @@ spec:
               set -euo pipefail
               BASE_REV=fc13ba1986fcb905854dc8de2f52eee395f49b5b
               BENNY_REV=6ad5f127e6fc3dd147bed13f7f8c3948821af6d5
-              MARK=/models/.verified-$BASE_REV-$BENNY_REV
+              MARK=/models/.verified-$BASE_REV-$BENNY_REV-vae
               if [ -f "$MARK" ]; then echo "already staged"; du -sh /models/*; exit 0; fi
               pip install -q -U "huggingface_hub[cli]"
               hf download Qwen/Qwen-Image-2.1-Turbo --revision "$BASE_REV" --local-dir /models/Qwen-Image-2.1-Turbo \
@@ -47,10 +49,11 @@ spec:
                 diffusion_models/qwen_image_2.1_turbo_nvfp4.safetensors \
                 diffusion_models/qwen_image_2.1_turbo_nvfp4_BdB_SR.safetensors \
                 text_encoders/qwen3vl_8b_turbo_nvfp4.safetensors \
-                workflows/01_Text_to_Image.json
+                vae/qwen_image_2.1_vae_bf16.safetensors \
+                workflows/01_Text_to_Image.json workflows/02_Image_Editing.json workflows/04_Multiple_References.json
               cd /models/benny
               # verify every staged file that SHA256SUMS lists
-              grep -E "diffusion_models/|text_encoders/" SHA256SUMS | sed 's#  \*\?#  #' > /tmp/sums
+              grep -E "diffusion_models/|text_encoders/|vae/" SHA256SUMS | sed 's#  \*\?#  #' > /tmp/sums
               cat /tmp/sums
               sha256sum -c /tmp/sums
               touch "$MARK"

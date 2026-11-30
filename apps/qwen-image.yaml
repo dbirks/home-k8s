@@ -29,7 +29,7 @@ metadata:
   namespace: default
   labels: { app: qwen-image }
 spec:
-  replicas: 1
+  replicas: 0                     # SGLang path blocked: its native Qwen3-VL cannot load a quantized encoder; moving to ComfyUI (#173)
   strategy: { type: Recreate }
   selector:
     matchLabels: { app: qwen-image }
