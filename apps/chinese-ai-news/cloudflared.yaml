@@ -1,0 +1,108 @@
+# Public edge for chinese-ai.news: Cloudflare Tunnel connector (issue #172). Outbound-only: no router port-forwards,
+# home IP never published, TLS terminates at Cloudflare.
+# ============================================================================================
+# Remotely-managed tunnel (Cloudflare's recommended mode, and the least-privileged credential): the token in
+# cloudflared-token (SOPS, apps/chinese-ai-news/cloudflared-token.enc.yaml) can ONLY run this one tunnel's connector;
+# it has no DNS/zone/account powers. Created in the Zero Trust dashboard as tunnel "chinese-ai-news".
+# Routing lives in Cloudflare, not git (the trade-off of token mode). It must be exactly ONE published route:
+#   chinese-ai.news  ->  http://chinese-ai-news.default.svc.cluster.local:80
+# Anything else on this tunnel 404s. Edge rules set in the dashboard (Security > WAF > Custom rules):
+#   - Block: (starts_with(http.request.uri.path, "/api/admin") or starts_with(http.request.uri.path, "/admin"))
+#     Admin stays tailnet-only via https://chinese-ai-news.beluga-wyvern.ts.net (the tailscale Ingress).
+#   - SSL/TLS > Edge Certificates: Always Use HTTPS on.
+# History: we ran one of these for llm.birks.dev 2026-08-10..10-09 (commits 24a8b55 / 9e81f44). Differences now:
+# its own namespace, non-root distroless user, read-only rootfs, no capabilities, and an egress NetworkPolicy.
+# NOTE: the NetworkPolicy below is INERT until NetworkPolicy enforcement is on (Talos flannel accepts but does not
+# enforce it; enable kubeNetworkPoliciesEnabled in the machine config, a talosctl change, see #172).
+# Rotate: dashboard > tunnel > refresh token, then re-encrypt the secret file. Kill switch: replicas 0 here (the site
+# then shows Cloudflare error 1033) or delete the public hostname in the dashboard.
+---
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: public-edge
+  labels:
+    pod-security.kubernetes.io/enforce: restricted
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: cloudflared
+  namespace: public-edge
+  labels: { app: cloudflared }
+spec:
+  replicas: 2                      # a connector restart/upgrade never drops the site; 25 replicas/tunnel allowed
+  selector:
+    matchLabels: { app: cloudflared }
+  template:
+    metadata:
+      labels: { app: cloudflared }
+    spec:
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532           # the image is distroless nonroot (USER 65532:65532)
+        runAsGroup: 65532
+        seccompProfile: { type: RuntimeDefault }
+      containers:
+        - name: cloudflared
+          image: cloudflare/cloudflared:2026.11.2@sha256:55c7e3e8d89d5e8d20b75a82f3602cbf98e06db406e73e282073cfdc5a9a3af6
+          # Keep --loglevel at info: debug/trace can log request detail.
+          args: ["tunnel", "--no-autoupdate", "--loglevel", "info", "--metrics", "0.0.0.0:2000", "run"]
+          env:
+            - name: TUNNEL_TOKEN
+              valueFrom:
+                secretKeyRef: { name: cloudflared-token, key: token }
+          ports:
+            - { name: metrics, containerPort: 2000 }
+          livenessProbe:
+            httpGet: { path: /ready, port: metrics }
+            initialDelaySeconds: 10
+            periodSeconds: 15
+          resources:
+            requests: { cpu: 20m, memory: 48Mi }
+            limits: { memory: 128Mi }
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: { drop: ["ALL"] }
+          volumeMounts:
+            - { name: tmp, mountPath: /tmp }
+      volumes:
+        - name: tmp
+          emptyDir: { sizeLimit: 16Mi }
+---
+# Inert until NetworkPolicy enforcement is enabled on the node (see header). Default-deny for the namespace, then:
+# DNS, Cloudflare's edge (443 TCP/UDP-QUIC + 7844 TCP/UDP), and the one origin. RFC1918 / tailnet ranges are
+# excluded from the internet rule so a compromised connector cannot reach the home LAN or other cluster pods.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: cloudflared-jail
+  namespace: public-edge
+spec:
+  podSelector: {}
+  policyTypes: [Ingress, Egress]
+  ingress: []
+  egress:
+    - to:
+        - namespaceSelector: { matchLabels: { kubernetes.io/metadata.name: kube-system } }
+          podSelector: { matchLabels: { k8s-app: kube-dns } }
+      ports:
+        - { protocol: UDP, port: 53 }
+        - { protocol: TCP, port: 53 }
+    - to:
+        - namespaceSelector: { matchLabels: { kubernetes.io/metadata.name: default } }
+          podSelector: { matchLabels: { app: chinese-ai-news } }
+      ports:
+        - { protocol: TCP, port: 8000 }   # NetworkPolicy matches the pod port, not the Service's 80
+    - to:
+        - ipBlock:
+            cidr: 0.0.0.0/0
+            except: [10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16, 100.64.0.0/10]
+      ports:
+        - { protocol: TCP, port: 443 }
+        - { protocol: UDP, port: 443 }
+        - { protocol: TCP, port: 7844 }
+        - { protocol: UDP, port: 7844 }
