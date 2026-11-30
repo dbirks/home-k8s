@@ -138,6 +138,8 @@ spec:
           command: [cain, worker]
           envFrom:
             - secretRef: {name: chinese-ai-news-secrets}
+          env:
+            - {name: CAIN_SEARCH_URL, value: "http://chinese-ai-news-search.default.svc.cluster.local:8080"}
           resources:
             requests: {cpu: 100m, memory: 256Mi}
             limits: {memory: 1536Mi}

@@ -1,0 +1,98 @@
+# chinese-ai-news-search — a private SearXNG used only by the chinese-ai-news worker to look up who a person,
+# company or podcast named in an article is (D-031). ClusterIP only: no ingress, no UI users, JSON API only.
+# Settings mirror apps/searxng.yaml (same image); engines measured to answer from this IP: bing, brave,
+# wikipedia (+ baidu for Chinese names). secret_key only signs SearXNG's own image-proxy/morty URLs, which are
+# off, so a random per-pod value is generated at start instead of a stored secret.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: chinese-ai-news-search-settings
+  namespace: default
+data:
+  settings.yml: |
+    use_default_settings:
+      engines:
+        keep_only: [bing, brave, wikipedia, baidu, duckduckgo]
+    general:
+      instance_name: "chinese-ai-news-search"
+    server:
+      secret_key: "set-by-env-at-start"
+      limiter: false
+      public_instance: false
+      image_proxy: false
+      method: "GET"
+    search:
+      formats: [json]
+      safe_search: 0
+      autocomplete: ""
+      favicon_resolver: ""
+    outgoing:
+      request_timeout: 6.0
+      max_request_timeout: 12.0
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: chinese-ai-news-search
+  namespace: default
+  labels: {app: chinese-ai-news-search}
+  annotations: {reloader.stakater.com/auto: "true"}
+spec:
+  replicas: 1
+  strategy: {type: Recreate}
+  selector:
+    matchLabels: {app: chinese-ai-news-search}
+  template:
+    metadata:
+      labels: {app: chinese-ai-news-search}
+    spec:
+      enableServiceLinks: false
+      automountServiceAccountToken: false
+      securityContext:
+        runAsUser: 977
+        runAsGroup: 977
+        fsGroup: 977
+        runAsNonRoot: true
+        seccompProfile: {type: RuntimeDefault}
+      containers:
+        - name: searxng
+          image: docker.io/searxng/searxng:2026.10.30-ffa88e3ba@sha256:f4aa660c54d062dedb268be84e821ea24e39f48c7a496af8dd02cc9eedb93847
+          command: [/bin/sh, -c]
+          args:
+            - export SEARXNG_SECRET="$(head -c 32 /dev/urandom | od -An -tx1 | tr -d ' \n')"; exec /usr/local/searxng/entrypoint.sh
+          env:
+            - {name: SEARXNG_PORT, value: "8080"}
+            - {name: GRANIAN_WORKERS, value: "1"}
+          ports:
+            - {name: http, containerPort: 8080}
+          readinessProbe:
+            httpGet: {path: /healthz, port: 8080}
+            initialDelaySeconds: 10
+            periodSeconds: 15
+          resources:
+            requests: {cpu: 50m, memory: 128Mi}
+            limits: {memory: 512Mi}
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities: {drop: [ALL]}
+          volumeMounts:
+            - {name: settings, mountPath: /etc/searxng, readOnly: true}
+            - {name: cache, mountPath: /var/cache/searxng}
+            - {name: tmp, mountPath: /tmp}
+      volumes:
+        - name: settings
+          configMap: {name: chinese-ai-news-search-settings, defaultMode: 0444}
+        - name: cache
+          emptyDir: {}
+        - name: tmp
+          emptyDir: {}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: chinese-ai-news-search
+  namespace: default
+spec:
+  selector: {app: chinese-ai-news-search}
+  ports:
+    - {name: http, port: 8080, targetPort: http}
