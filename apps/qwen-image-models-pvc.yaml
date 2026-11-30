@@ -1,0 +1,16 @@
+# Weights for Qwen-Image-2.1-Turbo NVFP4 on the laptop RTX 5090 (apps/qwen-image.yaml, issue #173).
+# Own file so retiring the download Job or the Deployment never prunes the weights.
+# local-path is WaitForFirstConsumer: the first pod to mount it (the download Job, pinned to the laptop) decides the
+# node, so it lands on talos-8me-tcy's NVMe.
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: qwen-image-models
+  namespace: default
+spec:
+  accessModes: ["ReadWriteOnce"]
+  storageClassName: local-path
+  resources:
+    requests:
+      storage: 40Gi             # ~13 GB Benny NVFP4 x2 DiT + 9.3 GB encoder + ~1 GB base configs/VAE; not enforced

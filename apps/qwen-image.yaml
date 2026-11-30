@@ -1,0 +1,96 @@
+# Qwen-Image-2.1-Turbo (8-step text-to-image + edit) on SGLang Diffusion, laptop RTX 5090 (talos-8me-tcy). Issue #173.
+# LICENSE: Qwen Research License = NON-COMMERCIAL. Keep it tailnet/cluster-only; never put it behind chinese-ai.news.
+# ============================================================================================
+# Weights: BennyDaBall/Qwen-Image-2.1-Turbo-NVFP4 (ComfyUI single files): NVFP4 DiT + NVFP4 Qwen3-VL-8B encoder, staged
+# with the Turbo base repo's configs/scheduler/VAE by apps/qwen-image-models-download.yaml into PVC qwen-image-models.
+# No server-loadable (ModelOpt) Turbo NVFP4 exists (#173 has the why). SGLang v0.5.23 loads Comfy NVFP4 natively:
+#   - runtime/loader/comfyui_checkpoints/qwen_image21.py: splits Comfy's fused img_mlp.gate_up, reads comfy_quant markers
+#   - layers/quantization/comfy_nvfp4.py: weight NVFP4 + dynamic activation NVFP4 via comfy-kitchen scaled_mm_nvfp4
+#     (needs CC >= 10.0: SM120 OK). comfy-kitchen is NOT in the image, so it is pip-installed at start (pinned).
+#   - --component-weights-paths.<component>=<file> points a pipeline component at a single safetensors file.
+# Untested combo going in: 2.1 is not on SGLang's verified Comfy-NVFP4 list, and SM120 FP4 is "unverified" upstream.
+# DiT: the _BdB_SR variant (same kernels/size, author reports ~21% lower per-step error T2I, 25% on edits). Plain file
+# is staged too: swap the path to A/B.
+# Image: lmsysorg/sglang:v0.5.23-cu130 (CUDA 13.0.3, torch 2.14.1): CUDA 13.0 matches the laptop's R580 (580.178)
+# driver; a newer CUDA runtime's PTX JIT would fail on it.
+# Memory: 32 GB host RAM, no swap. Nothing offloads to CPU (all components resident), --pin-cpu-memory false, so host
+# RAM is mostly reclaimable mmap page cache. Expect ~16-20 GB VRAM.
+# API (OpenAI-style): POST /v1/images/generations (JSON), POST /v1/images/edits (multipart), GET /v1/models.
+#   curl -s qwen-image:8000/v1/images/generations -H 'Content-Type: application/json' \
+#     -d '{"prompt":"...","size":"1024x1024","n":1,"response_format":"b64_json"}'
+#   Turbo: do NOT pass a step count; it uses the preset 8-sigma grid. Sizes are multiples of 32.
+# Rollback / give the 5090 back to Inkling: replicas 0 here, then apps/inkling2-mini-basalt.yaml replicas 1 and
+# uncomment its Collective blocks.
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: qwen-image
+  namespace: default
+  labels: { app: qwen-image }
+spec:
+  replicas: 1
+  strategy: { type: Recreate }
+  selector:
+    matchLabels: { app: qwen-image }
+  template:
+    metadata:
+      labels: { app: qwen-image }
+    spec:
+      runtimeClassName: nvidia
+      enableServiceLinks: false
+      nodeSelector: { home-k8s/egpu: rtx5090 }
+      containers:
+        - name: sglang
+          image: lmsysorg/sglang:v0.5.23-cu130@sha256:f7876bef696ccf9cf75a2bf7ccb82970f5fac577f082fb8ca95c9a59d2160eb5
+          command: ["/bin/bash", "-lc"]
+          args:
+            - |
+              set -euo pipefail
+              test -f /models/.verified-fc13ba1986fcb905854dc8de2f52eee395f49b5b-6ad5f127e6fc3dd147bed13f7f8c3948821af6d5 \
+                || { echo "weights not staged yet (apps/qwen-image-models-download.yaml)"; exit 1; }
+              pip install --no-deps -q comfy-kitchen==0.2.42
+              exec sglang serve \
+                --model-path /models/Qwen-Image-2.1-Turbo \
+                --model-id Qwen/Qwen-Image-2.1-Turbo \
+                --component-weights-paths.transformer=/models/benny/diffusion_models/qwen_image_2.1_turbo_nvfp4_BdB_SR.safetensors \
+                --component-weights-paths.text_encoder=/models/benny/text_encoders/qwen3vl_8b_turbo_nvfp4.safetensors \
+                --component-residency all=resident \
+                --pin-cpu-memory false \
+                --num-gpus 1 \
+                --host 0.0.0.0 --port 8000
+          env:
+            - { name: HF_HUB_OFFLINE, value: "1" }
+            - { name: HF_HOME, value: /tmp/hf }    # /models is mounted read-only
+            - { name: SGLANG_USE_RUNAI_MODEL_STREAMER, value: "0" }
+          ports:
+            - { name: http, containerPort: 8000 }
+          startupProbe:
+            httpGet: { path: /v1/models, port: http }
+            periodSeconds: 10
+            failureThreshold: 90          # 15 min: pip + 15 GB over Thunderbolt + warmup/compile
+          readinessProbe:
+            httpGet: { path: /v1/models, port: http }
+            periodSeconds: 15
+          resources:
+            requests: { cpu: "2", memory: 8Gi }
+            limits: { nvidia.com/gpu: "1", nvidia.com/gpumem-percentage: "100", cpu: "6", memory: 24Gi }
+          volumeMounts:
+            - { name: models, mountPath: /models, readOnly: true }
+            - { name: dshm, mountPath: /dev/shm }
+      volumes:
+        - name: models
+          persistentVolumeClaim:
+            claimName: qwen-image-models
+        - name: dshm
+          emptyDir: { medium: Memory, sizeLimit: 2Gi }
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: qwen-image
+  namespace: default
+spec:
+  selector: { app: qwen-image }
+  ports:
+    - { name: http, port: 8000, targetPort: http }
