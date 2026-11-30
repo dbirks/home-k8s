@@ -1,26 +1,41 @@
-# Qwen-Image-2.1-Turbo (8-step text-to-image + edit) on SGLang Diffusion, laptop RTX 5090 (talos-8me-tcy). Issue #173.
-# LICENSE: Qwen Research License = NON-COMMERCIAL. Keep it tailnet/cluster-only; never put it behind chinese-ai.news.
+# Qwen-Image-2.1-Turbo NVFP4 (8-step text-to-image + reference edits) on ComfyUI, laptop RTX 5090 (talos-8me-tcy).
+# Issue #173. LICENSE: Qwen Research License = NON-COMMERCIAL. Keep it tailnet/cluster-only; never behind chinese-ai.news.
 # ============================================================================================
-# Weights: BennyDaBall/Qwen-Image-2.1-Turbo-NVFP4 (ComfyUI single files): NVFP4 DiT + NVFP4 Qwen3-VL-8B encoder, staged
-# with the Turbo base repo's configs/scheduler/VAE by apps/qwen-image-models-download.yaml into PVC qwen-image-models.
-# No server-loadable (ModelOpt) Turbo NVFP4 exists (#173 has the why). SGLang v0.5.23 loads Comfy NVFP4 natively:
-#   - runtime/loader/comfyui_checkpoints/qwen_image21.py: splits Comfy's fused img_mlp.gate_up, reads comfy_quant markers
-#   - layers/quantization/comfy_nvfp4.py: weight NVFP4 + dynamic activation NVFP4 via comfy-kitchen scaled_mm_nvfp4
-#     (needs CC >= 10.0: SM120 OK). comfy-kitchen is NOT in the image, so it is pip-installed at start (pinned).
-#   - --component-weights-paths.<component>=<file> points a pipeline component at a single safetensors file.
-# Untested combo going in: 2.1 is not on SGLang's verified Comfy-NVFP4 list, and SM120 FP4 is "unverified" upstream.
-# DiT: the _BdB_SR variant (same kernels/size, author reports ~21% lower per-step error T2I, 25% on edits). Plain file
-# is staged too: swap the path to A/B.
-# Image: lmsysorg/sglang:v0.5.23-cu130 (CUDA 13.0.3, torch 2.14.1): CUDA 13.0 matches the laptop's R580 (580.178)
-# driver; a newer CUDA runtime's PTX JIT would fail on it.
-# Memory: 32 GB host RAM, no swap. Nothing offloads to CPU (all components resident), --pin-cpu-memory false, so host
-# RAM is mostly reclaimable mmap page cache. Expect ~16-20 GB VRAM.
-# API (OpenAI-style): POST /v1/images/generations (JSON), POST /v1/images/edits (multipart), GET /v1/models.
-#   curl -s qwen-image:8000/v1/images/generations -H 'Content-Type: application/json' \
-#     -d '{"prompt":"...","size":"1024x1024","n":1,"response_format":"b64_json"}'
-#   Turbo: do NOT pass a step count; it uses the preset 8-sigma grid. Sizes are multiples of 32.
+# Why ComfyUI: no server-loadable (ModelOpt) Turbo NVFP4 exists, and BennyDaBall/Qwen-Image-2.1-Turbo-NVFP4 ships
+# ComfyUI single files. SGLang v0.5.23 loads the NVFP4 DiT but its native Qwen3-VL encoder cannot construct quantized
+# layers ("does not construct quantized linear layers for 'text_encoder'"), so it needed a BF16 encoder (~26 GB VRAM).
+# ComfyUI runs both NVFP4 files as the author ships them (~17-18 GB VRAM peak).
+# Pod = one image (docker/comfyui-qwen-image, built by .github/workflows/build-comfyui-qwen-image.yml), two containers:
+#   comfyui  ComfyUI v0.46.0, torch 2.14.1+cu130 (matches the R580 driver), listens on 127.0.0.1:8188 ONLY.
+#   api      docker/comfyui-qwen-image/openai_images: OpenAI Images API on :8000, the only port the Service exposes.
+#            Built and tested against the official OpenAI spec + openai-python client (tests in that dir).
+# Graph = the author's workflow 01/02 (stock nodes): UNETLoader / CLIPLoader(qwen_image) / VAELoader,
+# TextEncodeQwenImage21 (edits: reference images image_1..image_16 + vae), ManualSigmas 8-step Turbo grid, euler,
+# BasicGuider (no CFG), SamplerCustomAdvanced, VAEDecode, SaveImage into a shared emptyDir the api reads + deletes.
+#
+# API (OpenAI Images; b64_json only, no URLs):
+#   POST /v1/images/generations   {"model":"qwen-image-2.1-turbo","prompt":"...","size":"1024x1024","n":1,
+#                                  "output_format":"png|jpeg|webp","output_compression":0-100,"seed":<ext>}
+#   POST /v1/images/edits         multipart image / image[] (1-16 refs) or JSON images:[{image_url:"data:..."}]
+#                                 size "auto" = the first reference's size. mask/markup -> 400 (no inpainting).
+#   GET  /v1/models, GET /healthz. stream:true -> SSE image_generation.completed / image_edit.completed events.
+#   Sizes: edges multiple of 16, 256-2560, <= 4 MP, aspect 1:3..3:1. n 1-10 runs sequentially (seed+i).
+# Memory: weights stay resident after the first request (cold first request loads 15.7 GB over Thunderbolt).
 # Rollback / give the 5090 back to Inkling: replicas 0 here, then apps/inkling2-mini-basalt.yaml replicas 1 and
 # uncomment its Collective blocks.
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: qwen-image-comfy
+  namespace: default
+data:
+  extra_model_paths.yaml: |
+    benny:
+      base_path: /models/benny
+      diffusion_models: diffusion_models
+      text_encoders: text_encoders
+      vae: vae
 ---
 apiVersion: apps/v1
 kind: Deployment
@@ -29,7 +44,7 @@ metadata:
   namespace: default
   labels: { app: qwen-image }
 spec:
-  replicas: 0                     # SGLang path blocked: its native Qwen3-VL cannot load a quantized encoder; moving to ComfyUI (#173)
+  replicas: 1
   strategy: { type: Recreate }
   selector:
     matchLabels: { app: qwen-image }
@@ -39,63 +54,68 @@ spec:
     spec:
       runtimeClassName: nvidia
       enableServiceLinks: false
+      automountServiceAccountToken: false
       nodeSelector: { home-k8s/egpu: rtx5090 }
+      imagePullSecrets: [{ name: ghcr-pull }]
       containers:
-        - name: sglang
-          image: lmsysorg/sglang:v0.5.23-cu130@sha256:f7876bef696ccf9cf75a2bf7ccb82970f5fac577f082fb8ca95c9a59d2160eb5
-          command: ["/bin/bash", "-lc"]
+        - name: comfyui
+          image: ghcr.io/dbirks/comfyui-qwen-image:v0.46.0-a9e14bd01507f0ae71bc2576af5aa1232fa162e9@sha256:000408e2607aa7a8ffbaeef16bf30c4bf9eefc0816d90efd0823bd5171c6bc17
+          command: ["/bin/bash", "-c"]
           args:
             - |
               set -euo pipefail
-              test -f /models/.verified-fc13ba1986fcb905854dc8de2f52eee395f49b5b-6ad5f127e6fc3dd147bed13f7f8c3948821af6d5 \
+              test -f /models/.verified-fc13ba1986fcb905854dc8de2f52eee395f49b5b-6ad5f127e6fc3dd147bed13f7f8c3948821af6d5-vae \
                 || { echo "weights not staged yet (apps/qwen-image-models-download.yaml)"; exit 1; }
-              pip install --no-deps -q comfy-kitchen==0.2.42
-              # SGLang's local-path check (hf_diffusers_utils._verify_diffusers_model_complete) wants weight files
-              # INSIDE transformer/ and text_encoder/ and ignores --component-weights-paths; otherwise it tries a Hub
-              # download and dies. So build a symlink farm whose component dirs hold the Benny files. Drop the BF16
-              # shard index: its shards were never downloaded. Dir name must stay "Qwen-Image-2.1-Turbo".
-              DIT=/models/benny/diffusion_models/qwen_image_2.1_turbo_nvfp4_BdB_SR.safetensors
-              TE=/models/benny/text_encoders/qwen3vl_8b_turbo_nvfp4.safetensors
-              M=/work/Qwen-Image-2.1-Turbo
-              rm -rf "$M"; cp -rs /models/Qwen-Image-2.1-Turbo "$M"
-              rm -f "$M"/transformer/*.index.json "$M"/text_encoder/*.index.json
-              ln -s "$DIT" "$M/transformer/diffusion_pytorch_model.safetensors"
-              ln -s "$TE" "$M/text_encoder/model.safetensors"
-              exec sglang serve \
-                --model-path "$M" \
-                --model-id Qwen/Qwen-Image-2.1-Turbo \
-                --component-weights-paths.transformer="$DIT" \
-                --component-weights-paths.text_encoder="$TE" \
-                --component-residency all=resident \
-                --pin-cpu-memory false \
-                --num-gpus 1 \
-                --host 0.0.0.0 --port 8000
-          env:
-            - { name: HF_HUB_OFFLINE, value: "1" }
-            - { name: HF_HOME, value: /tmp/hf }    # /models is mounted read-only
-            - { name: SGLANG_USE_RUNAI_MODEL_STREAMER, value: "0" }
-          ports:
-            - { name: http, containerPort: 8000 }
-          startupProbe:
-            httpGet: { path: /v1/models, port: http }
-            periodSeconds: 10
-            failureThreshold: 90          # 15 min: pip + 15 GB over Thunderbolt + warmup/compile
-          readinessProbe:
-            httpGet: { path: /v1/models, port: http }
-            periodSeconds: 15
+              mkdir -p /comfy/input /comfy/output /comfy/temp /comfy/user
+              exec python3 main.py --listen 127.0.0.1 --port 8188 \
+                --extra-model-paths-config /etc/comfy/extra_model_paths.yaml \
+                --input-directory /comfy/input --output-directory /comfy/output \
+                --temp-directory /comfy/temp --user-directory /comfy/user \
+                --preview-method none --disable-metadata
           resources:
             requests: { cpu: "2", memory: 8Gi }
             limits: { nvidia.com/gpu: "1", nvidia.com/gpumem-percentage: "100", cpu: "6", memory: 24Gi }
           volumeMounts:
             - { name: models, mountPath: /models, readOnly: true }
+            - { name: comfy, mountPath: /comfy }
+            - { name: comfy-config, mountPath: /etc/comfy, readOnly: true }
             - { name: dshm, mountPath: /dev/shm }
-            - { name: work, mountPath: /work }
+        - name: api
+          image: ghcr.io/dbirks/comfyui-qwen-image:v0.46.0-a9e14bd01507f0ae71bc2576af5aa1232fa162e9@sha256:000408e2607aa7a8ffbaeef16bf30c4bf9eefc0816d90efd0823bd5171c6bc17
+          command: ["python3", "-m", "openai_images"]
+          env:
+            - { name: COMFY_URL, value: "http://127.0.0.1:8188" }
+            - { name: LISTEN_PORT, value: "8000" }
+            - { name: MODEL_ID, value: qwen-image-2.1-turbo }
+            - { name: MODEL_ALIASES, value: "Qwen/Qwen-Image-2.1-Turbo" }
+            - { name: UNET_FILE, value: qwen_image_2.1_turbo_nvfp4_BdB_SR.safetensors }
+            - { name: CLIP_FILE, value: qwen3vl_8b_turbo_nvfp4.safetensors }
+            - { name: VAE_FILE, value: qwen_image_2.1_vae_bf16.safetensors }
+            - { name: COMFY_INPUT_DIR, value: /comfy/input }
+            - { name: COMFY_OUTPUT_DIR, value: /comfy/output }
+            - { name: REQUEST_TIMEOUT_S, value: "300" }
+          ports:
+            - { name: http, containerPort: 8000 }
+          startupProbe:
+            httpGet: { path: /healthz, port: http }
+            periodSeconds: 5
+            failureThreshold: 60
+          readinessProbe:
+            httpGet: { path: /healthz, port: http }
+            periodSeconds: 15
+          resources:
+            requests: { cpu: 100m, memory: 256Mi }
+            limits: { memory: 1Gi }
+          volumeMounts:
+            - { name: comfy, mountPath: /comfy }
       volumes:
-        - name: work
-          emptyDir: { sizeLimit: 64Mi }   # symlinks only
         - name: models
           persistentVolumeClaim:
             claimName: qwen-image-models
+        - name: comfy
+          emptyDir: { sizeLimit: 4Gi }
+        - name: comfy-config
+          configMap: { name: qwen-image-comfy }
         - name: dshm
           emptyDir: { medium: Memory, sizeLimit: 2Gi }
 ---
