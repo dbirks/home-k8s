@@ -27,6 +27,12 @@ data:
       safe_search: 0
       autocomplete: ""
       favicon_resolver: ""
+    engines:
+      # Several of these ship disabled upstream; keep_only alone does not switch them on.
+      - {name: yahoo, disabled: false}
+      - {name: sogou, disabled: false}
+      - {name: 360search, disabled: false}
+      - {name: wikipedia, disabled: false}
     outgoing:
       request_timeout: 6.0
       max_request_timeout: 12.0
