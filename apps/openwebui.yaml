@@ -29,6 +29,9 @@
 # minted under Keys in the gateway UI). Models come from the gateway's /v1/models, so
 # `auto` plus every contributed model shows up; qwen3-asr-1-7b also appears in the
 # picker but only answers /v1/audio/transcriptions (choosing it for chat errors).
+# OPENAI_API_CONFIGS gives connection 0 a "User-Agent: Open WebUI" header on every backend
+# request, so the gateway's Activity/Clients pages label this traffic "Open WebUI" instead of
+# "Python" (aiohttp's default UA). User-info forwarding headers stay off on purpose.
 #
 # CONFIG IS ENV-AUTHORITATIVE: ENABLE_PERSISTENT_CONFIG=false. Open WebUI otherwise
 # seeds env vars into its DB on first boot and ignores them forever after, which is how
@@ -137,6 +140,7 @@ spec:
             - { name: OPENAI_API_BASE_URL, value: "https://llm-collective.e-gineering.com/v1" }
             - name: OPENAI_API_KEY
               valueFrom: { secretKeyRef: { name: openwebui-llmc, key: LLMC_API_KEY } }
+            - { name: OPENAI_API_CONFIGS, value: '{"0": {"headers": {"User-Agent": "Open WebUI"}}}' }
             - { name: DEFAULT_MODELS, value: "auto" }
             # --- STT: Collective qwen3-asr-1-7b via the WAV shim (see header) ---
             - { name: AUDIO_STT_ENGINE, value: "openai" }
