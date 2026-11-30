@@ -13,8 +13,11 @@ ENV DEBIAN_FRONTEND=noninteractive \
     PYTHONUNBUFFERED=1 \
     PYTHONDONTWRITEBYTECODE=1
 
+# gcc + libc headers: Triton JIT-compiles its CUDA launcher stub on first use (comfy-kitchen's NVFP4 text-encoder
+# path); without a C compiler it fails "Failed to find C compiler" (first live run, 2026-11-30).
 RUN apt-get update && apt-get install -y --no-install-recommends \
       python3 python3-pip python3-dev git libgl1 libglib2.0-0 ca-certificates \
+      gcc libc6-dev \
     && rm -rf /var/lib/apt/lists/*
 
 # cu130 torch FIRST so ComfyUI's unpinned `torch` requirement is already satisfied and never swapped for a CPU/cu12 build.
