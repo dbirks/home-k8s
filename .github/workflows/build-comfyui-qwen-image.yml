@@ -1,0 +1,58 @@
+name: build-comfyui-qwen-image
+# ComfyUI v0.46.0 (CUDA 13.0 / torch cu130) + the OpenAI /v1/images shim, for apps/qwen-image.yaml (#173).
+# The shim's tests (fake ComfyUI + the official openai client) must pass before the image is built.
+on:
+  push:
+    branches: [main]
+    paths:
+      - docker/comfyui-qwen-image/**
+      - .github/workflows/build-comfyui-qwen-image.yml
+  pull_request:
+    paths:
+      - docker/comfyui-qwen-image/**
+  workflow_dispatch: {}
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: docker/comfyui-qwen-image
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v10
+      - run: uv run --python 3.12 --group dev pytest -q
+
+  build:
+    needs: test
+    if: github.event_name != 'pull_request'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Free up disk space
+        run: |
+          sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/lib/android \
+                      /usr/local/.ghcup /opt/hostedtoolcache /usr/local/share/boost
+          df -h /
+
+      - uses: docker/setup-buildx-action@v3
+
+      - name: Log in to ghcr
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Build and push
+        uses: docker/build-push-action@v6
+        with:
+          context: docker/comfyui-qwen-image
+          push: true
+          tags: |
+            ghcr.io/${{ github.repository_owner }}/comfyui-qwen-image:v0.46.0-${{ github.sha }}
+            ghcr.io/${{ github.repository_owner }}/comfyui-qwen-image:v0.46.0

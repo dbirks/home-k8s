@@ -1,0 +1,28 @@
+[project]
+name = "comfyui-qwen-image-openai-images"
+version = "0.1.0"
+description = "Spec-correct OpenAI Images API server in front of headless ComfyUI (Qwen-Image-2.1-Turbo)"
+requires-python = ">=3.12"
+dependencies = ["aiohttp", "pillow"]
+
+[dependency-groups]
+dev = ["pytest", "pytest-aiohttp", "openai==3.60.0", "httpx", "ruff"]
+
+[tool.uv]
+package = false
+
+[tool.ruff]
+line-length = 120
+target-version = "py312"
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "UP", "B", "C4", "SIM", "RUF"]
+ignore = ["E501", "RUF001", "RUF002", "RUF003", "B905"]
+
+[tool.ruff.lint.per-file-ignores]
+"tests/*" = ["B011"]
+
+[tool.pytest.ini_options]
+pythonpath = ["."]
+testpaths = ["tests"]
+asyncio_default_fixture_loop_scope = "function"
