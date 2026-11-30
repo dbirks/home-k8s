@@ -20,7 +20,7 @@ jobs:
         working-directory: docker/comfyui-qwen-image
     steps:
       - uses: actions/checkout@v4
-      - uses: astral-sh/setup-uv@v10
+      - uses: astral-sh/setup-uv@v10.4.0
       - run: uv run --python 3.12 --group dev pytest -q
 
   build:
