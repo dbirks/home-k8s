@@ -59,7 +59,7 @@ spec:
       imagePullSecrets: [{ name: ghcr-pull }]
       containers:
         - name: comfyui
-          image: ghcr.io/dbirks/comfyui-qwen-image:v0.46.0-a9e14bd01507f0ae71bc2576af5aa1232fa162e9@sha256:000408e2607aa7a8ffbaeef16bf30c4bf9eefc0816d90efd0823bd5171c6bc17
+          image: ghcr.io/dbirks/comfyui-qwen-image:v0.46.0-6b11e7d96f5c578beb75beb786b40a8112f3c312@sha256:1f4b76db77c02b7b541e78614bbf4f572609a1bc1a4332fde02a2bef4520a21e
           command: ["/bin/bash", "-c"]
           args:
             - |
@@ -81,7 +81,7 @@ spec:
             - { name: comfy-config, mountPath: /etc/comfy, readOnly: true }
             - { name: dshm, mountPath: /dev/shm }
         - name: api
-          image: ghcr.io/dbirks/comfyui-qwen-image:v0.46.0-a9e14bd01507f0ae71bc2576af5aa1232fa162e9@sha256:000408e2607aa7a8ffbaeef16bf30c4bf9eefc0816d90efd0823bd5171c6bc17
+          image: ghcr.io/dbirks/comfyui-qwen-image:v0.46.0-6b11e7d96f5c578beb75beb786b40a8112f3c312@sha256:1f4b76db77c02b7b541e78614bbf4f572609a1bc1a4332fde02a2bef4520a21e
           command: ["python3", "-m", "openai_images"]
           env:
             - { name: COMFY_URL, value: "http://127.0.0.1:8188" }
