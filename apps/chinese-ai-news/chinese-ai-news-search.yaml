@@ -12,7 +12,7 @@ data:
   settings.yml: |
     use_default_settings:
       engines:
-        keep_only: [bing, brave, wikipedia, baidu, duckduckgo]
+        keep_only: [bing, brave, wikipedia, baidu, sogou, 360search, mojeek, startpage, yahoo, qwant, google, duckduckgo, wikidata]
     general:
       instance_name: "chinese-ai-news-search"
     server:
