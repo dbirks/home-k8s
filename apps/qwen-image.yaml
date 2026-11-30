@@ -50,11 +50,22 @@ spec:
               test -f /models/.verified-fc13ba1986fcb905854dc8de2f52eee395f49b5b-6ad5f127e6fc3dd147bed13f7f8c3948821af6d5 \
                 || { echo "weights not staged yet (apps/qwen-image-models-download.yaml)"; exit 1; }
               pip install --no-deps -q comfy-kitchen==0.2.42
+              # SGLang's local-path check (hf_diffusers_utils._verify_diffusers_model_complete) wants weight files
+              # INSIDE transformer/ and text_encoder/ and ignores --component-weights-paths; otherwise it tries a Hub
+              # download and dies. So build a symlink farm whose component dirs hold the Benny files. Drop the BF16
+              # shard index: its shards were never downloaded. Dir name must stay "Qwen-Image-2.1-Turbo".
+              DIT=/models/benny/diffusion_models/qwen_image_2.1_turbo_nvfp4_BdB_SR.safetensors
+              TE=/models/benny/text_encoders/qwen3vl_8b_turbo_nvfp4.safetensors
+              M=/work/Qwen-Image-2.1-Turbo
+              rm -rf "$M"; cp -rs /models/Qwen-Image-2.1-Turbo "$M"
+              rm -f "$M"/transformer/*.index.json "$M"/text_encoder/*.index.json
+              ln -s "$DIT" "$M/transformer/diffusion_pytorch_model.safetensors"
+              ln -s "$TE" "$M/text_encoder/model.safetensors"
               exec sglang serve \
-                --model-path /models/Qwen-Image-2.1-Turbo \
+                --model-path "$M" \
                 --model-id Qwen/Qwen-Image-2.1-Turbo \
-                --component-weights-paths.transformer=/models/benny/diffusion_models/qwen_image_2.1_turbo_nvfp4_BdB_SR.safetensors \
-                --component-weights-paths.text_encoder=/models/benny/text_encoders/qwen3vl_8b_turbo_nvfp4.safetensors \
+                --component-weights-paths.transformer="$DIT" \
+                --component-weights-paths.text_encoder="$TE" \
                 --component-residency all=resident \
                 --pin-cpu-memory false \
                 --num-gpus 1 \
@@ -78,7 +89,10 @@ spec:
           volumeMounts:
             - { name: models, mountPath: /models, readOnly: true }
             - { name: dshm, mountPath: /dev/shm }
+            - { name: work, mountPath: /work }
       volumes:
+        - name: work
+          emptyDir: { sizeLimit: 64Mi }   # symlinks only
         - name: models
           persistentVolumeClaim:
             claimName: qwen-image-models
