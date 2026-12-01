@@ -32,7 +32,7 @@ data:
         placement: all_vram
         weights-disk-tier: false
         max-model-len: 200000
-        max-num-seqs: 4
+        max-num-seqs: 5
         kv-cache-dtype: i8
         num-speculative-tokens: 7
         draft-window: adaptive
