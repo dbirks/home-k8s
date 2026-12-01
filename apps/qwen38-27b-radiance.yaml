@@ -1,0 +1,133 @@
+# Qwen3.8-27B IQ6R-V4 on StillDeadcode Radiance 2.4.1, tensor-parallel over BOTH Radeon AI PRO R9700s on bigly.
+# Issue #175. Weights: apps/qwen38-27b-radiance-models.yaml (PVC qwen38-27b-radiance-models). Skill:
+# .agents/skills/qwen38-27b-radiance. Not on the LLM Collective yet (test model id first, after validation).
+#
+# Verified, not assumed (2026-12-01):
+#   - Image: index sha256:35eeee19... -> linux/amd64 sha256:31011253... (registry-1.docker.io). FROM scratch +
+#     static busybox; ENTRYPOINT radiance; GPU_MAX_ALLOC_PERCENT/GPU_MAX_HEAP_SIZE=100 baked in.
+#   - Config schema from the pinned image's own --help (upstream tp2 compose at tag v2.4.1 read too):
+#     placement takes all_vram|layer_offload|expert_tiered|auto - `vram` (as first drafted in #175) is REFUSED.
+#     There is no pipeline/layer split across cards: multi-card = tp only.
+#   - amd.com/gpu: 2 -> both physical cards (HAMi splitCount 1): ROCR_VISIBLE_DEVICES shows both UUIDs, the pod
+#     gets renderD128+renderD129 (mode 0666) and /dev/kfd (0666), so a non-root user needs no render/video group.
+#   - Talos kubelet already applies RuntimeDefault seccomp (Seccomp: 2 in a pod with no profile set). Upstream
+#     runs unconfined because Docker's default refuses io_uring + mbind/set_mempolicy; io_uring only matters
+#     for Flash-Next's n-gram table. See the seccomp note on the container.
+#   - KFD topology on bigly has NO p2p_links between the two GPUs (no ReBAR, 256 MB BAR0): collectives are
+#     host-staged. GPU1 = CPU gen3 x16; GPU2 = chipset gen3 x4 sharing DMI with the boot NVMe.
+#   - memlock is 8 MiB in pods (containerd default). Radiance's pinned buffers the cards read are not counted
+#     against it (upstream DOCKER.md); only ngram-placement: ram locks memory, not used for this model.
+#
+# No API key: cluster-internal only, like the other engines (user decision 2026-12-01). Admin routes
+# (/diagnostics, /admin/*) stay loopback-only without one.
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: qwen38-27b-radiance
+  namespace: default
+data:
+  radiance.yaml: |
+    server:
+      host: 0.0.0.0
+      port: 8000
+    memory:
+      gpu-headroom-mib: 512        # per card
+      host-headroom-mib: 4096      # engine reserve when pinning host memory; NOT a cgroup guarantee
+    models:
+      qwen3.8-27b-iq6r:
+        model: /models/qwen3.8-27b-iq6r-v4.rad
+        tp: 2
+        tp-wire: exact
+        p2p: auto
+        placement: all_vram
+        weights-disk-tier: false
+        max-model-len: 262144
+        max-num-seqs: 4
+        max-num-batched-tokens: 2048
+        kv-cache-dtype: i8
+        state-cache-dtype: f32
+        num-speculative-tokens: auto
+        draft-window: adaptive
+        prefix-cache-mib: 0        # "0 is off": the HOST tier for evicted prefixes; GPU prefix reuse stays on
+        checkpoint-interval: 2048
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: qwen38-27b-radiance
+  namespace: default
+  labels: { app.kubernetes.io/name: qwen38-27b-radiance }
+spec:
+  replicas: 0                      # staged; brought to 1 after the benchmark pod run (#175)
+  strategy: { type: Recreate }     # two whole cards: never two pods
+  selector:
+    matchLabels: { app.kubernetes.io/name: qwen38-27b-radiance }
+  template:
+    metadata:
+      labels: { app.kubernetes.io/name: qwen38-27b-radiance }
+    spec:
+      schedulerName: hami-scheduler
+      enableServiceLinks: false
+      automountServiceAccountToken: false
+      shareProcessNamespace: true  # pause is PID 1 (upstream runs with --init so SIGTERM reaches the engine)
+      terminationGracePeriodSeconds: 60   # upstream stop_grace_period: finishes the step, releases the cards
+      nodeSelector: { kubernetes.io/hostname: bigly, home-k8s/vendor: amd }
+      tolerations:
+        - { key: dedicated, operator: Equal, value: amd, effect: NoSchedule }
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1000
+        runAsGroup: 1000
+        seccompProfile: { type: RuntimeDefault }
+      containers:
+        - name: radiance
+          image: docker.io/stilldeadcode/radiance:2.4.1@sha256:31011253951c17a48e75dffa45fe48db4ef58768ca2b9ff83e6abb2770ad831f
+          args: ["--config", "/config/radiance.yaml"]
+          ports:
+            - { name: http, containerPort: 8000 }
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities: { drop: ["ALL"] }
+            readOnlyRootFilesystem: true
+          env:
+            - { name: HOME, value: /tmp }
+          startupProbe:            # 22.6 GiB off a DRAM-less NVMe + per-card upload: allow 20 min
+            httpGet: { path: /health, port: http }
+            periodSeconds: 10
+            failureThreshold: 120
+          readinessProbe:
+            httpGet: { path: /health, port: http }
+            periodSeconds: 10
+            timeoutSeconds: 5
+          livenessProbe:           # conservative: a long prefill must not look like a hang
+            httpGet: { path: /health, port: http }
+            periodSeconds: 30
+            timeoutSeconds: 10
+            failureThreshold: 6
+          resources:
+            requests: { amd.com/gpu: "2", cpu: "2", memory: 6Gi }
+            limits: { amd.com/gpu: "2", cpu: "4", memory: 10Gi }
+          volumeMounts:
+            - { name: models, mountPath: /models, readOnly: true }
+            - { name: config, mountPath: /config, readOnly: true }
+            - { name: tmp, mountPath: /tmp }
+      volumes:
+        - name: models
+          persistentVolumeClaim: { claimName: qwen38-27b-radiance-models, readOnly: true }
+        - name: config
+          configMap: { name: qwen38-27b-radiance }
+        - name: tmp
+          emptyDir: { sizeLimit: 1Gi }
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: qwen38-27b-radiance
+  namespace: default
+  labels: { app.kubernetes.io/name: qwen38-27b-radiance }
+spec:
+  type: ClusterIP
+  selector: { app.kubernetes.io/name: qwen38-27b-radiance }
+  ports:
+    - { name: http, port: 8000, targetPort: http }
