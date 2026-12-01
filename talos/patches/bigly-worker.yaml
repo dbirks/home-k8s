@@ -1,0 +1,62 @@
+# bigly: new bare-metal worker, 2x AMD Radeon AI PRO R9700 (gfx1201, RDNA4, 32 GiB each).
+# Render: talos/render-bigly.sh  (patches _newconfig/worker.yaml -> a path OUTSIDE the repo)
+#
+# Schematic b6ab12ed...: siderolabs/amdgpu + siderolabs/amd-ucode  (see talos-amd-schematic.yaml)
+#   amdgpu modules autoload from the extension, so - unlike the NVIDIA nodes - there is
+#   deliberately NO machine.kernel.modules block here.
+#
+# VERIFIED 2026-11-29 against the LIVE control plane (talosctl get machineconfig):
+#   machine.token SAME, cluster.token SAME, cluster.ca.crt SAME, machine.ca.crt SAME
+#   -> base _newconfig/worker.yaml (Apr 12) is still cryptographically valid for joining.
+#   cluster.aggregatorCA is absent from the base file; dave-droid joined from that same
+#   base on 2026-10-17, so workers do not need it.
+# Everything else below is what actually differs from the base file.
+machine:
+  install:
+    image: factory.talos.dev/installer/b6ab12edc37d4a92a0705f4f2f12952d5a1a3f38b51783422b56810b60e230fd:v1.13.6
+    # PLACEHOLDER - tighten to the real NVMe wwid from `talosctl --insecure -n <BOOT_IP> get disks`
+    # before applying. This box has THREE candidate disks (the boot USB stick, this NVMe,
+    # and the spinning HDD), and upstream has filed bugs for installs landing on the boot
+    # USB (#12370, #11255).
+    # NOTE: `transport` is NOT a valid install diskSelector field on v1.13 - talosctl
+    # validate rejects it ("unknown keys found during decoding"). Valid fields here are
+    # the attribute set (model/serial/name/size/wwid/busPath), per the dave-droid precedent.
+    # Final form once known:  wwid: "nvme.<model>_<serial>_..." exactly as reported.
+    # NVMe confirmed present in maintenance mode (talosctl get disks, 2026-12-01):
+    #   nvme0n1  500 GB  transport=nvme  Inland QN450 NVMe SSD  serial IB26RF0500P00042
+    #   wwid nvme.1e4b-4942...-496e6c616e6420514e343530204e564d6520535344-00000001
+    # Matching on the serial inside the wwid (same style as the dave-droid precedent
+    # `wwid: "*IB25ADK0256S00205"`) pins this exact drive rather than a class of drives.
+    # The only other disk is the USB boot stick (sda, transport=usb, NO wwid), and the
+    # spinning HDD is not present at all right now - so this selector has one candidate.
+    diskSelector:
+      wwid: "nvme.1e4b-49423236524630353030503030303432-496e6c616e6420514e343530204e564d6520535344-00000001"
+    wipe: true
+  kubelet:
+    image: ghcr.io/siderolabs/kubelet:v1.36.2   # base pins v1.35.0; match the control plane
+    # k8s 1.36 NodeRestriction: plain machine.nodeTaints fails ("not allowed to modify
+    # taints") and takes the labels down with it. Register WITH the taint. (talos-add-node)
+    extraConfig:
+      registerWithTaints:
+        - { key: dedicated, value: amd, effect: NoSchedule }
+  nodeLabels:
+    gpu: "on"
+    home-k8s/vendor: amd
+    # NOTE: deliberately does NOT set feature.node.kubernetes.io/pci-1002.present here.
+    # Verified 2026-12-01 via `talosctl get pcidevices` on the maintenance-mode node
+    # (10.0.0.43): the box currently has ZERO AMD/ATI devices - only the Intel Skylake-S
+    # iGPU (0000:00:02.0) - because the 2x R9700s are not installed yet. Hard-coding that
+    # label would assert a hardware fact that is false, which is the same class of bug just
+    # fixed in apps/gpu-vram-exporter.yaml (a fake/misleading hardware label steering a
+    # DaemonSet onto a node it cannot run on). Add this label when the cards are actually
+    # in the slots - or let NFD set it.
+    # Safe to keep gpu=on: HAMi's device plugin selects on pci-10de.present (prereqs/hami.yaml
+    # line 120), not on gpu=on, so nothing NVIDIA-scoped is pulled onto this node by it.
+    # If/when the AMD GPU operator is deployed, its selector is what should key off the
+    # real label below.
+    # feature.node.kubernetes.io/pci-1002.present: "true"
+  nodeTaints:
+    dedicated: amd:NoSchedule   # nothing lands here until the AMD operator tolerates it
+cluster:
+  controlPlane:
+    endpoint: https://10.0.0.194:6443   # base file still says the stale .30

@@ -77,3 +77,36 @@ nodes:
             - siderolabs/nvidia-container-toolkit-lts
     patches:
       - "@./patches/yama-ptrace-scope.yaml"
+
+  # 2x AMD Radeon AI PRO R9700 (gfx1201, RDNA4, 32 GiB each) worker, installed 2026-12-01.
+  # Former NAS chassis: Z170/Skylake-S, 4 cores, 16 GB RAM, Inland QN450 500 GB NVMe.
+  # .43 is its long-standing reservation (it was the NAS), so no new lease was needed.
+  # Rendered the same way as dave-droid: _newconfig/worker.yaml + talos/render-bigly.sh +
+  # talos/patches/bigly-worker.yaml (talsecret.sops.yaml still does not exist, so talhelper
+  # is render/record only here - see the PKI warning in talos/README.md; do NOT run
+  # `talhelper gencommand apply`).
+  # Cards were NOT installed at install time, so this node deliberately carries no
+  # pci-1002.present label and advertises neither nvidia.com/gpu nor amd.com/gpu until the
+  # AMD GPU operator is deployed. Verified post-install: systemdisk=nvme0n1, EPHEMERAL 498 GB.
+  - hostname: bigly
+    ipAddress: 10.0.0.43
+    controlPlane: false
+    installDiskSelector:
+      # NVMe wwids embed the serial HEX-encoded, so an ASCII-serial glob does NOT match
+      # (unlike the SATA wwid dave-droid uses above). Full wwid read programmatically from
+      # `talosctl get disks -o json`; a non-matching selector aborts the apply with no writes.
+      wwid: "nvme.1e4b-49423236524630353030503030303432-496e6c616e6420514e343530204e564d6520535344-00000001"
+    nodeLabels:
+      gpu: "on"                                  # safe: HAMi's plugin keys on pci-10de, not this
+      home-k8s/vendor: amd                        # role marker, not a hardware claim
+    nodeTaints:
+      dedicated: amd:NoSchedule                   # nothing lands here until the AMD stack tolerates it
+    schematic:
+      customization:
+        systemExtensions:
+          officialExtensions:
+            - siderolabs/amdgpu                   # since Talos 1.9 the amdgpu DRM driver is NOT in base
+            - siderolabs/amd-ucode                # -> b6ab12edc37d4a92a0705f4f2f12952d5a1a3f38b51783422b56810b60e230fd
+    patches:
+      - "@./patches/yama-ptrace-scope.yaml"
+      - "@./patches/bigly-worker.yaml"

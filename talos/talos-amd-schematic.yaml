@@ -1,0 +1,57 @@
+# Talos Image Factory schematic for AMD GPU nodes (amdgpu / ROCm).
+#
+# Schematic ID (content hash of this file's canonical form):
+#   b6ab12edc37d4a92a0705f4f2f12952d5a1a3f38b51783422b56810b60e230fd
+#
+# Why these two: since Talos v1.9 the `amdgpu` (and `i915`) DRM drivers were REMOVED
+# from the base image and live only in system extensions — a plain Talos node cannot
+# drive an AMD GPU at all. `amdgpu` ships the kernel modules + firmware binaries;
+# `amd-ucode` ships the CPU/GPU microcode. Docs state the modules load automatically
+# via the extension, so unlike NVIDIA no `machine.kernel.modules` block is required.
+# Docs: docs.siderolabs.com/talos/v1.13/configure-your-talos-cluster/hardware-and-drivers/amd-gpu
+#
+# Reproduce the ID (the factory hashes this body for you):
+#   curl -sX POST https://factory.talos.dev/schematics \
+#        -H 'Content-Type: application/json' \
+#        -d '{"customization":{"systemExtensions":{"officialExtensions":["siderolabs/amdgpu","siderolabs/amd-ucode"]}}}'
+#
+# Installer image to put in machine.install.image for an AMD worker:
+#   factory.talos.dev/installer/b6ab12edc37d4a92a0705f4f2f12952d5a1a3f38b51783422b56810b60e230fd:v1.13.6
+#
+# Boot media built 2026-11-28 with this schematic at v1.13.6 (matches talosVersion in
+# talconfig.yaml — the cluster's Talos version must equal the node's):
+#   metal-amd64.iso  412430336 bytes
+#   sha256 3ec2e8c80c371d6a264e680caa1928ef52af8a374dcc5244147915ed64088a60
+#   (the factory's checksum endpoint returned "enterprise not enabled", so integrity
+#    rests on TLS to factory.talos.dev; the ISO's own volume id is TALOS_V1_13_6)
+#
+# TWO ARTIFACTS, same schematic - they are NOT interchangeable:
+#   metal-amd64.iso   412430336 B  sha256 3ec2e8c80c371d6a264e680caa1928ef52af8a374dcc5244147915ed64088a60
+#       -> installer media. Boots live into MAINTENANCE MODE; applying a config installs
+#          Talos to an internal disk and reboots off it. Use this to do a real install.
+#   metal-amd64.raw.xz 264488984 B -> 4453302272 B uncompressed
+#       raw.xz sha256 0e789b0e8166c29b7f10930cb419253820f9d560eb4bf207f8644df5a74d4203
+#       raw   sha256 0cc8ce8c55a1f6f99e8e42fec659ad0dee80c75be0b60b06b1700244c09674b4
+#       -> Talos is ALREADY INSTALLED in this image, so writing it to a USB stick makes
+#          the stick itself the system disk; applying a config turns it straight into a
+#          running node with no install step. Flashed to the Lexar 125GB
+#          (by-id usb-Lexar_USB_Flash_Drive_4378096073087936-0:0) on 2026-11-29 and
+#          verified byte-exact on read-back. This is the "run a node off the stick for a
+#          few days" path - WORKER ONLY, and keep PVCs/model weights off it: /var, the
+#          containerd store and local-path-provisioner all land on the stick.
+#          Measured on this stick: 63.1 MB/s sustained sequential write; random 4K is
+#          the number that matters for containerd/kubelet and was not measured.
+#       Note: a RAM-only/no-disk-running node is NOT supported upstream - see talos
+#       #11317 (open) and #8426 (stale/closed); boot media only ever gives maintenance.
+customization:
+  systemExtensions:
+    officialExtensions:
+      - siderolabs/amdgpu
+      - siderolabs/amd-ucode
+
+# Optional per-hardware kernel args (NOT needed for ordinary discrete GPUs — only add
+# if the node has an AMD iGPU/APU whose stolen memory needs a bigger GTT, per the docs'
+# Strix Halo example and the AMD-max-395 report in talos discussion #10286):
+#   extraKernelArgs:
+#     - amdgpu.gttsize=131072
+#     - ttm.pages_limit=33554432
