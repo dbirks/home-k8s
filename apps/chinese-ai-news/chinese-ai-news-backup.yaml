@@ -46,7 +46,7 @@ spec:
                 - {name: backups, mountPath: /backups}
           containers:
             - name: backup
-              image: ghcr.io/dbirks/chinese-ai-news:main@sha256:9b93e11b15cf7e84610039df58c6dd8c541e8409f63a4922ff227014fc583d0c # {"$imagepolicy": "flux-system:chinese-ai-news"}
+              image: ghcr.io/dbirks/chinese-ai-news:main@sha256:88a76d23cc4be652de4839a08a042cf089d99e044ae340248e2abe399702900b # {"$imagepolicy": "flux-system:chinese-ai-news"}
               command:
                 - sh
                 - -c
