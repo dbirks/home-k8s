@@ -80,7 +80,7 @@ i8 is the only KV dtype for this model: i6r, i4r and fp8 are refused at load, ev
 Measured tokens per card:
 - base: 223K
 - vision tower in RAM: +36K
-- `max-num-seqs` 2: +20K
+- `max-num-seqs` 2: +20K (live is 4 for concurrency: 263,488 tokens)
 - headroom 96-128 and `queue-reserve` 2: **~284K** (card settles ~400 MiB free)
 
 ### Host RAM (bigly has 16 GB)
@@ -99,7 +99,8 @@ Qwen: load peak ~7.5-8.6 GB (~4 GiB of it loader buffers), then ~4.3 GB anon ste
   `max-model-len: 200000` (the converted --max-ctx).
 - KV is cheap: only 8 of 48 layer visits are full attention, 16.25 KiB a token at i8.
   - `max-num-seqs 4`: 800K tokens, with 3.65 GiB unusable.
-  - **`max-num-seqs 5`: 1.0M tokens = 5 full 200K sessions, 441 MiB unusable.** 6 would not fit.
+  - `max-num-seqs 5`: 1.0M tokens = 5 full 200K sessions, 441 MiB unusable.
+  - **`max-num-seqs 6` (live): 1.02M tokens, 86% of the 6 x 200K worst case.**
 - The vision tower stays in VRAM; there is VRAM to spare and no host RAM to spare.
 - Loads in ~9 s (14.4 GiB at ~2.6 GB/s). Host RAM ~3.0 GB steady, 3.4 GB peak; the limit is 8Gi.
   Checkpoint slots pin 1.9 GiB (Radiance caps them at an eighth of host RAM).
@@ -110,12 +111,16 @@ Qwen: load peak ~7.5-8.6 GB (~4 GiB of it loader buffers), then ~4.3 GB anon ste
 ## Collective (unique aliases per machine; one url per backend)
 | backend | alias | context | prod / dev concurrency | why |
 |---|---|---|---|---|
-| `qwen38-27b-radiance` | `qwen3-8-27b` | 262,144 | 2 / 1 | max-num-seqs 2; ~284K KV |
-| `inkling2-mini-radiance` | `inkling-2-mini` | 200,000 | 4 / 1 | max-num-seqs 5, every sequence fully backed |
+| `qwen38-27b-radiance` | `qwen3-8-27b` | 262,144 | 4 / 1 | max-num-seqs 4; 263K KV shared |
+| `inkling2-mini-radiance` | `inkling-2-mini` | 200,000 | 6 / 1 | max-num-seqs 6; 1.02M KV = 5.1 full sessions |
 
 These aliases belong to the parked RTX PRO 6000 vLLM engine and the parked laptop Basalt engine; their blocks are
 commented out. To revive one of those, take its alias back from Radiance first, or the contributor keeps its old
-config and logs "duplicate model alias". A 6th parallel inkling request through the gateway returns 429, as intended.
+config and logs "duplicate model alias". Prod concurrency = max-num-seqs; dev is unused, so it is not counted. Past prod concurrency the gateway returns 429.
+
+KV oversubscription is safe: Radiance admits a request only when its KV fits and holds the rest back. Measured
+2026-12-01, Qwen with 4 slots and 263K KV, 4 parallel 105K-token prompts (420K): all 200 OK, finishing at
+93 / 152 / 216 / 217 s. Nothing errors; it just waits.
 
 ### Debug
 The pod has no shell; use `kubectl exec <pod> -c radiance -- busybox sh`. Useful files:

@@ -18,6 +18,8 @@
 #   + vision-tower-placement: ram                        259,424
 #   + max-num-seqs 2 (less per-sequence DeltaNet state)  279,712
 #   + gpu-headroom 96, queue-reserve 2                   284,800 (card settles ~400 MiB free); we run headroom 128.
+#   LIVE: max-num-seqs 4 for Collective concurrency 4 -> 263,488 tokens shared; Radiance holds back requests whose KV
+#   does not fit (4 x 105K prompts: all OK, queued). 
 # So ~280K tokens a card: one full 262K session, or two ~140K ones. Collective concurrency 2 per engine.
 # Host RAM: load peak ~7.5 GB, steady ~4.3 GB anon per engine (Inkling's pod waits for this one's /health, so the load peaks never overlap); (vision tower 879 MiB + token embedding 469 MiB + 1.8 GiB checkpoint slots pinned).
 # Cold load ~60 s (22.6 GiB at 2.2-2.5 GB/s from the NVMe).
