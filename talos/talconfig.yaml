@@ -85,9 +85,11 @@ nodes:
   # talos/patches/bigly-worker.yaml (talsecret.sops.yaml still does not exist, so talhelper
   # is render/record only here - see the PKI warning in talos/README.md; do NOT run
   # `talhelper gencommand apply`).
-  # Cards were NOT installed at install time, so this node deliberately carries no
-  # pci-1002.present label and advertises neither nvidia.com/gpu nor amd.com/gpu until the
-  # AMD GPU operator is deployed. Verified post-install: systemdisk=nvme0n1, EPHEMERAL 498 GB.
+  # Cards were installed 2026-12-01 and amdgpu bound to both (DCN 4.0.1, gfx rings), so the
+  # pci-1002.present label is now set. Slot reality (MSI Z170A PC MATE, MS-7971, BIOS A.40 2015-09-07):
+  # card 1 = CPU root port 00:01.0 at gen3 x16; card 2 = CHIPSET root port 00:1c.4 at gen3 x4, so it
+  # shares the ~3.9 GB/s DMI uplink with the boot NVMe (0d:00.0), SATA, USB and the NIC. Both cards got
+  # 256 MB BAR0 -> no Resizable BAR on this platform. Measured via sysfs, not assumed.
   - hostname: bigly
     ipAddress: 10.0.0.43
     controlPlane: false
@@ -99,6 +101,7 @@ nodes:
     nodeLabels:
       gpu: "on"                                  # safe: HAMi's plugin keys on pci-10de, not this
       home-k8s/vendor: amd                        # role marker, not a hardware claim
+      feature.node.kubernetes.io/pci-1002.present: "true"   # cards installed 2026-12-01
     nodeTaints:
       dedicated: amd:NoSchedule                   # nothing lands here until the AMD stack tolerates it
     schematic:

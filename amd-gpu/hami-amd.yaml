@@ -1,0 +1,128 @@
+# HAMi AMD device plugin -> exposes `amd.com/gpu` on bigly (2x Radeon AI PRO R9700, gfx1201/RDNA4).
+#
+# WHY HAMi AND NOT THE AMD GPU OPERATOR / ROCm PLUGIN
+# - AMD GPU Operator v1.5.1 does officially support the "AMD Radeon AI PRO" family (our exact cards),
+#   but the operator's headline feature is automated DRIVER install (DKMS/ROCm stack). On Talos the
+#   driver is already provided by the siderolabs/amdgpu extension (schematic b6ab12ed...), so the
+#   operator's main job is not just redundant but would fight the immutable OS.
+# - ROCm/k8s-device-plugin (the upstream) could not be confirmed hook-free for allocation; its docs
+#   do not say. HAMi's does: enforcement is `LD_AUDIT` + libamvgpu.so in USERSPACE plus a kernel
+#   dmem cgroup cap - no OCI runtime hook has to be registered in containerd, which Talos cannot
+#   easily accommodate. That is the deciding factor on an immutable node.
+# - This cluster already runs HAMi (prereqs/hami.yaml, chart 2.9.0) for NVIDIA slicing, so the
+#   scheduler/webhook are in place and the mental model matches `nvidia.com/gpumem` habits.
+#
+# VERIFIED PREREQUISITES ON bigly (2026-12-01, via talosctl):
+#   /dev/kfd present; /dev/dri has card0, card1, renderD128, renderD129 (both cards)
+#   amdgpu actually BOUND (not merely loaded): "amdgpu 0000:08:00.0: amdgpu: [drm] Display Core
+#   v3.2.351 initialized on DCN 4.0.1" + gfx ring init for 03:00.0 and 08:00.0
+#   kernel 6.18.38 >= 6.14 -> dmem cgroup hard VRAM cap available
+#
+# VERSION PINNING - DO NOT "just bump it"
+#   Chart tag amd-gpu-helm-0.0.4 declares appVersion "0.0.4", but ghcr.io/project-hami/amd-device-plugin
+#   publishes only 0.0.1 / 0.0.2 / 0.0.3 (checked via the registry tags API). Installing 0.0.4 would
+#   render a pod asking for a nonexistent image tag - precisely the "chart and image must come from the
+#   same commit" hazard in docs/user-guide/installation.md. 0.0.3 is the newest tag where both exist,
+#   and the image tag is pinned explicitly too rather than trusting appVersion.
+#
+# TALOS-SPECIFIC ADAPTATIONS (both learned from this repo's own NVIDIA experience)
+#   1. dp.hostHookPath defaults to "/usr/local" and the chart's postStart installer writes
+#      <hostHookPath>/vgpu/libamvgpu.so ON THE HOST. /usr/local is READ-ONLY on Talos - the same wall
+#      documented in prereqs/hami.yaml ("global.gpuHookPath: /var/lib/hami"). Moved under /var.
+#      Distinct from the NVIDIA dir on purpose: libamvgpu.so vs libvgpu.so would share a vgpu/ subdir
+#      and I am not putting two hook installers in one directory. Note the *container*-side path is
+#      compiled into the plugin as /usr/local/vgpu/libamvgpu.so - only the HOST path is configurable.
+#   2. The chart's default tolerations are [CriticalAddonsOnly Exists] ONLY. bigly carries
+#      dedicated=amd:NoSchedule, so the DaemonSet would NEVER schedule without the extra toleration.
+#      (Same class of bug as apps/gpu-vram-exporter.yaml before its fix.)
+#   3. node_selector defaults reference NFD's long-form label (pci-0300_1002.present), which this
+#      cluster does not produce - there is no NFD, per talos-add-node. Pinned instead to
+#      home-k8s/vendor=amd, a label this repo sets and controls.
+#
+# KNOWN OPEN RISKS (why this lives in its own Kustomization with wait:false - see flux-system/amd-gpu.yaml)
+#   - Pre-1.0 (0.0.x). Upstream STATUS.md marks much of it unverified; it was developed on an Instinct
+#     MI325X, not consumer RDNA4. Nothing here has been proven on gfx1201 + Talos.
+#   - Whether HAMi chart 2.9.0's scheduler actually binds amd.com/* was not confirmable from the docs.
+#     If pods stay Pending after the plugin registers, a HAMi bump is the suspect - and prereqs/hami.yaml
+#     documents that a HAMi edit can wedge the whole repo (single-node rollout trap; use
+#     .agents/skills/hami-gpu-accounting/scripts/hami-rollout-guard.sh before touching it).
+#   - dp.dmemBackend + per-container metrics need the SYSTEMD cgroup driver. Talos's kubelet cgroup
+#     driver was not verified here; if the dmem cap is unavailable the plugin logs one line and skips it,
+#     leaving LD_AUDIT-only (soft) enforcement.
+#   - dp.muslFailClosed stays off: its defaults are RKE2/k3s paths (/run/k3s/containerd, ...rancher...),
+#     wrong on Talos (Talos's socket is /run/containerd/containerd.sock).
+#   - splitCount 0 = auto, which means **2 shares per GPU on gfx12** (by design: RDNA4 has few compute
+#     queues), not the 10 this cluster uses on NVIDIA. 32 GiB / 2 = 16 GiB slices, so unlike the NVIDIA
+#     "deviceSplitCount raised -> a pod asking gpumem 4096 can never land" trap, whole-slice requests
+#     here are large. Do not raise splitCount on these cards to chase finer granularity.
+#   - A whole-GPU pod gets NO hook and NO dmem cap, so never mix whole-GPU and sliced pods on one card
+#     when VRAM isolation matters (upstream warning).
+---
+apiVersion: source.toolkit.fluxcd.io/v1
+kind: GitRepository
+metadata:
+  name: amd-device-plugin
+  namespace: flux-system
+spec:
+  interval: 1h
+  url: https://github.com/Project-HAMi/amd-device-plugin
+  ref:
+    tag: amd-gpu-helm-0.0.3
+  ignore: |
+    # only the chart is needed
+    /*
+    !/helm
+---
+apiVersion: helm.toolkit.fluxcd.io/v2
+kind: HelmRelease
+metadata:
+  name: amd-gpu
+  namespace: kube-system
+spec:
+  interval: 30m
+  install:
+    remediation:
+      retries: 3
+  upgrade:
+    remediation:
+      retries: 3
+  chart:
+    spec:
+      chart: helm/amd-gpu
+      version: "0.0.3"
+      sourceRef:
+        kind: GitRepository
+        name: amd-device-plugin
+        namespace: flux-system
+      interval: 1h
+  values:
+    dp:
+      image:
+        repository: ghcr.io/project-hami/amd-device-plugin
+        tag: "0.0.3"            # pinned explicitly; chart appVersion alone would not be safe
+      hostHookPath: /var/lib/hami-amd      # Talos: /usr/local is read-only
+      splitCount: 0                        # auto -> 2 per gfx12 (RDNA4), 10 elsewhere
+      dmemBackend: true                    # kernel >= 6.14 hard VRAM cap (bigly: 6.18.38)
+      allocatorPolicy: binpack             # matches the NVIDIA side (gpuSchedulerPolicy: binpack)
+      logVerbosity: 2
+      healthPulse: 10
+      hookInstaller:
+        enabled: true
+      muslFailClosed:
+        enabled: false                     # RKE2/k3s defaults; wrong on Talos
+      cdi:
+        enabled: false
+    monitor:
+      enabled: false                       # needs systemd cgroup driver; enable deliberately later
+    # The chart default tolerates ONLY CriticalAddonsOnly - bigly is tainted.
+    tolerations:
+      - key: CriticalAddonsOnly
+        operator: Exists
+      - key: dedicated
+        operator: Equal
+        value: amd
+        effect: NoSchedule
+    node_selector_enabled: true
+    node_selector:
+      home-k8s/vendor: amd
+      kubernetes.io/arch: amd64

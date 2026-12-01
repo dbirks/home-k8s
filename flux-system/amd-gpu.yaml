@@ -1,0 +1,23 @@
+# Isolated on purpose - do not fold this into flux-system/prereqs.yaml.
+#
+# prereqs has `wait: true`, and per prereqs/hami.yaml a prereqs Kustomization that goes unhealthy
+# blocks the dependsOn chain (infra -> apps), i.e. NOTHING ELSE IN THE REPO RECONCILES while it
+# retry-loops. The AMD device plugin is pre-1.0, unverified on consumer RDNA4, and unverified on
+# Talos - exactly the kind of thing that should not be able to take the cluster's GitOps with it.
+# `wait: false` keeps a bad plugin deploy contained to this Kustomization.
+apiVersion: kustomize.toolkit.fluxcd.io/v1
+kind: Kustomization
+metadata:
+  name: amd-gpu
+  namespace: flux-system
+spec:
+  interval: 10m
+  retryInterval: 2m
+  sourceRef:
+    kind: GitRepository
+    name: flux-system
+  path: ./amd-gpu
+  prune: true
+  wait: false
+  dependsOn:
+    - name: prereqs

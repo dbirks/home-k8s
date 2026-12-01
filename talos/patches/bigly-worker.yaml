@@ -42,19 +42,14 @@ machine:
   nodeLabels:
     gpu: "on"
     home-k8s/vendor: amd
-    # NOTE: deliberately does NOT set feature.node.kubernetes.io/pci-1002.present here.
-    # Verified 2026-12-01 via `talosctl get pcidevices` on the maintenance-mode node
-    # (10.0.0.43): the box currently has ZERO AMD/ATI devices - only the Intel Skylake-S
-    # iGPU (0000:00:02.0) - because the 2x R9700s are not installed yet. Hard-coding that
-    # label would assert a hardware fact that is false, which is the same class of bug just
-    # fixed in apps/gpu-vram-exporter.yaml (a fake/misleading hardware label steering a
-    # DaemonSet onto a node it cannot run on). Add this label when the cards are actually
-    # in the slots - or let NFD set it.
-    # Safe to keep gpu=on: HAMi's device plugin selects on pci-10de.present (prereqs/hami.yaml
-    # line 120), not on gpu=on, so nothing NVIDIA-scoped is pulled onto this node by it.
-    # If/when the AMD GPU operator is deployed, its selector is what should key off the
-    # real label below.
-    # feature.node.kubernetes.io/pci-1002.present: "true"
+    # Cards went in 2026-12-01, so this hardware claim is now true and the label is live on the
+    # node (applied with merge-style `talosctl patch mc`, mirrored here per the day-2 rule in
+    # talos/README.md). Verified before adding: amdgpu bound to 0000:03:00.0 and 0000:08:00.0,
+    # /dev/kfd + /dev/dri/{card0,card1,renderD128,renderD129} present.
+    feature.node.kubernetes.io/pci-1002.present: "true"
+    # NOTE: 0x1002 = ATI/AMD DISPLAY device. 0x1022 is AMD host-side/CPU - a different label,
+    # and the one listed in .agents/skills/talos-hardware-inventory. Consumed by
+    # amd-gpu/hami-amd.yaml's workload-side placement (which pins on home-k8s/vendor=amd).
   nodeTaints:
     dedicated: amd:NoSchedule   # nothing lands here until the AMD operator tolerates it
 cluster:
