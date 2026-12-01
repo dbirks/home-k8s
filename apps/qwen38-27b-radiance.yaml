@@ -231,3 +231,17 @@ spec:
   selector: { app.kubernetes.io/name: qwen38-27b-radiance, app.kubernetes.io/instance: b }
   ports:
     - { name: http, port: 8000, targetPort: http }
+---
+# Combined Service over BOTH engines: the Collective contributor takes one url per backend and unique aliases, so its
+# single `radiance` backend points here. The per-engine Services (-a, -b) stay for direct tests.
+apiVersion: v1
+kind: Service
+metadata:
+  name: qwen38-27b-radiance
+  namespace: default
+  labels: { app.kubernetes.io/name: qwen38-27b-radiance }
+spec:
+  type: ClusterIP
+  selector: { app.kubernetes.io/name: qwen38-27b-radiance }
+  ports:
+    - { name: http, port: 8000, targetPort: http }

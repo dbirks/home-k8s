@@ -233,29 +233,14 @@ data:
       # ONE ENGINE PER CARD (apps/qwen38-27b-radiance.yaml, Services -a and -b): no P2P on that board, so TP2 lost 2.6x
       # prefill. Each engine: ~2,900 t/s prefill, ~55 t/s single-stream decode (DFlash2), i8 KV ~284K tokens, max-num-seqs 2.
       # At the expected ~150-200K tokens per agent request a card holds ~1.5 such requests, so 2 per engine (Radiance
-      # queues the rest internally). Separate test alias until it has run real agent work; then consider qwen3-8-27b.
-      - name: radiance-a
-        url: http://qwen38-27b-radiance-a.default.svc.cluster.local:8000
+      # queues the rest internally); 4 in all on the one combined backend. Separate test alias until it has run real agent work; then consider qwen3-8-27b.
+      # The contributor allows ONE url per backend and a unique alias per machine ("duplicate model alias" refused a
+      # radiance-a + radiance-b pair, 2026-12-01), so both engines sit behind the combined Service qwen38-27b-radiance
+      # (kube-proxy spreads requests; a turn may land on the engine without its cached prefix).
+      - name: radiance
+        url: http://qwen38-27b-radiance.default.svc.cluster.local:8000
         protocols: [openai, anthropic]   # Radiance serves /v1/chat/completions, /v1/responses and /v1/messages
-        concurrency: 2         # = max-num-seqs 2; ~284K KV holds one full 262K request or two ~140K
-        models:
-          - alias: qwen3-8-27b-radiance
-            model: qwen3.8-27b-iq6r
-            limits:
-              context: 262144
-            # Probed 2026-12-01: reasoning_effort none turns thinking off; low/medium/xhigh think (template default xhigh,
-            # server default set to medium). Anthropic thinking.type=disabled works on /v1/messages. Tool calls + vision OK.
-            reasoning:
-              levels:
-                - none
-                - low
-                - medium
-                - xhigh
-            inputs: [text, image]
-      - name: radiance-b
-        url: http://qwen38-27b-radiance-b.default.svc.cluster.local:8000
-        protocols: [openai, anthropic]   # Radiance serves /v1/chat/completions, /v1/responses and /v1/messages
-        concurrency: 2         # = max-num-seqs 2; ~284K KV holds one full 262K request or two ~140K
+        concurrency: 4         # 2 engines x max-num-seqs 2; each ~284K KV holds one full 262K request or two ~140K
         models:
           - alias: qwen3-8-27b-radiance
             model: qwen3.8-27b-iq6r
