@@ -1,0 +1,131 @@
+# Thinking Machines Inkling 2 Mini (26.4B / 3.4B active looped MoE) as StillDeadcode's IQ4R-V4 + DFlash2 container on
+# Radiance 2.4.1, on ONE of bigly's Radeon AI PRO R9700s; the other card serves Qwen3.8-27B (apps/qwen38-27b-radiance.yaml).
+# Issue #175. Weights: apps/inkling2-mini-radiance-models.yaml (PVC inkling2-mini-radiance-models, 14.43 GiB, read-only).
+# Skill: .agents/skills/qwen38-27b-radiance (Radiance on bigly). Collective: backend inkling2-mini-radiance, alias inkling-2-mini.
+#
+# Config follows the model card's own serve block (tp 1 = "serves it on one 32 GB card"): i8 KV, DFlash2 depth 7 with an
+# adaptive window. Only 8 of the 48 layer visits per token are full attention, so KV is cheap: the weights leave ~15 GiB
+# of the card for KV and per-sequence sliding-window state. max-model-len 200000 = the container's converted --max-ctx.
+# Vision tower stays in VRAM (unlike Qwen's): Inkling has VRAM to spare and bigly's 16 GB of host RAM does not.
+#
+# Labels are deliberately NOT app.kubernetes.io/name: inkling-2-mini: that selector belongs to the laptop engines'
+# shared Service in apps/inkling2-mini-basalt.yaml (parked).
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: inkling2-mini-radiance
+  namespace: default
+data:
+  radiance.yaml: |
+    server:
+      host: 0.0.0.0
+      port: 8000
+    memory:
+      gpu-headroom-mib: 256
+      queue-reserve: 2
+      host-headroom-mib: 512       # pins are budgeted against the pod cgroup minus this (see the Qwen manifest)
+    models:
+      inkling-2-mini:
+        model: /models/inkling-2-mini-iq4r-v4.rad
+        tp: 1
+        placement: all_vram
+        weights-disk-tier: false
+        max-model-len: 200000
+        max-num-seqs: 4
+        kv-cache-dtype: i8
+        num-speculative-tokens: 7
+        draft-window: adaptive
+        prefix-cache-mib: 0
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: inkling2-mini-radiance
+  namespace: default
+  labels: { app.kubernetes.io/name: inkling2-mini-radiance }
+spec:
+  replicas: 1
+  strategy: { type: Recreate }
+  selector:
+    matchLabels: { app.kubernetes.io/name: inkling2-mini-radiance }
+  template:
+    metadata:
+      labels: { app.kubernetes.io/name: inkling2-mini-radiance }
+    spec:
+      schedulerName: hami-scheduler
+      enableServiceLinks: false
+      automountServiceAccountToken: false
+      shareProcessNamespace: true  # pause is PID 1 (upstream runs --init so SIGTERM reaches the engine)
+      terminationGracePeriodSeconds: 60
+      nodeSelector: { kubernetes.io/hostname: bigly, home-k8s/vendor: amd }
+      tolerations:
+        - { key: dedicated, operator: Equal, value: amd, effect: NoSchedule }
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1000
+        runAsGroup: 1000
+        seccompProfile: { type: RuntimeDefault }
+      initContainers:
+        # 1. the download Job's verified marker; 2. stagger behind Qwen's load (each load peaks at several GB of
+        # bigly's 16 GB): wait up to 5 min for its /health, then start regardless.
+        - name: wait-ready
+          image: docker.io/stilldeadcode/radiance:2.4.1@sha256:31011253951c17a48e75dffa45fe48db4ef58768ca2b9ff83e6abb2770ad831f
+          command: ["busybox", "sh", "-c", "until [ -f /models/.verified-inkling-2-mini-iq4r-v4.rad-e1eca628d2c9b855d82e0e402a0f1e2d1c54f49e ]; do echo waiting for weights; sleep 15; done; for i in $(busybox seq 60); do busybox wget -qO- -T 3 http://qwen38-27b-radiance.default.svc.cluster.local:8000/health && exit 0; sleep 5; done; exit 0"]
+          securityContext: { allowPrivilegeEscalation: false, capabilities: { drop: ["ALL"] }, readOnlyRootFilesystem: true }
+          resources:
+            requests: { cpu: 10m, memory: 16Mi }
+            limits: { memory: 64Mi }
+          volumeMounts:
+            - { name: models, mountPath: /models, readOnly: true }
+      containers:
+        - name: radiance
+          image: docker.io/stilldeadcode/radiance:2.4.1@sha256:31011253951c17a48e75dffa45fe48db4ef58768ca2b9ff83e6abb2770ad831f
+          args: ["--config", "/config/radiance.yaml"]
+          ports:
+            - { name: http, containerPort: 8000 }
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities: { drop: ["ALL"] }
+            readOnlyRootFilesystem: true
+          env:
+            - { name: HOME, value: /tmp }
+          startupProbe:
+            httpGet: { path: /health, port: http }
+            periodSeconds: 10
+            failureThreshold: 60
+          readinessProbe:
+            httpGet: { path: /health, port: http }
+            periodSeconds: 10
+            timeoutSeconds: 5
+          livenessProbe:
+            httpGet: { path: /health, port: http }
+            periodSeconds: 30
+            timeoutSeconds: 10
+            failureThreshold: 6
+          resources:
+            requests: { amd.com/gpu: "1", cpu: "1", memory: 4Gi }
+            limits: { amd.com/gpu: "1", cpu: "2", memory: 8Gi }
+          volumeMounts:
+            - { name: models, mountPath: /models, readOnly: true }
+            - { name: config, mountPath: /config, readOnly: true }
+            - { name: tmp, mountPath: /tmp }
+      volumes:
+        - name: models
+          persistentVolumeClaim: { claimName: inkling2-mini-radiance-models, readOnly: true }
+        - name: config
+          configMap: { name: inkling2-mini-radiance }
+        - name: tmp
+          emptyDir: { sizeLimit: 1Gi }
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: inkling2-mini-radiance
+  namespace: default
+  labels: { app.kubernetes.io/name: inkling2-mini-radiance }
+spec:
+  type: ClusterIP
+  selector: { app.kubernetes.io/name: inkling2-mini-radiance }
+  ports:
+    - { name: http, port: 8000, targetPort: http }
