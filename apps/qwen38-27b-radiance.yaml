@@ -1,25 +1,30 @@
-# Qwen3.8-27B IQ6R-V4 on StillDeadcode Radiance 2.4.1, tensor-parallel over BOTH Radeon AI PRO R9700s on bigly.
-# Issue #175. Weights: apps/qwen38-27b-radiance-models.yaml (PVC qwen38-27b-radiance-models). Skill:
-# .agents/skills/qwen38-27b-radiance. Not on the LLM Collective yet (test model id first, after validation).
+# Qwen3.8-27B IQ6R-V4 on StillDeadcode Radiance 2.4.1 on bigly: ONE ENGINE PER R9700 (two Deployments, a and b).
+# Issue #175. Weights: apps/qwen38-27b-radiance-models.yaml (PVC qwen38-27b-radiance-models, read-only in both pods).
+# Skill: .agents/skills/qwen38-27b-radiance. Collective: two backends (one per engine), alias qwen3-8-27b-radiance.
 #
-# Verified, not assumed (2026-12-01):
-#   - Image: index sha256:35eeee19... -> linux/amd64 sha256:31011253... (registry-1.docker.io). FROM scratch +
-#     static busybox; ENTRYPOINT radiance; GPU_MAX_ALLOC_PERCENT/GPU_MAX_HEAP_SIZE=100 baked in.
-#   - Config schema from the pinned image's own --help (upstream tp2 compose at tag v2.4.1 read too):
-#     placement takes all_vram|layer_offload|expert_tiered|auto - `vram` (as first drafted in #175) is REFUSED.
-#     There is no pipeline/layer split across cards: multi-card = tp only.
-#   - amd.com/gpu: 2 -> both physical cards (HAMi splitCount 1): ROCR_VISIBLE_DEVICES shows both UUIDs, the pod
-#     gets renderD128+renderD129 (mode 0666) and /dev/kfd (0666), so a non-root user needs no render/video group.
-#   - Talos kubelet already applies RuntimeDefault seccomp (Seccomp: 2 in a pod with no profile set). Upstream
-#     runs unconfined because Docker's default refuses io_uring + mbind/set_mempolicy; io_uring only matters
-#     for Flash-Next's n-gram table. See the seccomp note on the container.
-#   - KFD topology on bigly has NO p2p_links between the two GPUs (no ReBAR, 256 MB BAR0): collectives are
-#     host-staged. GPU1 = CPU gen3 x16; GPU2 = chipset gen3 x4 sharing DMI with the boot NVMe.
-#   - memlock is 8 MiB in pods (containerd default). Radiance's pinned buffers the cards read are not counted
-#     against it (upstream DOCKER.md); only ngram-placement: ram locks memory, not used for this model.
+# WHY ONE ENGINE PER CARD, NOT tp: 2 (measured 2026-12-01, bench pod, cold prompts, 256 output tokens):
+#                         prefill (1 req)   TTFT @24.6K   decode 1 req   aggregate 4 x 1.6K
+#   TP2 exact             ~1,070 t/s        23.3 s        81-87 t/s      85 t/s
+#   TP2 wht6 (lossy)      ~1,800 t/s        13.1 s        77-83 t/s      116 t/s
+#   TP1 card 0 (x16)      ~2,900 t/s         8.7 s        51-55 t/s      121 t/s
+#   TP1 card 1 (x4)       ~2,950 t/s         9.0 s        58-60 t/s      124 t/s
+# No P2P on this box (no ReBAR: 256 MB BAR0; Z170's host bridge is not on the kernel's p2pdma whitelist; confirmed by
+# Radiance "no peer-to-peer access between cards" and `p2p: on` refusing to start), so TP all-reduce goes through host
+# RAM and the chipset x4 link. A lone card does not care about the x4 slot (weights are VRAM-resident).
 #
-# No API key: cluster-internal only, like the other engines (user decision 2026-12-01). Admin routes
-# (/diagnostics, /admin/*) stay loopback-only without one.
+# KV SIZING (one card, measured startup ledger): i8 is the only KV dtype this model's plugin serves (i6r/i4r/fp8 refused).
+#   base (vision in VRAM, 4 seqs, headroom 512)          223,392 tokens
+#   + vision-tower-placement: ram                        259,424
+#   + max-num-seqs 2 (less per-sequence DeltaNet state)  279,712
+#   + gpu-headroom 96, queue-reserve 2                   284,800 (card settles ~400 MiB free); we run headroom 128.
+# So ~280K tokens a card: one full 262K session, or two ~140K ones. Collective concurrency 2 per engine.
+# Host RAM: ~4.3 GB anon per engine (vision tower 879 MiB + token embedding 469 MiB + 1.8 GiB checkpoint slots pinned).
+# Cold load ~60 s (22.6 GiB at 2.2-2.5 GB/s from the NVMe).
+#
+# Pod facts: amd.com/gpu: 1 = one whole physical card (HAMi AMD splitCount 1), seen as card 0 in the pod. renderD/kfd are
+# 0666, so non-root needs no render group. Talos already applies RuntimeDefault seccomp. memlock 8 MiB: Radiance warns
+# it cannot mlock the pinned embedding (harmless, no swap). No API key (cluster-internal, user decision).
+# Template default reasoning_effort is xhigh; reasoning-effort: medium below matches the other 27B engines.
 ---
 apiVersion: v1
 kind: ConfigMap
@@ -32,46 +37,46 @@ data:
       host: 0.0.0.0
       port: 8000
     memory:
-      gpu-headroom-mib: 512        # per card
-      host-headroom-mib: 4096      # engine reserve when pinning host memory; NOT a cgroup guarantee
+      gpu-headroom-mib: 128        # 96 left ~400 MiB free; 128 keeps a margin
+      queue-reserve: 2             # one model, never parks: fewer ready hardware queues, more KV
     models:
       qwen3.8-27b-iq6r:
         model: /models/qwen3.8-27b-iq6r-v4.rad
-        tp: 2
-        tp-wire: exact
-        p2p: auto
-        placement: all_vram
+        tp: 1                      # the pod is given exactly one card
+        placement: all_vram        # (`vram` is refused by 2.4.1)
         weights-disk-tier: false
         max-model-len: 262144
-        max-num-seqs: 4
+        max-num-seqs: 2
         max-num-batched-tokens: 2048
         kv-cache-dtype: i8
         state-cache-dtype: f32
-        num-speculative-tokens: auto
+        num-speculative-tokens: auto   # DFlash2 drafter bundled in the .rad, depth 7, adaptive window
         draft-window: adaptive
-        prefix-cache-mib: 0        # "0 is off": the HOST tier for evicted prefixes; GPU prefix reuse stays on
+        prefix-cache-mib: 0        # host tier for evicted prefixes off; GPU prefix reuse stays on
         checkpoint-interval: 2048
+        vision-tower-placement: ram    # +36K tokens of KV for 879 MiB of host RAM
+        reasoning-effort: medium
 ---
 apiVersion: apps/v1
 kind: Deployment
 metadata:
-  name: qwen38-27b-radiance
+  name: qwen38-27b-radiance-a
   namespace: default
-  labels: { app.kubernetes.io/name: qwen38-27b-radiance }
+  labels: { app.kubernetes.io/name: qwen38-27b-radiance, app.kubernetes.io/instance: a }
 spec:
-  replicas: 0                      # staged; brought to 1 after the benchmark pod run (#175)
-  strategy: { type: Recreate }     # two whole cards: never two pods
+  replicas: 1
+  strategy: { type: Recreate }
   selector:
-    matchLabels: { app.kubernetes.io/name: qwen38-27b-radiance }
+    matchLabels: { app.kubernetes.io/name: qwen38-27b-radiance, app.kubernetes.io/instance: a }
   template:
     metadata:
-      labels: { app.kubernetes.io/name: qwen38-27b-radiance }
+      labels: { app.kubernetes.io/name: qwen38-27b-radiance, app.kubernetes.io/instance: a }
     spec:
       schedulerName: hami-scheduler
       enableServiceLinks: false
       automountServiceAccountToken: false
-      shareProcessNamespace: true  # pause is PID 1 (upstream runs with --init so SIGTERM reaches the engine)
-      terminationGracePeriodSeconds: 60   # upstream stop_grace_period: finishes the step, releases the cards
+      shareProcessNamespace: true  # pause is PID 1 (upstream runs --init so SIGTERM reaches the engine)
+      terminationGracePeriodSeconds: 60
       nodeSelector: { kubernetes.io/hostname: bigly, home-k8s/vendor: amd }
       tolerations:
         - { key: dedicated, operator: Equal, value: amd, effect: NoSchedule }
@@ -92,10 +97,10 @@ spec:
             readOnlyRootFilesystem: true
           env:
             - { name: HOME, value: /tmp }
-          startupProbe:            # 22.6 GiB off a DRAM-less NVMe + per-card upload: allow 20 min
+          startupProbe:            # cold load measured ~60 s; allow 10 min (both engines may load at once)
             httpGet: { path: /health, port: http }
             periodSeconds: 10
-            failureThreshold: 120
+            failureThreshold: 60
           readinessProbe:
             httpGet: { path: /health, port: http }
             periodSeconds: 10
@@ -106,8 +111,8 @@ spec:
             timeoutSeconds: 10
             failureThreshold: 6
           resources:
-            requests: { amd.com/gpu: "2", cpu: "2", memory: 6Gi }
-            limits: { amd.com/gpu: "2", cpu: "4", memory: 10Gi }
+            requests: { amd.com/gpu: "1", cpu: "1", memory: 5Gi }
+            limits: { amd.com/gpu: "1", cpu: "2", memory: 7Gi }
           volumeMounts:
             - { name: models, mountPath: /models, readOnly: true }
             - { name: config, mountPath: /config, readOnly: true }
@@ -123,11 +128,91 @@ spec:
 apiVersion: v1
 kind: Service
 metadata:
-  name: qwen38-27b-radiance
+  name: qwen38-27b-radiance-a
   namespace: default
-  labels: { app.kubernetes.io/name: qwen38-27b-radiance }
+  labels: { app.kubernetes.io/name: qwen38-27b-radiance, app.kubernetes.io/instance: a }
 spec:
   type: ClusterIP
-  selector: { app.kubernetes.io/name: qwen38-27b-radiance }
+  selector: { app.kubernetes.io/name: qwen38-27b-radiance, app.kubernetes.io/instance: a }
+  ports:
+    - { name: http, port: 8000, targetPort: http }
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: qwen38-27b-radiance-b
+  namespace: default
+  labels: { app.kubernetes.io/name: qwen38-27b-radiance, app.kubernetes.io/instance: b }
+spec:
+  replicas: 1
+  strategy: { type: Recreate }
+  selector:
+    matchLabels: { app.kubernetes.io/name: qwen38-27b-radiance, app.kubernetes.io/instance: b }
+  template:
+    metadata:
+      labels: { app.kubernetes.io/name: qwen38-27b-radiance, app.kubernetes.io/instance: b }
+    spec:
+      schedulerName: hami-scheduler
+      enableServiceLinks: false
+      automountServiceAccountToken: false
+      shareProcessNamespace: true  # pause is PID 1 (upstream runs --init so SIGTERM reaches the engine)
+      terminationGracePeriodSeconds: 60
+      nodeSelector: { kubernetes.io/hostname: bigly, home-k8s/vendor: amd }
+      tolerations:
+        - { key: dedicated, operator: Equal, value: amd, effect: NoSchedule }
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1000
+        runAsGroup: 1000
+        seccompProfile: { type: RuntimeDefault }
+      containers:
+        - name: radiance
+          image: docker.io/stilldeadcode/radiance:2.4.1@sha256:31011253951c17a48e75dffa45fe48db4ef58768ca2b9ff83e6abb2770ad831f
+          args: ["--config", "/config/radiance.yaml"]
+          ports:
+            - { name: http, containerPort: 8000 }
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities: { drop: ["ALL"] }
+            readOnlyRootFilesystem: true
+          env:
+            - { name: HOME, value: /tmp }
+          startupProbe:            # cold load measured ~60 s; allow 10 min (both engines may load at once)
+            httpGet: { path: /health, port: http }
+            periodSeconds: 10
+            failureThreshold: 60
+          readinessProbe:
+            httpGet: { path: /health, port: http }
+            periodSeconds: 10
+            timeoutSeconds: 5
+          livenessProbe:           # conservative: a long prefill must not look like a hang
+            httpGet: { path: /health, port: http }
+            periodSeconds: 30
+            timeoutSeconds: 10
+            failureThreshold: 6
+          resources:
+            requests: { amd.com/gpu: "1", cpu: "1", memory: 5Gi }
+            limits: { amd.com/gpu: "1", cpu: "2", memory: 7Gi }
+          volumeMounts:
+            - { name: models, mountPath: /models, readOnly: true }
+            - { name: config, mountPath: /config, readOnly: true }
+            - { name: tmp, mountPath: /tmp }
+      volumes:
+        - name: models
+          persistentVolumeClaim: { claimName: qwen38-27b-radiance-models, readOnly: true }
+        - name: config
+          configMap: { name: qwen38-27b-radiance }
+        - name: tmp
+          emptyDir: { sizeLimit: 1Gi }
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: qwen38-27b-radiance-b
+  namespace: default
+  labels: { app.kubernetes.io/name: qwen38-27b-radiance, app.kubernetes.io/instance: b }
+spec:
+  type: ClusterIP
+  selector: { app.kubernetes.io/name: qwen38-27b-radiance, app.kubernetes.io/instance: b }
   ports:
     - { name: http, port: 8000, targetPort: http }
