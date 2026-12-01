@@ -1,0 +1,89 @@
+# CrispASR (Qwen3-ASR-1.7B, q8_0 GGUF) — model weights download.
+#
+# Replacement candidate measured BESIDE speech.cpp (apps/qwen3-asr.yaml) on dave-droid's GTX 1070.
+# CrispASR fixes speech.cpp's limits: decodes webm/mp3/m4a/ogg/flac in-tree (not WAV-only), accepts
+# temperature / stream / unknown fields, and serves srt/vtt. Full A/B in apps/qwen3-asr-crisp.yaml.
+# This file only stages the weights (PVC + Job); it touches no GPU.
+#
+# Weights verified 2026-12-01 against the HF API at that full revision (tree API + resolve headers agree):
+#   repo   cstr/qwen3-asr-1.7b-GGUF @ commit 674df5d44b50a63e7102a18895ed20e3f91de301
+#   file   qwen3-asr-1.7b-q8_0.gguf
+#   size   2506723200 bytes (2.33 GiB)
+#   sha256 9851ab996591a2d0cb0efb216002764b509c86bd40c95e613d7b65b8e69c8a6e (LFS oid = x-linked-etag)
+# q8_0 is the higher-accuracy quant (0.915 word-sim on a 122 s synthetic-speech clip; speech.cpp's
+# q6_k scored 0.892). Q4_K (1.49 GB, ~1 GiB smaller) is untested here — the repo's 2026-07 rebake note
+# says its audio tower is now Q8_0, so it is the VRAM-saving fallback if the card gets tighter.
+#
+# Storage: local-path binds on dave-droid (WaitForFirstConsumer). 5Gi covers the 2.33 GiB weights plus
+# the .staging copy used for the atomic verify-then-rename.
+#
+# The Job runs in the CrispASR image itself: it is already the image the Deployment needs (so no second
+# image to pull), and it ships curl + coreutils and runs as uid 1000 (USER crispasr), which is also the
+# uid the server runs as — so fsGroup 1000 alone makes the PVC writable for both.
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: qwen3-asr-crisp-models
+  namespace: default
+spec:
+  accessModes: ["ReadWriteOnce"]
+  storageClassName: local-path
+  resources:
+    requests:
+      storage: 5Gi
+---
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: qwen3-asr-crisp-models-download
+  namespace: default
+spec:
+  ttlSecondsAfterFinished: 3600
+  backoffLimit: 3
+  template:
+    spec:
+      restartPolicy: OnFailure
+      enableServiceLinks: false
+      automountServiceAccountToken: false
+      nodeSelector: { kubernetes.io/hostname: dave-droid }
+      tolerations:
+        - { key: dedicated, operator: Equal, value: pascal, effect: NoSchedule }
+      # The image's USER is crispasr (uid 1000); fsGroup makes the local-path volume group-writable
+      # for the download without granting any extra privilege.
+      securityContext: { fsGroup: 1000 }
+      containers:
+        - name: dl
+          # v0.8.55 (git_sha 0e591b2409e4, build 2026-11-21), CUDA 12.4 build. The digest is the OCI
+          # image-index digest of the moving :main-cuda-12 tag, which at verification time is exactly
+          # this build; the tag name also carries the commit for humans.
+          image: ghcr.io/crispstrobe/crispasr:main-cuda-12-0e591b2409e47824a242baae80255d150e9aa0a9@sha256:2173a37703aa1a3b6087d21c739225e0264ab9a05bf679e533ce99d4be93eac8
+          # The image's entrypoint is tini + run-server.sh; replace it entirely with a plain download.
+          command: ["/bin/bash", "-lc"]
+          args:
+            - |
+              set -euo pipefail
+              REV=674df5d44b50a63e7102a18895ed20e3f91de301
+              F=qwen3-asr-1.7b-q8_0.gguf
+              SHA=9851ab996591a2d0cb0efb216002764b509c86bd40c95e613d7b65b8e69c8a6e
+              SIZE=2506723200
+              MARK=/models/.verified-$F-$REV
+              if [ -f "$MARK" ]; then echo "already verified"; ls -l /models; exit 0; fi
+              mkdir -p /models/.staging
+              # Unauthenticated HF CDN measured at ~11 MB/s from dave-droid (~3.5 min for this file).
+              curl -fsSL --retry 5 --retry-delay 3 -o "/models/.staging/$F" \
+                "https://huggingface.co/cstr/qwen3-asr-1.7b-GGUF/resolve/$REV/$F"
+              got=$(stat -c %s "/models/.staging/$F")
+              [ "$got" = "$SIZE" ] || { echo "size mismatch: $got != $SIZE"; exit 1; }
+              echo "$SHA  /models/.staging/$F" | sha256sum --check
+              mv "/models/.staging/$F" "/models/$F"
+              rm -rf /models/.staging
+              touch "$MARK" && ls -l /models && df -h /models
+          resources:
+            requests: { cpu: "500m", memory: 512Mi }
+            limits: { cpu: "2", memory: 1Gi }
+          volumeMounts:
+            - { name: models, mountPath: /models }
+      volumes:
+        - name: models
+          persistentVolumeClaim: { claimName: qwen3-asr-crisp-models }

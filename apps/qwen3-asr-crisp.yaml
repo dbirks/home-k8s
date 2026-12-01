@@ -1,0 +1,115 @@
+# CrispASR v0.8.55 (CUDA 12) serving Qwen3-ASR-1.7B q8_0 on dave-droid's GTX 1070 (Pascal sm_61), 2026-12-01.
+# Candidate replacement for speech.cpp (apps/qwen3-asr.yaml). Measured side-by-side (both pinned to the
+# same audio; difflib word-similarity on lowercased tokens vs long.txt):
+#
+#                       speech.cpp v0.8.7      CrispASR v0.8.55 (this)
+#   accuracy (tts 122s) 0.892 (332/380)       0.915 (343/380)        <- CrispASR slightly better
+#   c30.wav latency     2.07s (med/3)         2.49s                  <- speech.cpp marginally faster
+#   tts.wav latency     8.21s                 9.97s
+#   wav 200             yes                   yes
+#   webm/mp3/m4a        400 (WAV-only)        200 (in-tree decode)   <- the fix
+#   temperature=0       400                   200                    <- the fix
+#   response_fmt srt/vtt 400                  200 (proper srt/vtt)   <- the fix
+#   stream=true         400                   200 (buffered; qwen3 has no CAP_STREAMING)
+#   unknown field foo   400                   200 (ignored)
+#   4x c30 concurrent   8.24s serial          10.02s serial (1 worker)  <- both serialize at 1 worker
+#
+# GPU facts (measured): CUDA path confirmed (ggml backends cpu,cuda; Device 0 = GTX 1070 cc 6.1;
+# NVIDIA_VISIBLE_DEVICES set by HAMi from the nvidia.com/gpu limit — no manual NVIDIA_VISIBLE_DEVICES).
+# VRAM: q8_0 server holds ~2.7 GiB idle, ~4.25 GiB peak with the default chunk_seconds=30. Set
+# nvidia.com/gpumem to 5000 — that IS enforced for CUDA (unlike speech.cpp's Vulkan where it is only
+# accounting). GOTCHA: gpumem 4000 silently OOMs the audio-encoder graph and returns HTTP 200 with only
+# the tail of the transcript (sim collapsed to 0.236) — do NOT size below ~5000. 5000 fits alongside
+# speech.cpp (Vulkan ~2.3 GiB) on the 8 GiB card.
+# Host RSS ~496 MiB steady. Weights download ~3.5 min at ~11 MB/s (via apps/qwen3-asr-crisp-models.yaml).
+#
+# --server-workers: keep at 1. Two q8_0 copies need ~2x(2.7+graph) > 5 GiB and OOM the 5000 slice right
+# next to speech.cpp (observed: worker 0 init failed -> server runs single-instance anyway). Both backends
+# serialize single requests; CrispASR's real concurrency needs a bigger card or the q4_k weights.
+#
+# `crispasr --server` has NO auth/TLS. ClusterIP only, like speech.cpp, reached by the LLM Collective
+# contributor. The container ENTRYPOINT (tini + .devops/run-server.sh) is driven entirely by CRISPASR_* env.
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: qwen3-asr-crisp
+  namespace: default
+  labels: { app: qwen3-asr-crisp }
+spec:
+  replicas: 1
+  strategy: { type: Recreate }        # single GPU slice; no surge pod can co-schedule
+  selector:
+    matchLabels: { app: qwen3-asr-crisp }
+  template:
+    metadata:
+      labels: { app: qwen3-asr-crisp }
+    spec:
+      runtimeClassName: nvidia
+      enableServiceLinks: false
+      nodeSelector: { kubernetes.io/hostname: dave-droid }
+      tolerations:
+        - { key: dedicated, operator: Equal, value: pascal, effect: NoSchedule }
+      securityContext: { fsGroup: 1000 }
+      initContainers:
+        # Wait for the download Job's verified marker (apps/qwen3-asr-crisp-models.yaml) instead of crash-looping.
+        - name: wait-weights
+          image: ghcr.io/crispstrobe/crispasr:main-cuda-12-0e591b2409e47824a242baae80255d150e9aa0a9@sha256:2173a37703aa1a3b6087d21c739225e0264ab9a05bf679e533ce99d4be93eac8
+          command: ["/bin/bash", "-c", "until [ -f /models/.verified-qwen3-asr-1.7b-q8_0.gguf-674df5d44b50a63e7102a18895ed20e3f91de301 ]; do echo waiting for weights; sleep 10; done"]
+          resources:
+            requests: { cpu: 10m, memory: 16Mi }
+            limits: { memory: 64Mi }
+          volumeMounts:
+            - { name: models, mountPath: /models, readOnly: true }
+      containers:
+        - name: crispasr
+          # v0.8.55 (git_sha 0e591b2409e4, build 2026-11-21), CUDA 12.4 build (sm_60-90, incl. sm_61).
+          # NOT :main-cuda (that is CUDA 13 / sm_75+, no Pascal). Digest = OCI index digest of :main-cuda-12.
+          image: ghcr.io/crispstrobe/crispasr:main-cuda-12-0e591b2409e47824a242baae80255d150e9aa0a9@sha256:2173a37703aa1a3b6087d21c739225e0264ab9a05bf679e533ce99d4be93eac8
+          # Entry point = the image's own run-server.sh; configured purely by env (no command/args).
+          env:
+            - { name: NVIDIA_DRIVER_CAPABILITIES, value: "compute,utility" }
+            - { name: CRISPASR_MODEL,   value: /models/qwen3-asr-1.7b-q8_0.gguf }
+            - { name: CRISPASR_BACKEND, value: qwen3 }
+            - { name: CRISPASR_LANGUAGE, value: en }        # explicit lang is also the precondition for >1 worker
+            - { name: CRISPASR_PORT,    value: "8080" }
+            - { name: CRISPASR_AUTO_DOWNLOAD, value: "0" }  # weights are pre-staged on the PVC
+            - { name: CRISPASR_SERVER_WORKERS, value: "1" }
+            - { name: CRISPASR_CACHE_DIR, value: /cache }
+          ports:
+            - { name: http, containerPort: 8080 }
+          startupProbe:
+            httpGet: { path: /health, port: http }
+            periodSeconds: 5
+            failureThreshold: 24      # ~2 min for CUDA init + 2.3 GiB mmap load + warmup
+          readinessProbe:
+            httpGet: { path: /health, port: http }
+            periodSeconds: 15
+            timeoutSeconds: 10
+            failureThreshold: 4       # 1-worker server serializes: a long clip can delay /health
+          livenessProbe:
+            httpGet: { path: /health, port: http }
+            periodSeconds: 30
+            timeoutSeconds: 15
+            failureThreshold: 6       # generous: single-flight transcription of a 122s clip ~10s
+          resources:
+            requests: { cpu: "1", memory: 2Gi }
+            limits: { cpu: "6", memory: 6Gi, nvidia.com/gpu: "1", nvidia.com/gpumem: "5000" }
+          volumeMounts:
+            - { name: models, mountPath: /models, readOnly: true }
+            - { name: cache,  mountPath: /cache }
+      volumes:
+        - name: models
+          persistentVolumeClaim: { claimName: qwen3-asr-crisp-models }   # in apps/qwen3-asr-crisp-models.yaml
+        - name: cache
+          emptyDir: { sizeLimit: 1Gi }
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: qwen3-asr-crisp
+  namespace: default
+spec:
+  selector: { app: qwen3-asr-crisp }
+  ports:
+    - { name: http, port: 8080, targetPort: http }
