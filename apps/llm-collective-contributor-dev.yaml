@@ -160,8 +160,12 @@ data:
       # concurrency 8 (2026-10-22): the contributor never queues (try-acquire, else 429), but speech serve
       # queues internally and runs one at a time (6 concurrent 114 s clips: all 200, ~6.8 s each, /health
       # stayed <6 ms). So 8 here = up to 8 waiting in speech serve instead of 429s; the 9th still gets a 429.
+      # 2026-12-01: switched to CrispASR v0.8.55 (apps/qwen3-asr-crisp.yaml, same Qwen3-ASR-1.7B at q8_0): decodes
+      # webm/mp3/m4a/ogg/flac itself, accepts temperature + unknown fields, serves srt/vtt. speech.cpp (above) is at
+      # replicas 0. CrispASR also runs one request at a time and queues the rest, so concurrency 8 still = queue depth.
+      # It ignores the `model` field (serves its one loaded GGUF).
       - name: qwen3-asr
-        url: http://qwen3-asr.default.svc.cluster.local:8001
+        url: http://qwen3-asr-crisp.default.svc.cluster.local:8080
         protocols: [openai]
         concurrency: 8
         models:
