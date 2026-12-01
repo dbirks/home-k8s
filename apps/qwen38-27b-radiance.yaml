@@ -39,6 +39,11 @@ data:
     memory:
       gpu-headroom-mib: 128        # 96 left ~400 MiB free; 128 keeps a margin
       queue-reserve: 2             # one model, never parks: fewer ready hardware queues, more KV
+      # Radiance budgets host pins against the pod's memory cgroup minus this reserve. The default 4096 inside a 7Gi
+      # limit refused the vision tower ("cannot be held in host memory", startup OOM, 2026-12-01); the cgroup limit is
+      # already the guard here. Node-wide cap to remember: amdgpu ttm.pages_limit = 7.77 GiB for BOTH engines' pins
+      # (~3.2 GiB each: embedding 469 MiB + vision 879 MiB + checkpoint slots ~1.8 GiB + staging).
+      host-headroom-mib: 512
     models:
       qwen3.8-27b-iq6r:
         model: /models/qwen3.8-27b-iq6r-v4.rad
