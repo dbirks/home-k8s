@@ -52,7 +52,7 @@ data:
         placement: all_vram        # (`vram` is refused by 2.4.1)
         weights-disk-tier: false
         max-model-len: 262144
-        max-num-seqs: 2
+        max-num-seqs: 4
         max-num-batched-tokens: 2048
         kv-cache-dtype: i8
         state-cache-dtype: f32

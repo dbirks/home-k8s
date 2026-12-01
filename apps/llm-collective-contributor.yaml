@@ -237,7 +237,7 @@ data:
       - name: qwen38-27b-radiance
         url: http://qwen38-27b-radiance.default.svc.cluster.local:8000
         protocols: [openai, anthropic]   # Radiance serves /v1/chat/completions, /v1/responses and /v1/messages
-        concurrency: 2         # 2 = max-num-seqs; each ~284K KV holds one full 262K request or two ~140K
+        concurrency: 4         # = max-num-seqs 4 (dev not counted); ~264K KV shared, so long requests queue for KV in Radiance
         models:
           - alias: qwen3-8-27b
             model: qwen3.8-27b-iq6r
@@ -260,7 +260,7 @@ data:
       - name: inkling2-mini-radiance
         url: http://inkling2-mini-radiance.default.svc.cluster.local:8000
         protocols: [openai, anthropic]
-        concurrency: 4         # prod 4 + dev 1 = max-num-seqs 5; each sequence has a full 200K of KV
+        concurrency: 6         # = max-num-seqs 6 (dev not counted); 1.0M KV = 5 full 200K sessions, 6 at ~167K each
         models:
           - alias: inkling-2-mini
             model: inkling-2-mini
