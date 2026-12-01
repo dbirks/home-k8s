@@ -1,0 +1,78 @@
+# Inkling 2 Mini IQ4R-V4 + DFlash2 (.rad container for StillDeadcode Radiance) for apps/inkling2-mini-radiance.yaml, #175.
+# Staging only: no GPU is touched. Runs on bigly (2x Radeon AI PRO R9700), the only node that will read it.
+#
+#   /models/inkling-2-mini-iq4r-v4.rad   StillDeadcode/inkling-2-mini-iq4r-v4 @ e1eca628 (ONE file of the repo)
+#
+# Verified 2026-12-01 against the HF tree API at that full revision:
+#   size   15496360448 bytes (14.43 GiB)
+#   sha256 1522e6d7e0432cd8308ba0478a969d678648d0245983d05e964caecb4b03dcc9 (LFS oid)
+# Self-contained: every routed expert in 4-bit IQR-V4 trellis, attention int8, bf16 vision tower and incoai's DFlash2
+# drafter. Model card: KL 0.0066 / top-1 97.6% vs the release weights; needs radiance >= 2.3.0; tp: 1 fits one 32 GB card.
+# (This is the only Inkling container StillDeadcode publishes; an all-int8 26.1 GiB variant is benchmarked on the card
+# but would leave almost no KV on one R9700.)
+#
+# Storage: local-path (bigly's NVMe). Standalone PVC so retiring the Job never prunes the weights.
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: inkling2-mini-radiance-models
+  namespace: default
+spec:
+  accessModes: ["ReadWriteOnce"]
+  storageClassName: local-path
+  resources:
+    requests:
+      storage: 25Gi
+---
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: inkling2-mini-radiance-models-download
+  namespace: default
+spec:
+  ttlSecondsAfterFinished: 3600
+  backoffLimit: 3
+  template:
+    spec:
+      restartPolicy: OnFailure
+      enableServiceLinks: false
+      automountServiceAccountToken: false
+      nodeSelector: { kubernetes.io/hostname: bigly, home-k8s/vendor: amd }
+      tolerations:
+        - { key: dedicated, operator: Equal, value: amd, effect: NoSchedule }
+      containers:
+        - name: dl
+          image: python:3.12-slim
+          command: ["/bin/bash", "-lc"]
+          args:
+            - |
+              set -euo pipefail
+              REV=e1eca628d2c9b855d82e0e402a0f1e2d1c54f49e
+              F=inkling-2-mini-iq4r-v4.rad
+              SHA=1522e6d7e0432cd8308ba0478a969d678648d0245983d05e964caecb4b03dcc9
+              SIZE=15496360448
+              MARK=/models/.verified-$F-$REV
+              if [ -f "$MARK" ]; then echo "already verified"; ls -l /models; exit 0; fi
+              pip install -q -U "huggingface_hub[cli]"
+              mkdir -p /models/.staging
+              hf download StillDeadcode/inkling-2-mini-iq4r-v4 "$F" --revision "$REV" --local-dir /models/.staging
+              got=$(stat -c %s "/models/.staging/$F")
+              [ "$got" = "$SIZE" ] || { echo "size mismatch: $got != $SIZE"; exit 1; }
+              echo "$SHA  /models/.staging/$F" | sha256sum --check
+              mv "/models/.staging/$F" "/models/$F"
+              rm -rf /models/.staging
+              touch "$MARK" && ls -l /models && df -h /models
+          env:
+            - { name: HF_HUB_DISABLE_TELEMETRY, value: "1" }
+            - { name: HF_XET_HIGH_PERFORMANCE, value: "1" }
+            - name: HF_TOKEN                                       # read-only token, secret apps/hf-token.enc.yaml
+              valueFrom: { secretKeyRef: { name: hf-token, key: HF_TOKEN } }
+          resources:
+            requests: { cpu: "500m", memory: 1Gi }
+            limits: { cpu: "2", memory: 4Gi }
+          volumeMounts:
+            - { name: models, mountPath: /models }
+      volumes:
+        - name: models
+          persistentVolumeClaim: { claimName: inkling2-mini-radiance-models }

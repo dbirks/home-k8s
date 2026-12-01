@@ -1,6 +1,7 @@
-# Qwen3.8-27B IQ6R-V4 on StillDeadcode Radiance 2.4.1 on bigly: ONE ENGINE PER R9700 (two Deployments, a and b).
-# Issue #175. Weights: apps/qwen38-27b-radiance-models.yaml (PVC qwen38-27b-radiance-models, read-only in both pods).
-# Skill: .agents/skills/qwen38-27b-radiance. Collective: two backends (one per engine), alias qwen3-8-27b-radiance.
+# Qwen3.8-27B IQ6R-V4 on StillDeadcode Radiance 2.4.1 on bigly: ONE R9700 (card two serves Inkling 2 Mini,
+# apps/inkling2-mini-radiance.yaml).
+# Issue #175. Weights: apps/qwen38-27b-radiance-models.yaml (PVC qwen38-27b-radiance-models, read-only).
+# Skill: .agents/skills/qwen38-27b-radiance. Collective: backend qwen38-27b-radiance, alias qwen3-8-27b.
 #
 # WHY ONE ENGINE PER CARD, NOT tp: 2 (measured 2026-12-01, bench pod, cold prompts, 256 output tokens):
 #                         prefill (1 req)   TTFT @24.6K   decode 1 req   aggregate 4 x 1.6K
@@ -18,7 +19,7 @@
 #   + max-num-seqs 2 (less per-sequence DeltaNet state)  279,712
 #   + gpu-headroom 96, queue-reserve 2                   284,800 (card settles ~400 MiB free); we run headroom 128.
 # So ~280K tokens a card: one full 262K session, or two ~140K ones. Collective concurrency 2 per engine.
-# Host RAM: load peak ~7.5 GB, steady ~4.3 GB anon per engine (b waits for a, so the peaks never overlap); (vision tower 879 MiB + token embedding 469 MiB + 1.8 GiB checkpoint slots pinned).
+# Host RAM: load peak ~7.5 GB, steady ~4.3 GB anon per engine (Inkling's pod waits for this one's /health, so the load peaks never overlap); (vision tower 879 MiB + token embedding 469 MiB + 1.8 GiB checkpoint slots pinned).
 # Cold load ~60 s (22.6 GiB at 2.2-2.5 GB/s from the NVMe).
 #
 # Pod facts: amd.com/gpu: 1 = one whole physical card (HAMi AMD splitCount 1), seen as card 0 in the pod. renderD/kfd are
@@ -65,17 +66,17 @@ data:
 apiVersion: apps/v1
 kind: Deployment
 metadata:
-  name: qwen38-27b-radiance-a
+  name: qwen38-27b-radiance
   namespace: default
-  labels: { app.kubernetes.io/name: qwen38-27b-radiance, app.kubernetes.io/instance: a }
+  labels: { app.kubernetes.io/name: qwen38-27b-radiance }
 spec:
   replicas: 1
   strategy: { type: Recreate }
   selector:
-    matchLabels: { app.kubernetes.io/name: qwen38-27b-radiance, app.kubernetes.io/instance: a }
+    matchLabels: { app.kubernetes.io/name: qwen38-27b-radiance }
   template:
     metadata:
-      labels: { app.kubernetes.io/name: qwen38-27b-radiance, app.kubernetes.io/instance: a }
+      labels: { app.kubernetes.io/name: qwen38-27b-radiance }
     spec:
       schedulerName: hami-scheduler
       enableServiceLinks: false
@@ -102,7 +103,7 @@ spec:
             readOnlyRootFilesystem: true
           env:
             - { name: HOME, value: /tmp }
-          startupProbe:            # cold load measured ~60 s; allow 10 min (both engines may load at once)
+          startupProbe:            # cold load measured ~60 s; allow 10 min 
             httpGet: { path: /health, port: http }
             periodSeconds: 10
             failureThreshold: 60
@@ -130,110 +131,6 @@ spec:
         - name: tmp
           emptyDir: { sizeLimit: 1Gi }
 ---
-apiVersion: v1
-kind: Service
-metadata:
-  name: qwen38-27b-radiance-a
-  namespace: default
-  labels: { app.kubernetes.io/name: qwen38-27b-radiance, app.kubernetes.io/instance: a }
-spec:
-  type: ClusterIP
-  selector: { app.kubernetes.io/name: qwen38-27b-radiance, app.kubernetes.io/instance: a }
-  ports:
-    - { name: http, port: 8000, targetPort: http }
----
-apiVersion: apps/v1
-kind: Deployment
-metadata:
-  name: qwen38-27b-radiance-b
-  namespace: default
-  labels: { app.kubernetes.io/name: qwen38-27b-radiance, app.kubernetes.io/instance: b }
-spec:
-  replicas: 1
-  strategy: { type: Recreate }
-  selector:
-    matchLabels: { app.kubernetes.io/name: qwen38-27b-radiance, app.kubernetes.io/instance: b }
-  template:
-    metadata:
-      labels: { app.kubernetes.io/name: qwen38-27b-radiance, app.kubernetes.io/instance: b }
-    spec:
-      schedulerName: hami-scheduler
-      enableServiceLinks: false
-      automountServiceAccountToken: false
-      shareProcessNamespace: true  # pause is PID 1 (upstream runs --init so SIGTERM reaches the engine)
-      terminationGracePeriodSeconds: 60
-      nodeSelector: { kubernetes.io/hostname: bigly, home-k8s/vendor: amd }
-      tolerations:
-        - { key: dedicated, operator: Equal, value: amd, effect: NoSchedule }
-      securityContext:
-        runAsNonRoot: true
-        runAsUser: 1000
-        runAsGroup: 1000
-        seccompProfile: { type: RuntimeDefault }
-      initContainers:
-        # Stagger the loads: two engines loading at once (~7.5 GB each) would not fit bigly's 16 GB. Wait for engine a's
-        # /health up to 5 min, then start regardless (so b never depends on a being up).
-        - name: wait-for-a
-          image: docker.io/stilldeadcode/radiance:2.4.1@sha256:31011253951c17a48e75dffa45fe48db4ef58768ca2b9ff83e6abb2770ad831f
-          command: ["busybox", "sh", "-c", "for i in $(busybox seq 60); do busybox wget -qO- -T 3 http://qwen38-27b-radiance-a.default.svc.cluster.local:8000/health && exit 0; sleep 5; done; exit 0"]
-          securityContext: { allowPrivilegeEscalation: false, capabilities: { drop: ["ALL"] }, readOnlyRootFilesystem: true }
-          resources:
-            requests: { cpu: 10m, memory: 16Mi }
-            limits: { memory: 64Mi }
-      containers:
-        - name: radiance
-          image: docker.io/stilldeadcode/radiance:2.4.1@sha256:31011253951c17a48e75dffa45fe48db4ef58768ca2b9ff83e6abb2770ad831f
-          args: ["--config", "/config/radiance.yaml"]
-          ports:
-            - { name: http, containerPort: 8000 }
-          securityContext:
-            allowPrivilegeEscalation: false
-            capabilities: { drop: ["ALL"] }
-            readOnlyRootFilesystem: true
-          env:
-            - { name: HOME, value: /tmp }
-          startupProbe:            # cold load measured ~60 s; allow 10 min (both engines may load at once)
-            httpGet: { path: /health, port: http }
-            periodSeconds: 10
-            failureThreshold: 60
-          readinessProbe:
-            httpGet: { path: /health, port: http }
-            periodSeconds: 10
-            timeoutSeconds: 5
-          livenessProbe:           # conservative: a long prefill must not look like a hang
-            httpGet: { path: /health, port: http }
-            periodSeconds: 30
-            timeoutSeconds: 10
-            failureThreshold: 6
-          resources:
-            requests: { amd.com/gpu: "1", cpu: "1", memory: 5Gi }
-            limits: { amd.com/gpu: "1", cpu: "2", memory: 9Gi }   # load peak ~7.5 GB (4 GiB loader buffers + ~3.2 GiB pins); 7Gi was OOMKilled
-          volumeMounts:
-            - { name: models, mountPath: /models, readOnly: true }
-            - { name: config, mountPath: /config, readOnly: true }
-            - { name: tmp, mountPath: /tmp }
-      volumes:
-        - name: models
-          persistentVolumeClaim: { claimName: qwen38-27b-radiance-models, readOnly: true }
-        - name: config
-          configMap: { name: qwen38-27b-radiance }
-        - name: tmp
-          emptyDir: { sizeLimit: 1Gi }
----
-apiVersion: v1
-kind: Service
-metadata:
-  name: qwen38-27b-radiance-b
-  namespace: default
-  labels: { app.kubernetes.io/name: qwen38-27b-radiance, app.kubernetes.io/instance: b }
-spec:
-  type: ClusterIP
-  selector: { app.kubernetes.io/name: qwen38-27b-radiance, app.kubernetes.io/instance: b }
-  ports:
-    - { name: http, port: 8000, targetPort: http }
----
-# Combined Service over BOTH engines: the Collective contributor takes one url per backend and unique aliases, so its
-# single `radiance` backend points here. The per-engine Services (-a, -b) stay for direct tests.
 apiVersion: v1
 kind: Service
 metadata:

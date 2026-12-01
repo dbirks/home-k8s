@@ -99,20 +99,17 @@ data:
             # Declaring it earns the VISION chip and lets the gateway route
             # image traffic here instead of rejecting it with a 400.
             inputs: [text, image]
-      # Qwen3.8-27B IQ6R-V4 on StillDeadcode Radiance 2.4.1, bigly's two Radeon AI PRO R9700s (#175), 2026-12-01.
-      # ONE ENGINE PER CARD (apps/qwen38-27b-radiance.yaml, Services -a and -b): no P2P on that board, so TP2 lost 2.6x
-      # prefill. Each engine: ~2,900 t/s prefill, ~55 t/s single-stream decode (DFlash2), i8 KV ~284K tokens, max-num-seqs 2.
-      # At the expected ~150-200K tokens per agent request a card holds ~1.5 such requests, so 2 per engine (Radiance
-      # queues the rest internally); 4 in all on the one combined backend. Separate test alias until it has run real agent work; then consider qwen3-8-27b.
-      # The contributor allows ONE url per backend and a unique alias per machine ("duplicate model alias" refused a
-      # radiance-a + radiance-b pair, 2026-12-01), so both engines sit behind the combined Service qwen38-27b-radiance
-      # (kube-proxy spreads requests; a turn may land on the engine without its cached prefix).
-      - name: radiance
+      # Qwen3.8-27B IQ6R-V4 on StillDeadcode Radiance 2.4.1, ONE of bigly's Radeon AI PRO R9700s (#175), 2026-12-01.
+      # apps/qwen38-27b-radiance.yaml; the other card serves Inkling 2 Mini (apps/inkling2-mini-radiance.yaml). No P2P on
+      # that board, so TP2 lost 2.6x prefill; one card: ~2,900 t/s prefill, ~55 t/s single-stream decode (DFlash2),
+      # i8 KV ~284K tokens, max-num-seqs 2 (Radiance queues the rest). Takes the qwen3-8-27b alias while the vLLM
+      # engine on the RTX PRO 6000 is parked (its block below is commented; aliases must be unique per machine).
+      - name: qwen38-27b-radiance
         url: http://qwen38-27b-radiance.default.svc.cluster.local:8000
         protocols: [openai, anthropic]   # Radiance serves /v1/chat/completions, /v1/responses and /v1/messages
-        concurrency: 2         # dev: 1 per engine on top of prod's 4; Radiance queues if both seqs are busy
+        concurrency: 1         # dev 1; prod 2 = max-num-seqs
         models:
-          - alias: qwen3-8-27b-radiance
+          - alias: qwen3-8-27b
             model: qwen3.8-27b-iq6r
             limits:
               context: 262144
