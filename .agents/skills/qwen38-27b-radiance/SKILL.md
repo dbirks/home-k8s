@@ -84,8 +84,8 @@ Measured tokens per card:
 - headroom 96-128 and `queue-reserve` 2: **~284K** (card settles ~400 MiB free)
 
 ### Host RAM (bigly has 16 GB)
-Each engine has a load peak of ~7.5-8.6 GB, of which ~4 GiB is loader buffers, then ~4.3 GB anon steady.
-- `memory: 9Gi` per pod. 7Gi was OOMKilled during load.
+Qwen: load peak ~7.5-8.6 GB (~4 GiB of it loader buffers), then ~4.3 GB anon steady. Inkling: ~3.4 GB peak, ~3.0 GB steady.
+- Qwen `memory: 9Gi` (7Gi was OOMKilled during load); Inkling 8Gi.
 - Inkling's init container waits up to 5 min for Qwen's /health, so the load peaks never overlap.
 - Set `host-headroom-mib: 512`. Radiance budgets host pins against the pod cgroup minus this reserve, and the default
   4096 inside the limit refused the vision tower ("cannot be held in host memory", startup OOM).
