@@ -1,0 +1,106 @@
+# Qwen3.8-27B IQ6R-V4 (.rad container for StillDeadcode Radiance) for apps/qwen38-27b-radiance.yaml, issue #175.
+# Staging only: no GPU is touched. Runs on bigly (2x Radeon AI PRO R9700), the only node that will read it.
+#
+#   /models/qwen3.8-27b-iq6r-v4.rad   StillDeadcode/qwen3.8-27b-iqr-v4 @ e5f1b3ef (ONE file of the repo)
+#
+# Verified 2026-12-01 against the HF API at that full revision (tree API + resolve headers agree):
+#   size   24234201088 bytes (22.57 GiB; NOT ~40 GB as first estimated - that was a bf16-ish guess)
+#   sha256 35f022d7ceb113711b1775bad7854887a6c91d5ba9841f4b69c3040a6b268ad9 (LFS oid = x-linked-etag)
+# The container is self-contained: weights, tokenizer, chat template, the bf16 vision tower and the
+# z-lab DFlash2 drafter are merged in (model card). The repo's data/ and recipes/ are conversion inputs only.
+#
+# Storage: local-path (bigly's NVMe EPHEMERAL, ~447 GB allocatable). local-path-hdd is NOT on bigly.
+# Standalone PVC so retiring the Job never prunes the weights (feedback: PVCs in their own manifest).
+# RAM: bigly has 16 GB. The download streams to disk; page cache is reclaimable, and the Job is capped at 4Gi.
+# Do NOT run this while the Radiance pod is loading (both stream ~24 GB over the same DMI/NVMe).
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: qwen38-27b-radiance-models
+  namespace: default
+spec:
+  accessModes: ["ReadWriteOnce"]
+  storageClassName: local-path
+  resources:
+    requests:
+      storage: 40Gi
+---
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: qwen38-27b-radiance-models-download
+  namespace: default
+spec:
+  ttlSecondsAfterFinished: 3600
+  backoffLimit: 3
+  template:
+    spec:
+      restartPolicy: OnFailure
+      enableServiceLinks: false
+      automountServiceAccountToken: false
+      nodeSelector: { kubernetes.io/hostname: bigly, home-k8s/vendor: amd }
+      tolerations:
+        - { key: dedicated, operator: Equal, value: amd, effect: NoSchedule }
+      containers:
+        - name: dl
+          image: python:3.12-slim
+          command: ["/bin/bash", "-lc"]
+          args:
+            - |
+              set -euo pipefail
+              REV=e5f1b3ef70741d705a64a28b852acf3fcefcead7
+              F=qwen3.8-27b-iq6r-v4.rad
+              SHA=35f022d7ceb113711b1775bad7854887a6c91d5ba9841f4b69c3040a6b268ad9
+              SIZE=24234201088
+              MARK=/models/.verified-$F-$REV
+              if [ -f "$MARK" ]; then echo "already verified"; ls -l /models; exit 0; fi
+              pip install -q -U "huggingface_hub[cli]"
+              mkdir -p /models/.staging
+              hf download StillDeadcode/qwen3.8-27b-iqr-v4 "$F" --revision "$REV" --local-dir /models/.staging
+              got=$(stat -c %s "/models/.staging/$F")
+              [ "$got" = "$SIZE" ] || { echo "size mismatch: $got != $SIZE"; exit 1; }
+              echo "$SHA  /models/.staging/$F" | sha256sum --check
+              mv "/models/.staging/$F" "/models/$F"
+              rm -rf /models/.staging
+              touch "$MARK" && ls -l /models && df -h /models
+          env:
+            - { name: HF_HUB_DISABLE_TELEMETRY, value: "1" }
+            - { name: HF_HUB_ENABLE_HF_TRANSFER, value: "0" }
+          resources:
+            requests: { cpu: "500m", memory: 1Gi }
+            limits: { cpu: "2", memory: 4Gi }
+          volumeMounts:
+            - { name: models, mountPath: /models }
+      volumes:
+        - name: models
+          persistentVolumeClaim: { claimName: qwen38-27b-radiance-models }
+---
+# Pre-pull the Radiance image onto bigly (CPU only, exits at once) so the first rollout costs only the model load.
+# Image: FROM scratch + busybox (docs/DOCKER.md), so there is no /bin/sh; run the engine's own --help.
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: qwen38-27b-radiance-image-prepull
+  namespace: default
+spec:
+  ttlSecondsAfterFinished: 3600
+  backoffLimit: 2
+  template:
+    spec:
+      restartPolicy: OnFailure
+      enableServiceLinks: false
+      automountServiceAccountToken: false
+      nodeSelector: { kubernetes.io/hostname: bigly, home-k8s/vendor: amd }
+      tolerations:
+        - { key: dedicated, operator: Equal, value: amd, effect: NoSchedule }
+      containers:
+        - name: pull
+          # stilldeadcode/radiance:2.4.1 linux/amd64 manifest. Index digest
+          # sha256:35eeee1966e4f6e04173922e0acbe277ec6f3dc63f123adf43943273b7247db7 lists this as its only
+          # platform manifest (plus an attestation). Both verified against registry-1.docker.io, 2026-12-01.
+          image: docker.io/stilldeadcode/radiance:2.4.1@sha256:31011253951c17a48e75dffa45fe48db4ef58768ca2b9ff83e6abb2770ad831f
+          command: ["radiance", "--help"]
+          resources:
+            requests: { cpu: "100m", memory: 128Mi }
+            limits: { cpu: "1", memory: 1Gi }
