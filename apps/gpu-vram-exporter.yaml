@@ -149,6 +149,18 @@ spec:
         prometheus.io/path: "/metrics"
     spec:
       serviceAccountName: gpu-vram-exporter
+      # NVIDIA nodes only. Without this the exporter is scheduled onto ANY node: it
+      # declares no nodeSelector and its `tolerations: [{operator: Exists}]` makes the
+      # dedicated=amd:NoSchedule taint on the AMD worker (bigly, 2x Radeon AI PRO R9700,
+      # PCI vendor 0x1002) irrelevant, so it would land there and fail — there is no NVML
+      # and no `nvidia` RuntimeClass handler on a Talos node built with the
+      # siderolabs/amdgpu + amd-ucode schematic, so it CrashLoops / sticks in
+      # ContainerCreating forever. Same guard gpu-power-limit.yaml already uses, so the
+      # two GPU DaemonSets now place identically. All current NVIDIA nodes already carry
+      # this label (talos-210-73x, talos-8me-tcy, dave-droid), so this changes nothing
+      # today — it is purely what keeps bigly clean when it joins.
+      nodeSelector:
+        feature.node.kubernetes.io/pci-10de.present: "true"
       runtimeClassName: nvidia
       hostPID: true                 # NVML returns HOST pids -> need host /proc for the cgroup->pod map
       enableServiceLinks: false
