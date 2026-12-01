@@ -101,8 +101,25 @@ spec:
         repository: ghcr.io/project-hami/amd-device-plugin
         tag: "0.0.3"            # pinned explicitly; chart appVersion alone would not be safe
       hostHookPath: /var/lib/hami-amd      # Talos: /usr/local is read-only
-      splitCount: 0                        # auto -> 2 per gfx12 (RDNA4), 10 elsewhere
-      dmemBackend: true                    # kernel >= 6.14 hard VRAM cap (bigly: 6.18.38)
+      # splitCount 0 = auto -> 2 shares per gfx12 card. PROVEN WRONG for this node's purpose:
+      # a probe pod requesting amd.com/gpu: 2 was bound to ONE physical card twice
+      # (ROCR_VISIBLE_DEVICES=GPU-f990a4cfcad1c39f,GPU-f990a4cfcad1c39f - both allocations the
+      # 03:00.0 UUID; container /dev/dri exposed only card0+renderD128; hami.io/amd-devices-
+      # allocated listed two shares of the same device). So "2" could never mean "both cards",
+      # which is exactly what issue #175 needs for tp: 2. Set to 1 -> allocatable 2, one unit per
+      # physical GPU, so amd.com/gpu: 2 = both R9700s. COST: fractional slicing is disabled on
+      # bigly while this is 1; raise it again only when co-tenancy is actually wanted, and
+      # re-run the probe rather than trusting the semantics.
+      splitCount: 1
+      dmemBackend: true                    # NOTE: NO-OP on bigly today - `dmem` is absent from
+                                           # /sys/fs/cgroup/cgroup.controllers (cpuset cpu io memory
+                                           # hugetlb pids), so the kernel-level hard VRAM cap is
+                                           # unavailable and the plugin logs once and skips it.
+                                           # Harmless for #175 (whole-card, single tenant, no
+                                           # isolation needed) but slicing here would be enforced
+                                           # only by LD_AUDIT, which env -i / static / musl images
+                                           # bypass. Cause (Talos kernel config vs cgroup driver)
+                                           # not yet determined.
       allocatorPolicy: binpack             # matches the NVIDIA side (gpuSchedulerPolicy: binpack)
       logVerbosity: 2
       healthPulse: 10
