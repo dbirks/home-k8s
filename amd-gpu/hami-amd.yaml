@@ -124,5 +124,12 @@ spec:
         effect: NoSchedule
     node_selector_enabled: true
     node_selector:
+      # null DELETES the chart's default key. Helm deep-merges maps, so simply adding labels
+      # above leaves the default NFD long-form label in place - which is what happened on the
+      # first deploy: the DaemonSet rendered with pci-0300_1002.present=true, home-k8s/vendor=amd,
+      # kubernetes.io/arch=amd64, no node matched all three, and it sat at DESIRED=0 with the
+      # HelmRelease reporting success. Verified with `helm template` against the 0.0.3 chart that
+      # the null below reduces nodeSelector to exactly the two labels this repo controls.
+      feature.node.kubernetes.io/pci-0300_1002.present: null
       home-k8s/vendor: amd
       kubernetes.io/arch: amd64
