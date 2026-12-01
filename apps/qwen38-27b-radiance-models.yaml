@@ -67,6 +67,11 @@ spec:
           env:
             - { name: HF_HUB_DISABLE_TELEMETRY, value: "1" }
             - { name: HF_HUB_ENABLE_HF_TRANSFER, value: "0" }
+            # Unauthenticated + default xet ran at ~8 MB/s here (2-6 MiB/s on ripple); same fix as ripple-65b-models:
+            # authenticated rate limits + parallel xet. The .incomplete file lives on the PVC, so a new pod resumes it.
+            - { name: HF_XET_HIGH_PERFORMANCE, value: "1" }
+            - name: HF_TOKEN                                       # read-only token, secret apps/hf-token.enc.yaml
+              valueFrom: { secretKeyRef: { name: hf-token, key: HF_TOKEN } }
           resources:
             requests: { cpu: "500m", memory: 1Gi }
             limits: { cpu: "2", memory: 4Gi }
