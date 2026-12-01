@@ -1,0 +1,104 @@
+---
+name: qwen38-27b-radiance
+description: Run Qwen3.8-27B IQ6R-V4 on StillDeadcode Radiance 2.4.1 across both Radeon AI PRO R9700s on the bigly AMD worker (apps/qwen38-27b-radiance.yaml, issue 175) - weight staging, config keys the pinned image actually accepts, pod security on Talos, P2P and PCIe facts, how to benchmark TP2 against one card, and host-RAM limits. Use when operating, tuning, benchmarking, upgrading or rolling back the AMD Radiance engine, or adding it to the LLM Collective.
+---
+
+# Qwen3.8-27B on Radiance (bigly, 2x R9700)
+
+**Where:** `apps/qwen38-27b-radiance.yaml`: ConfigMap `radiance.yaml`, plus Deployments and Services
+`qwen38-27b-radiance-a`/`-b` (one engine per card). The combined Service `qwen38-27b-radiance:8000` is what the
+Collective uses. Weights: `apps/qwen38-27b-radiance-models.yaml` (PVC `qwen38-27b-radiance-models`,
+local-path on bigly's NVMe, download Job, image prepull Job). Model id `qwen3.8-27b-iq6r`.
+No API key (cluster-internal; admin routes stay loopback-only without one).
+
+## Pins (verified 2026-12-01)
+- Image `docker.io/stilldeadcode/radiance:2.4.1`: index `sha256:35eeee19...`, amd64 manifest `sha256:31011253...`.
+  Check with the registry API (no skopeo here):
+  ```bash
+  TOK=$(curl -s "https://auth.docker.io/token?service=registry.docker.io&scope=repository:stilldeadcode/radiance:pull" | jq -r .token)
+  curl -sI -H "Authorization: Bearer $TOK" -H "Accept: application/vnd.oci.image.index.v1+json" \
+    https://registry-1.docker.io/v2/stilldeadcode/radiance/manifests/2.4.1 | grep -i docker-content-digest
+  ```
+- Model `StillDeadcode/qwen3.8-27b-iqr-v4@e5f1b3ef70741d705a64a28b852acf3fcefcead7`, ONE file
+  `qwen3.8-27b-iq6r-v4.rad`: 24,234,201,088 bytes (22.6 GiB), sha256 `35f022d7...` (= HF `x-linked-etag`).
+  Self-contained: tokenizer, chat template, bf16 vision tower and DFlash2 drafter are inside.
+  Size and sha for any file: `curl -s https://huggingface.co/api/models/<repo>/tree/<rev>` (`lfs.oid`).
+- HF serves bigly at ~8 MB/s (NIC is 1 GbE; the limit is upstream), so a 24 GB download takes ~50 min.
+
+## Config facts (from the image's own `radiance --help`, not the docs or the issue draft)
+- Validate: `radiance --config FILE --check` (syntax/schema only; it does not open the model or the cards).
+  Upstream docs say it needs `RADIANCE_API_KEY` set when the file names `api-key-env`.
+- `placement` takes `all_vram | layer_offload | expert_tiered | auto`. **`vram` is refused.**
+- Multi-card is **tensor parallel only** (`tp`); there is no pipeline/layer split across cards. The
+  comparison to TP2 is one card (`tp: 1`, `cards: [0]`).
+- `p2p: auto | on | off` - `on` stops at startup without peer access; `off` exchanges through pinned host memory.
+- `tp-wire: exact | wht6` (wht6 = lossy rotated 6-bit all-reduce at 2 ranks).
+- `prefix-cache-mib: 0` turns OFF the host tier for evicted prefixes only; GPU prefix reuse is
+  `no-prefix-cache` (default false = on).
+- `cards:` is top level (or per model), not under `memory:`.
+- `--help` marks `i6r`/`i4r` KV as "Qwen3.8-Flash-Next only" but `--check` accepts them for this model;
+  only a real load tells.
+
+## Pod on Talos
+- `amd.com/gpu: "2"` = both physical cards (HAMi AMD plugin `splitCount: 1`, see amd-gpu/hami-amd.yaml).
+  The pod sees `ROCR_VISIBLE_DEVICES=<both UUIDs>`, `HIP_VISIBLE_DEVICES=0,1`, renderD128/129 and /dev/kfd,
+  all mode 0666, so a non-root UID needs no render/video group.
+- Needs `nodeSelector home-k8s/vendor: amd` + toleration `dedicated=amd:NoSchedule`, `schedulerName: hami-scheduler`.
+- The image is `FROM scratch` + static busybox: debug with `kubectl exec ... -- busybox sh`. Tools on PATH:
+  `rad-info`, `rad-kbench`, `r4d_selftest`, `rad-yaml`, ...
+- Talos kubelet already applies RuntimeDefault seccomp to every pod. Upstream compose runs unconfined
+  because Docker's default refuses io_uring and mbind/set_mempolicy (io_uring only matters for
+  Flash-Next's n-gram table).
+- Pod memlock is 8 MiB. That only matters for `ngram-placement: ram`.
+
+## Hardware facts that shape tuning
+- **No P2P between the cards.** Prove it with Radiance's startup line "no peer-to-peer access between cards" or with
+  `p2p: on` refusing to start. KFD `p2p_links` only lists xGMI links, so an empty list there proves nothing.
+- Why: no ReBAR (256 MB BAR0, and the official MSI BIOS up to A.G0 has no option for it), and the Z170 host bridge
+  `8086:191f` is not on the kernel's p2pdma whitelist. Real P2P needs a different board: an AMD Zen board with x8/x8
+  CPU slots, Above-4G and ReBAR. The R9700 has no bridge connector.
+- GPU1 `03:00.0`: CPU gen3 x16. GPU2 `08:00.0`: chipset gen3 x4, sharing the DMI with the boot NVMe.
+- Host: 4 cores, 16 GB RAM (15.1 GiB allocatable). Never run the download Job and a model load together.
+
+## Live layout (2026-12-01): one engine per card, not TP2
+Measured on bigly; cold prompts, 256 output tokens.
+
+| placement | prefill | TTFT @24.6K | decode, 1 request | aggregate, 4 requests |
+|---|---|---|---|---|
+| TP2 exact | ~1,070 | 23.3 s | 81-87 | 85 |
+| TP2 wht6 | ~1,800 | 13.1 s | ~80 | 116 |
+| TP1 (either card) | ~2,900 | ~9 s | 51-60 | ~122 |
+
+A lone card does not care about the x4 slot. `tp-attn-split: rows` is refused for this model.
+
+### KV per card
+i8 is the only KV dtype for this model: i6r, i4r and fp8 are refused at load, even though `--check` passes them.
+Measured tokens per card:
+- base: 223K
+- vision tower in RAM: +36K
+- `max-num-seqs` 2: +20K
+- headroom 96-128 and `queue-reserve` 2: **~284K** (card settles ~400 MiB free)
+
+### Host RAM (bigly has 16 GB)
+Each engine has a load peak of ~7.5-8.6 GB, of which ~4 GiB is loader buffers, then ~4.3 GB anon steady.
+- `memory: 9Gi` per pod. 7Gi was OOMKilled during load.
+- Engine b's init container waits up to 5 min for a's /health, so the load peaks never overlap.
+- Set `host-headroom-mib: 512`. Radiance budgets host pins against the pod cgroup minus this reserve, and the default
+  4096 inside the limit refused the vision tower ("cannot be held in host memory", startup OOM).
+- Node-wide pinned cap: amdgpu `ttm.pages_limit` = 7.77 GiB across BOTH engines; each pins ~3.2 GiB.
+
+### Collective
+The contributor takes ONE url per backend and refuses a duplicate alias across backends ("aliases must be unique per
+machine"). So there is a single `radiance` backend on the combined Service:
+- alias `qwen3-8-27b-radiance`
+- concurrency prod 4 / dev 2
+- reasoning levels none/low/medium/xhigh; the server default is set to medium (`reasoning-effort`)
+
+Downside: kube-proxy spreads requests, so a turn can land on the engine without its cached prefix. A
+prefix/session-aware router in front is the follow-up.
+Verified: chat, tool calls, Anthropic `/v1/messages`, vision, and 4 parallel requests through the gateway.
+
+### Debug
+The pod has no shell; use `kubectl exec <pod> -c radiance -- busybox sh`. Useful files:
+`/sys/fs/cgroup/memory.{current,peak,stat}`. To try configs without commits, run a bench pod that loops
+`radiance --config /work/cur.yaml` and `killall radiance` after swapping the file.
