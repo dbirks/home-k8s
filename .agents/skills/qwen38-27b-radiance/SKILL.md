@@ -1,15 +1,19 @@
 ---
 name: qwen38-27b-radiance
-description: Run Qwen3.8-27B IQ6R-V4 on StillDeadcode Radiance 2.4.1 across both Radeon AI PRO R9700s on the bigly AMD worker (apps/qwen38-27b-radiance.yaml, issue 175) - weight staging, config keys the pinned image actually accepts, pod security on Talos, P2P and PCIe facts, how to benchmark TP2 against one card, and host-RAM limits. Use when operating, tuning, benchmarking, upgrading or rolling back the AMD Radiance engine, or adding it to the LLM Collective.
+description: Run StillDeadcode Radiance 2.4.1 on the bigly AMD worker's two Radeon AI PRO R9700s, one model per card - Qwen3.8-27B IQ6R-V4 (apps/qwen38-27b-radiance.yaml, Collective qwen3-8-27b) and Inkling 2 Mini IQ4R-V4 (apps/inkling2-mini-radiance.yaml, Collective inkling-2-mini), issue 175 - weight staging, config keys the pinned image actually accepts, pod security on Talos, P2P and PCIe facts, how to benchmark TP2 against one card, and host-RAM limits. Use when operating, tuning, benchmarking, upgrading or rolling back the AMD Radiance engine, or adding it to the LLM Collective.
 ---
 
-# Qwen3.8-27B on Radiance (bigly, 2x R9700)
+# Radiance on bigly (2x R9700): Qwen3.8-27B on one card, Inkling 2 Mini on the other
 
-**Where:** `apps/qwen38-27b-radiance.yaml`: ConfigMap `radiance.yaml`, plus Deployments and Services
-`qwen38-27b-radiance-a`/`-b` (one engine per card). The combined Service `qwen38-27b-radiance:8000` is what the
-Collective uses. Weights: `apps/qwen38-27b-radiance-models.yaml` (PVC `qwen38-27b-radiance-models`,
-local-path on bigly's NVMe, download Job, image prepull Job). Model id `qwen3.8-27b-iq6r`.
-No API key (cluster-internal; admin routes stay loopback-only without one).
+**Where (one model per card, since 2026-12-01):**
+- Qwen: `apps/qwen38-27b-radiance.yaml` (ConfigMap, Deployment and Service `qwen38-27b-radiance`), weights
+  `apps/qwen38-27b-radiance-models.yaml` (PVC, download Job, image prepull Job). Model id `qwen3.8-27b-iq6r`.
+- Inkling: `apps/inkling2-mini-radiance.yaml` (ConfigMap, Deployment and Service `inkling2-mini-radiance`), weights
+  `apps/inkling2-mini-radiance-models.yaml`. Model id `inkling-2-mini`. Its labels are NOT
+  `app.kubernetes.io/name: inkling-2-mini`, because that selector belongs to the parked laptop engines' Service.
+- Both use local-path on bigly's NVMe. Inkling's init container waits for its weights marker, then for Qwen's /health,
+  so the two loads never overlap.
+- No API key (cluster-internal; admin routes stay loopback-only without one).
 
 ## Pins (verified 2026-12-01)
 - Image `docker.io/stilldeadcode/radiance:2.4.1`: index `sha256:35eeee19...`, amd64 manifest `sha256:31011253...`.
@@ -60,7 +64,7 @@ No API key (cluster-internal; admin routes stay loopback-only without one).
 - GPU1 `03:00.0`: CPU gen3 x16. GPU2 `08:00.0`: chipset gen3 x4, sharing the DMI with the boot NVMe.
 - Host: 4 cores, 16 GB RAM (15.1 GiB allocatable). Never run the download Job and a model load together.
 
-## Live layout (2026-12-01): one engine per card, not TP2
+## Why one engine per card, not TP2
 Measured on bigly; cold prompts, 256 output tokens.
 
 | placement | prefill | TTFT @24.6K | decode, 1 request | aggregate, 4 requests |
@@ -82,23 +86,40 @@ Measured tokens per card:
 ### Host RAM (bigly has 16 GB)
 Each engine has a load peak of ~7.5-8.6 GB, of which ~4 GiB is loader buffers, then ~4.3 GB anon steady.
 - `memory: 9Gi` per pod. 7Gi was OOMKilled during load.
-- Engine b's init container waits up to 5 min for a's /health, so the load peaks never overlap.
+- Inkling's init container waits up to 5 min for Qwen's /health, so the load peaks never overlap.
 - Set `host-headroom-mib: 512`. Radiance budgets host pins against the pod cgroup minus this reserve, and the default
   4096 inside the limit refused the vision tower ("cannot be held in host memory", startup OOM).
-- Node-wide pinned cap: amdgpu `ttm.pages_limit` = 7.77 GiB across BOTH engines; each pins ~3.2 GiB.
+- Node-wide pinned cap: amdgpu `ttm.pages_limit` = 7.77 GiB across BOTH engines. Qwen pins ~3.2 GiB, Inkling ~2.4 GiB.
 
-### Collective
-The contributor takes ONE url per backend and refuses a duplicate alias across backends ("aliases must be unique per
-machine"). So there is a single `radiance` backend on the combined Service:
-- alias `qwen3-8-27b-radiance`
-- concurrency prod 4 / dev 2
-- reasoning levels none/low/medium/xhigh; the server default is set to medium (`reasoning-effort`)
+## Inkling 2 Mini (card two)
+- Container `StillDeadcode/inkling-2-mini-iq4r-v4@e1eca628`, ONE file `inkling-2-mini-iq4r-v4.rad`, 15,496,360,448 bytes,
+  sha256 `1522e6d7...`. Contents: 4-bit IQR-V4 experts, int8 attention, the bf16 vision tower and incoai's DFlash2
+  drafter. Model card: KL 0.0066, top-1 agreement 97.6%. It is StillDeadcode's only Inkling container.
+- Config follows the card's serve block: `tp: 1`, i8 KV, `num-speculative-tokens: 7`, `draft-window: adaptive`, and
+  `max-model-len: 200000` (the converted --max-ctx).
+- KV is cheap: only 8 of 48 layer visits are full attention, 16.25 KiB a token at i8.
+  - `max-num-seqs 4`: 800K tokens, with 3.65 GiB unusable.
+  - **`max-num-seqs 5`: 1.0M tokens = 5 full 200K sessions, 441 MiB unusable.** 6 would not fit.
+- The vision tower stays in VRAM; there is VRAM to spare and no host RAM to spare.
+- Loads in ~9 s (14.4 GiB at ~2.6 GB/s). Host RAM ~3.0 GB steady, 3.4 GB peak; the limit is 8Gi.
+  Checkpoint slots pin 1.9 GiB (Radiance caps them at an eighth of host RAM).
+- Measured (reasoning none, 400 tokens): 1 stream 120-200 tok/s; 5 streams ~350 tok/s aggregate.
+- Template reasoning levels are low/medium/high/xhigh/max; `none` is passed through as a level of its own.
+- Verified: tool calls, vision, and Anthropic /v1/messages through the gateway.
 
-Downside: kube-proxy spreads requests, so a turn can land on the engine without its cached prefix. A
-prefix/session-aware router in front is the follow-up.
-Verified: chat, tool calls, Anthropic `/v1/messages`, vision, and 4 parallel requests through the gateway.
+## Collective (unique aliases per machine; one url per backend)
+| backend | alias | context | prod / dev concurrency | why |
+|---|---|---|---|---|
+| `qwen38-27b-radiance` | `qwen3-8-27b` | 262,144 | 2 / 1 | max-num-seqs 2; ~284K KV |
+| `inkling2-mini-radiance` | `inkling-2-mini` | 200,000 | 4 / 1 | max-num-seqs 5, every sequence fully backed |
+
+These aliases belong to the parked RTX PRO 6000 vLLM engine and the parked laptop Basalt engine; their blocks are
+commented out. To revive one of those, take its alias back from Radiance first, or the contributor keeps its old
+config and logs "duplicate model alias". A 6th parallel inkling request through the gateway returns 429, as intended.
 
 ### Debug
 The pod has no shell; use `kubectl exec <pod> -c radiance -- busybox sh`. Useful files:
 `/sys/fs/cgroup/memory.{current,peak,stat}`. To try configs without commits, run a bench pod that loops
 `radiance --config /work/cur.yaml` and `killall radiance` after swapping the file.
+- A ConfigMap change does not restart the engine: after Flux applies it, delete the pod. If `apps` says
+  "dependency infra not ready", annotate infra, amd-gpu and apps to reconcile.
