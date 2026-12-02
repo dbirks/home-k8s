@@ -33,7 +33,7 @@
 # native NIXL=off. V1 measured: pending.
 #
 # Pennyroyal v3.1.7 (SGLang fork, jpezzulli/sglang-rtxpro6000) serving Qwen3.8-Flash-Next NVFP4 with
-# NVMe-backed PLE + in-memory HiCache prefix reuse; NIXL disk persistence DISABLED (issue #135).
+# RAM-backed PLE + in-memory HiCache prefix reuse; NIXL disk persistence DISABLED (issue #135).
 # Live primary: the LLM Collective backend points at this Service (no in-cluster gateway).
 #
 # PRECONDITIONS before unholding:
@@ -43,9 +43,9 @@
 #     memory REQUESTS.
 #   - apps/pennyroyal-cuda-smoke.yaml passed (CUDA 13.3 image on driver 580.167.08).
 #
-# HOST RAM (46GB, no swap) is the design constraint. Upstream's default profile pins a 47.68GiB PLE table
-# plus 32GB HiCache and cannot fit. So: PLE on NVMe (32MiB page pool + 2x16MiB staging + reclaimable
-# page cache), HiCache host tier 10GB (pinned; 8 -> 12 on 2026-10-26, 12 -> 10 on 2026-11-02).
+# HISTORICAL HOST RAM (46GB, no swap) was the design constraint. Now ~94GB reported (#178). Upstream's default profile pins a 47.68GiB PLE table
+# plus 32GB HiCache could not fit before the upgrade. Prior PLE on NVMe (32MiB page pool + 2x16MiB staging + reclaimable
+# page cache); now RAM PLE with HiCache host tier 10GB (pinned; 8 -> 12 on 2026-10-26, 12 -> 10 on 2026-11-02).
 #
 # 2026-10-26 tuning (see the pennyroyal-flashnext skill): several agents with 190K-410K contexts
 # (~1.17M total) overflowed GPU KV + host HiCache, and LRU evicted exactly the context needed next.
@@ -135,12 +135,11 @@ spec:
               exec /usr/local/bin/pennyroyal exec bash "$R"
           env:
             - { name: TARGET_MODEL, value: /models/RadixArk-Qwen3.8-Flash-Next-NVFP4 }
-            - { name: PENNY_PLE_BACKEND, value: nvme }
-            - { name: PENNY_PLE_NVME_MODEL, value: /models/flash-next-ple }
-            - { name: PENNY_HICACHE_SIZE_GB, value: "10" }            # upstream 32 cannot fit; 8 -> 12 on 2026-10-26; 12 -> 10 on 2026-11-02 (boot failed: host mamba pool needed 1.36 GB, 1.12 GB free under the 10 GiB reserve).
+            - { name: PENNY_PLE_BACKEND, value: ram } # #178: original checkpoint, full PLE in host RAM
+            - { name: PENNY_HICACHE_SIZE_GB, value: "10" }            # retain 10 for initial RAM PLE qualification; 8 -> 12 on 2026-10-26; 12 -> 10 on 2026-11-02 (boot failed: host mamba pool needed 1.36 GB, 1.12 GB free under the 10 GiB reserve).
               # Split host KV vs host mamba in proportion to their GPU pool bytes (_split_hicache_size).
             - { name: CUDA_VISIBLE_DEVICES, value: "0" }
-            - { name: SGLANG_SM120_ONLINE_MXFP8, value: "false" }     # A0 baseline; A1 flips to true
+            # #178: online rowwise FP8 automatic eligibility; restore explicit false to roll back.
             - { name: SGLANG_MM_PREPROCESS_DEVICE, value: cpu }
             - { name: SGLANG_FORWARD_UNKNOWN_TOOLS, value: "true" }
             - { name: MAX_RUNNING_REQUESTS, value: "6" }               # effectively 4 (24 // 5); 8/40 failed 2026-11-02, see header
