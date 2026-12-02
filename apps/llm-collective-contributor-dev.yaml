@@ -78,7 +78,7 @@ data:
       - name: pennyroyal
         url: http://pennyroyal-flashnext.default.svc.cluster.local:8001
         protocols: [openai, anthropic]
-        concurrency: 2         # shares prod's 6 SGLang slots; kept small
+        concurrency: 2         # shares prod's 12 SGLang slots; kept small
         models:
           - alias: qwen3-8-flash-next
             model: pennyroyal
