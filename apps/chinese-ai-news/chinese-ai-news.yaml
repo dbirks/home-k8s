@@ -71,12 +71,15 @@ spec:
       labels: {app: chinese-ai-news}
     spec:
       enableServiceLinks: false
+      automountServiceAccountToken: false
       imagePullSecrets:
         - name: market-agent-ghcr-pull
       securityContext:
         runAsNonRoot: true
         runAsUser: 10001
         seccompProfile: {type: RuntimeDefault}
+      volumes:
+        - {name: tmp, emptyDir: {sizeLimit: 512Mi}}
       initContainers:
         # Idempotent: migrations + source registry sync + glossary seed.
         - name: bootstrap
@@ -84,6 +87,12 @@ spec:
           command: [cain, bootstrap]
           envFrom:
             - secretRef: {name: chinese-ai-news-secrets}
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: {drop: [ALL]}
+          volumeMounts:
+            - {name: tmp, mountPath: /tmp}
       containers:
         - name: api
           image: ghcr.io/dbirks/chinese-ai-news:main@sha256:3eee7d50ba5dab894d84e131b99a44d4e9a4a769228d2bfa86a6e4c6b17e2f03 # {"$imagepolicy": "flux-system:chinese-ai-news"}
@@ -110,7 +119,10 @@ spec:
             limits: {memory: 1Gi}
           securityContext:
             allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
             capabilities: {drop: [ALL]}
+          volumeMounts:
+            - {name: tmp, mountPath: /tmp}
 ---
 apiVersion: apps/v1
 kind: Deployment
@@ -128,12 +140,15 @@ spec:
       labels: {app: chinese-ai-news-worker}
     spec:
       enableServiceLinks: false
+      automountServiceAccountToken: false
       imagePullSecrets:
         - name: market-agent-ghcr-pull
       securityContext:
         runAsNonRoot: true
         runAsUser: 10001
         seccompProfile: {type: RuntimeDefault}
+      volumes:
+        - {name: tmp, emptyDir: {sizeLimit: 512Mi}}
       containers:
         - name: worker
           image: ghcr.io/dbirks/chinese-ai-news:main@sha256:3eee7d50ba5dab894d84e131b99a44d4e9a4a769228d2bfa86a6e4c6b17e2f03 # {"$imagepolicy": "flux-system:chinese-ai-news"}
@@ -147,7 +162,10 @@ spec:
             limits: {memory: 1536Mi}
           securityContext:
             allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
             capabilities: {drop: [ALL]}
+          volumeMounts:
+            - {name: tmp, mountPath: /tmp}
 ---
 apiVersion: v1
 kind: Service
