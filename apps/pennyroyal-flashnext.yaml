@@ -39,7 +39,7 @@
 # PRECONDITIONS before unholding:
 #   - apps/pennyroyal-pvcs.yaml unheld and apps/pennyroyal-stage-model.yaml finished (source + overlay).
 #   - ninfer AND muse scaled to 0: this takes the WHOLE card (recipe --mem-fraction-static 0.97, upstream
-#     measured 95,817/97,887 MiB peak at 0.981; 0.97 is the 3.1.x measured default) and ~16Gi of node
+#     measured 95,817/97,887 MiB peak at 0.981; 0.97 is the 3.1.x measured default) and 76Gi of node
 #     memory REQUESTS.
 #   - apps/pennyroyal-cuda-smoke.yaml passed (CUDA 13.3 image on driver 580.167.08).
 #
@@ -160,8 +160,8 @@ spec:
           ports:
             - { name: http, containerPort: 8001 }
           resources:
-            requests: { cpu: "6", memory: 16Gi }
-            limits: { cpu: "12", memory: 40Gi, nvidia.com/gpu: 1, nvidia.com/gpumem: 97800 }
+            requests: { cpu: "6", memory: 76Gi }
+            limits: { cpu: "12", memory: 76Gi, nvidia.com/gpu: 1, nvidia.com/gpumem: 97800 }
           securityContext:
             runAsUser: 1000                 # image USER is the NAME "penny"; runAsNonRoot needs a number
             runAsGroup: 1000
@@ -190,7 +190,7 @@ spec:
         # Tiny RAM emptyDir: the 3.1.7 entrypoint still requires the dir to exist/be writable even
         # with NIXL=off (nothing is written when the storage tier is off). No PVC: nothing prompt-derived hits disk.
         - { name: nixl, emptyDir: { medium: Memory, sizeLimit: 64Mi } }
-        - { name: dshm, emptyDir: { medium: Memory, sizeLimit: 16Gi } }   # upstream shm_size 16gb; counts toward the 40Gi limit only when used
+        - { name: dshm, emptyDir: { medium: Memory, sizeLimit: 16Gi } }   # upstream shm_size 16gb; counts toward the 76Gi limit only when used
 ---
 apiVersion: v1
 kind: Service
