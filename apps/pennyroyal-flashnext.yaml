@@ -51,9 +51,10 @@
 # (~1.17M total) overflowed GPU KV + host HiCache, and LRU evicted exactly the context needed next.
 # So: HiCache 8 -> 12GB (now 10GB), --schedule-policy lpm (was fcfs), contributor concurrency 12 -> 8.
 # Concurrency: SGLang caps running requests at max_mamba_cache_size // 5 (3 slots/request + 2 extra_buffer
-# ping-pong with the overlap scheduler), so 6 / 24 really runs 4. 8 / 40 was tried 2026-11-02 and REVERTED:
-# the host HiCache mamba pool grows with the GPU slots (1.42 -> 2.36 GB of the 12 GB split) and failed the
-# boot check (node MemAvailable - 10 GiB reserve = 1.35 GB). Raising it needs host RAM: see the skill.
+# ping-pong with the overlap scheduler). 2026-12-02 (#178): 12 / 60 = 12 running, after the RAM upgrade.
+# History: 6 / 24 ran 4; 8 / 40 was tried 2026-11-02 on the 46 GB node and REVERTED: the host HiCache mamba
+# pool grows with the GPU slots (1.42 -> 2.36 GB of the 12 GB split) and failed the boot check (node
+# MemAvailable - 10 GiB reserve = 1.35 GB). Rollback = 6 / 24. Measurements: the pennyroyal-flashnext skill.
 # NVFP4 KV was evaluated the same day and NOT applied: this fork's HiCache host transfer is
 # unaware of FP4 KV (copies head_dim bytes/token from head_dim/2-wide rows, never copies the
 # block-scale buffers), so every host backup/restore would corrupt KV. It also needs
@@ -142,8 +143,8 @@ spec:
             # #178: online rowwise FP8 automatic eligibility; restore explicit false to roll back.
             - { name: SGLANG_MM_PREPROCESS_DEVICE, value: cpu }
             - { name: SGLANG_FORWARD_UNKNOWN_TOOLS, value: "true" }
-            - { name: MAX_RUNNING_REQUESTS, value: "6" }               # effectively 4 (24 // 5); 8/40 failed 2026-11-02, see header
-            - { name: MAX_MAMBA_CACHE_SIZE, value: "24" }              # caps running requests at this // 5 (extra_buffer + overlap)
+            - { name: MAX_RUNNING_REQUESTS, value: "12" }              # 2026-12-02 (#178): C12 push after RAM upgrade (was 6/24 = effective 4)
+            - { name: MAX_MAMBA_CACHE_SIZE, value: "60" }              # caps running requests at this // 5 (extra_buffer + overlap): 60 // 5 = 12
             # 2026-10-26: 1,000,000 fp8 tokens (explicit cap; v3.1.7 recipe sizes the pool automatically
             # from free memory when this is unset — keep the explicit cap anyway: boot left ~4 GB VRAM free
             # after graphs at the v2.5.3 cap of 824,384, upstream qualified 1,000,000). The quality-neutral
