@@ -99,7 +99,9 @@ spec:
             periodSeconds: 15
             timeoutSeconds: 5
           livenessProbe:
-            httpGet: {path: /api/health, port: http}
+            # /api/live needs no database or DNS: a CoreDNS blip used to fail /api/health and restart a healthy API.
+            # Readiness (above) still uses /api/health, so traffic stops while the database is unreachable.
+            httpGet: {path: /api/live, port: http}
             periodSeconds: 30
             timeoutSeconds: 10
             failureThreshold: 5
