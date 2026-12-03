@@ -133,6 +133,7 @@ spec:
             - fastsafetensors
             - --max-logprobs
             - "0"                          # warmup's prompt-logprob topk dies with hipErrorIllegalState on gfx1201 (2026-12-03)
+            - --no-enable-extensible-kv-cache   # its sizing warmup requests prompt logprobs (the crashing topk); also vLLM #69742 gfx1201 decode slowdown
             - --enforce-eager              # DIAGNOSTIC 2026-12-03: hipErrorIllegalState during kernel warmup
             - --dtype
             - float16                      # vLLM's Triton AWQ GEMM accumulates in the output dtype; Triton rejects bf16 there
