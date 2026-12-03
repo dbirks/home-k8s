@@ -104,6 +104,7 @@ spec:
           env:
             - {name: CAIN_PUBLIC_BASE_URL, value: "https://chinese-ai.news"} # public via Cloudflare Tunnel (#172); admin stays tailnet-only
             - {name: CAIN_ENVIRONMENT, value: production} # hides /api/docs + openapi.json
+            - {name: CAIN_ADMIN_COOKIE_SECURE, value: "1"} # admin is only reached over https (tailnet)
           readinessProbe:
             httpGet: {path: /api/health, port: http}
             periodSeconds: 15
