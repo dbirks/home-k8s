@@ -1,24 +1,22 @@
 # OpenBMB MiniCPM5-15B-A2.5B (15B total / 2.5B active MoE, Apache-2.0, 524K native context, hybrid thinking, tool calls)
-# on llama.cpp llama-server (Vulkan build) on ONE of bigly's Radeon AI PRO R9700s, replacing Inkling 2 Mini there
-# (apps/inkling2-mini-radiance.yaml is parked at replicas 0; the other card still serves Qwen3.8-27B on Radiance).
-# Weights: apps/minicpm5-15b-models.yaml (PVC minicpm5-15b-models, openbmb's Q8_0 GGUF, 14.87 GiB, read-only).
-# Collective: backend minicpm5-15b-llamacpp, alias minicpm5-15b.
+# on llama.cpp llama-server (ROCm build) on ONE of bigly's Radeon AI PRO R9700s, in place of Inkling 2 Mini
+# (apps/inkling2-mini-radiance.yaml parked; the other card still serves Qwen3.8-27B on Radiance). Issue #180.
+# Weights: apps/minicpm5-15b-q4-models.yaml (openbmb's Q4_K_M GGUF, 8.49 GiB). The Q8_0 copy (apps/minicpm5-15b-models.yaml)
+# stays on disk for quality A/B.
 #
-# ENGINE CHOICE (2026-12-03). The model card lists vLLM (main/nightly + PRs 69127/69128), SGLang (main + PRs
-# 52071/52072), llama.cpp >= b12847 (PR 32644 "add MiniCPM5 MoE support"), Ollama, LM Studio, MLX, LiteRT. On gfx1201:
-#   - Radiance has no MiniCPM5 MoE plugin (StillDeadcode only converts the dense MiniCPM5-2B).
-#   - vLLM/SGLang on ROCm would need a nightly built for ROCm with the model PRs; GPTQ/AWQ do not run on AMD in vLLM and
-#     BF16 (27.97 GiB) leaves no KV on a 32 GB card.
-#   - llama.cpp ships official gfx1201 builds (ROCm 7.2.1 image targets gfx1200/gfx1201) and a Vulkan build. Vulkan
-#     first: 0.29 GiB image vs 7.2 GiB for ROCm and no host ROCm runtime to match. A/B the ROCm image if prefill lags.
+# HISTORY (2026-12-03):
+#   1. Vulkan build + Q8_0 via mmap: bigly hard-rebooted twice within seconds of the load (suspect: page cache on a
+#      16 GB box next to Qwen's Radiance load peak).
+#   2. vLLM ROCm nightly + official AWQ (apps/minicpm5-15b-vllm.yaml, parked): loads fine with fastsafetensors, but only
+#      runs with --enforce-eager (graph mode dies in warmup with hipErrorIllegalState) and then decodes ~12 tok/s per
+#      stream, 40 tok/s at 4 parallel. Unusable.
+#   3. This: ROCm build, 4-bit Q4_K_M, --load-mode dio (O_DIRECT, the weights never enter the page cache).
 #
-# SIZING (one 32 GB card): Q8_0 weights 14.87 GiB. KV is cheap: 28 layers x 2 KV heads x 128 dims (GQA 32:2), so q8_0
-# K+V = ~15 KB/token. -c 786432 unified pool = ~11.2 GiB, shared by 6 slots of up to 262,144 tokens each
-# (--kv-unified-per-slot). Weights + pool + compute buffers ~= 27-28 GiB of the card.
+# SIZING (one 32 GB card): weights 8.49 GiB. KV: 28 layers x 2 KV heads x 128 dims (GQA 32:2), q8_0 K+V ~= 15 KB/token.
+# -c 1048576 unified pool ~= 15 GiB shared by 4 slots, each capped at 262,144 (--kv-unified-per-slot).
 # --min-p 0: the card warns llama.cpp's default min_p 0.05 can trigger repetition. Sampling defaults = the card's
-# thinking-mode set (temperature 1.0, top_p 0.95). Thinking is on by default; clients turn it off with
-# chat_template_kwargs {"enable_thinking": false}.
-# Host RAM: weights are mmapped (page cache, reclaimable), so bigly's 16 GB is not pinned the way Radiance pins.
+# thinking-mode set (temperature 1.0, top_p 0.95). Thinking on by default; chat_template_kwargs enable_thinking false.
+# Tool calls: upstream llama.cpp's MiniCPM5 XML tool-call recovery is still an open PR (32746): verify before wiring agents.
 #
 # Pod facts (shared with the Radiance pods): amd.com/gpu: 1 = one whole physical card (HAMi AMD splitCount 1);
 # renderD/kfd are 0666, so non-root needs no render group. No API key (cluster-internal).
@@ -30,7 +28,7 @@ metadata:
   namespace: default
   labels: { app.kubernetes.io/name: minicpm5-15b-llamacpp }
 spec:
-  replicas: 0   # PARKED 2026-12-03: bigly hard-rebooted ~seconds after this Vulkan engine loaded + took its first requests; investigate before reviving.
+  replicas: 1
   strategy: { type: Recreate }
   selector:
     matchLabels: { app.kubernetes.io/name: minicpm5-15b-llamacpp }
@@ -51,9 +49,21 @@ spec:
         runAsGroup: 1000
         seccompProfile: { type: RuntimeDefault }
       initContainers:
+        # weights verified; then stagger behind Qwen's Radiance load (bigly host-RAM peak).
         - name: wait-weights
           image: python:3.12-slim
-          command: ["sh", "-c", "until [ -f /models/.verified-MiniCPM5-15B-A2.5B-Q8_0.gguf-9f0e57b2c67d789c4d746ea10090653fa37886c9 ]; do echo waiting for weights; sleep 15; done"]
+          command: ["python3", "-c"]
+          args:
+            - |
+              import os, time, urllib.request
+              m = "/models/.verified-MiniCPM5-15B-A2.5B-Q4_K_M.gguf-9f0e57b2c67d789c4d746ea10090653fa37886c9"
+              while not os.path.exists(m):
+                  print("waiting for weights", flush=True); time.sleep(15)
+              for _ in range(60):
+                  try:
+                      urllib.request.urlopen("http://qwen38-27b-radiance.default.svc.cluster.local:8000/health", timeout=3); break
+                  except Exception:
+                      time.sleep(5)
           securityContext: { allowPrivilegeEscalation: false, capabilities: { drop: ["ALL"] }, readOnlyRootFilesystem: true }
           resources:
             requests: { cpu: 10m, memory: 16Mi }
@@ -62,11 +72,13 @@ spec:
             - { name: models, mountPath: /models, readOnly: true }
       containers:
         - name: llama
-          # llama.cpp b12888 (2026-12-01), >= b12847 for MiniCPM5 MoE. Vulkan server build.
-          image: ghcr.io/ggml-org/llama.cpp:server-vulkan-b12888@sha256:7c03885f657cc7a4bdf0202f57fde8d5419ab3f1ce409a3a2d631cd689778660
+          # llama.cpp b12888 (2026-12-01), >= b12847 for MiniCPM5 MoE. ROCm 7.2.1 server build (targets gfx1201).
+          image: ghcr.io/ggml-org/llama.cpp:server-rocm-b12888@sha256:065824e1f5f3f8f259d00f58fcac84c4361cdee1453a6a89d198464e8b2fcc97
           args:
             - --model
-            - /models/MiniCPM5-15B-A2.5B-Q8_0.gguf
+            - /models/MiniCPM5-15B-A2.5B-Q4_K_M.gguf
+            - --load-mode
+            - dio                          # O_DIRECT: weights never enter the page cache
             - --alias
             - minicpm5-15b
             - --host
@@ -78,9 +90,9 @@ spec:
             - --flash-attn
             - "on"
             - --ctx-size
-            - "786432"
+            - "1048576"
             - --parallel
-            - "6"
+            - "4"
             - --kv-unified
             - --kv-unified-per-slot
             - "262144"
@@ -107,7 +119,6 @@ spec:
             readOnlyRootFilesystem: true
           env:
             - { name: HOME, value: /tmp }
-            - { name: XDG_CACHE_HOME, value: /tmp/cache }   # Mesa/RADV shader cache
           startupProbe:
             httpGet: { path: /health, port: http }
             periodSeconds: 10
@@ -129,7 +140,7 @@ spec:
             - { name: tmp, mountPath: /tmp }
       volumes:
         - name: models
-          persistentVolumeClaim: { claimName: minicpm5-15b-models, readOnly: true }
+          persistentVolumeClaim: { claimName: minicpm5-15b-q4-models, readOnly: true }
         - name: tmp
           emptyDir: { sizeLimit: 2Gi }
 ---

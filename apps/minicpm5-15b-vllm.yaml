@@ -80,7 +80,7 @@ metadata:
   namespace: default
   labels: { app.kubernetes.io/name: minicpm5-15b-vllm }
 spec:
-  replicas: 1
+  replicas: 0   # PARKED 2026-12-03: only runs eager on gfx1201 -> ~12 tok/s/stream, 40 tok/s at C4. See apps/minicpm5-15b-llamacpp.yaml.
   strategy: { type: Recreate }
   selector:
     matchLabels: { app.kubernetes.io/name: minicpm5-15b-vllm }
