@@ -8,7 +8,9 @@
 # newer CUDA 13.x than driver 580's 13.0; NVIDIA_DISABLE_REQUIRE skips the toolkit's version gate and CUDA minor-version
 # compatibility does the rest (verify in the startup log; if it refuses, try the PTX/JIT notes in the skill).
 #
-# START: 262,144 context per request, 4 sequences, fp8 KV, prefix caching (vLLM default). Tune after the first numbers.
+# RUN 1 (2026-12-03): 262,144 context per request, 4 seqs, fp8 KV (1,302,528-token pool), prefix caching. FlashInfer
+# CUTLASS NvFp4 linear + FlashInferExperts nvfp4 MoE. C1 280 tok/s decode, C4 675 agg; 100K prompt TTFT 17.5 s, 224 tok/s;
+# C4x32K TTFT p50 5.5 s. Weight load 26 s, boot ~1.5 min after the (large) image pull.
 ---
 apiVersion: apps/v1
 kind: Deployment
@@ -57,7 +59,7 @@ spec:
             - --max-model-len
             - "262144"
             - --max-num-seqs
-            - "4"
+            - "8"                          # run 2: 4 -> 8. Run 1 (4): C1 280 / C4 675 tok/s; 1.30M-token fp8 KV pool
             - --gpu-memory-utilization
             - "0.92"
             - --enable-auto-tool-choice
