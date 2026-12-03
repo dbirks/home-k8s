@@ -7,6 +7,10 @@
 # host-RAM pressure on the 16 GB box. So this engine loads with --load-format fastsafetensors: weights are read with
 # O_DIRECT (nogds path; GDS if available) through a small bounce buffer straight into VRAM, never through the page cache.
 # fastsafetensors >= 0.3.3 ships in the ROCm image (requirements/rocm.txt) and documents ROCm support.
+# NOGDS SHIM: on bigly the GDS (hipFile) copier fails its first read ("wait_gds_read failed"), and vLLM's GDS->nogds
+# fallback only catches RuntimeError while fastsafetensors raises a bare Exception, so the engine died. The
+# sitecustomize.py below (PYTHONPATH, every python process) forces nogds=True on fastsafetensors' ParallelLoader:
+# pread with O_DIRECT into a pinned bounce buffer, then H2D copy. Still no page cache. Drop it once vLLM catches it.
 #
 # IMAGE: vllm/vllm-openai-rocm nightly built from vllm main 3d7020db (2026-12-03, ROCm 10.1 base), which contains the
 # MiniCPM5 model (PR 69127, merged 2026-11-29) and the minicpm5 tool-parser fix (PR 69128). PYTORCH_ROCM_ARCH includes
@@ -17,6 +21,49 @@
 # the chosen backends; record them in the issue.
 #
 # START CONSERVATIVE (issue #180 step 2): 32K context, 4 sequences. Raise after correctness + stability are proven.
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: minicpm5-15b-vllm-shim
+  namespace: default
+data:
+  sitecustomize.py: |
+    # Force fastsafetensors' nogds (O_DIRECT + bounce buffer) copier; see the header of apps/minicpm5-15b-vllm.yaml.
+    # Patches ParallelLoader right after its module executes, so torch is not imported into every python process.
+    import sys
+
+    _TARGET = "fastsafetensors.parallel_loader"
+
+    def _patch(mod):
+        orig = mod.ParallelLoader.__init__
+        def __init__(self, *args, **kwargs):
+            kwargs["nogds"] = True
+            return orig(self, *args, **kwargs)
+        mod.ParallelLoader.__init__ = __init__
+        print("sitecustomize: fastsafetensors ParallelLoader forced to nogds", file=sys.stderr, flush=True)
+
+    class _Finder:
+        def find_spec(self, name, path=None, target=None):
+            if name != _TARGET:
+                return None
+            for f in sys.meta_path:
+                if f is self or not hasattr(f, "find_spec"):
+                    continue
+                spec = f.find_spec(name, path, target)
+                if spec is not None:
+                    break
+            else:
+                return None
+            loader = spec.loader
+            orig_exec = loader.exec_module
+            def exec_module(module):
+                orig_exec(module)
+                _patch(module)
+            loader.exec_module = exec_module
+            return spec
+
+    sys.meta_path.insert(0, _Finder())
 ---
 apiVersion: apps/v1
 kind: Deployment
@@ -107,6 +154,7 @@ spec:
             - { name: VLLM_NO_USAGE_STATS, value: "1" }
             - { name: DO_NOT_TRACK, value: "1" }
             - { name: HF_HUB_OFFLINE, value: "1" }
+            - { name: PYTHONPATH, value: /opt/shim }
           startupProbe:
             httpGet: { path: /health, port: http }
             periodSeconds: 10
@@ -127,6 +175,7 @@ spec:
             - { name: models, mountPath: /models, readOnly: true }
             - { name: tmp, mountPath: /tmp }
             - { name: shm, mountPath: /dev/shm }
+            - { name: shim, mountPath: /opt/shim, readOnly: true }
       volumes:
         - name: models
           persistentVolumeClaim: { claimName: minicpm5-15b-awq-models, readOnly: true }
@@ -134,6 +183,8 @@ spec:
           emptyDir: { sizeLimit: 8Gi }
         - name: shm
           emptyDir: { medium: Memory, sizeLimit: 1Gi }
+        - name: shim
+          configMap: { name: minicpm5-15b-vllm-shim }
 ---
 apiVersion: v1
 kind: Service
