@@ -35,6 +35,15 @@ spec:
     serviceDns:
       mixedService: true
       type: LoadBalancer
+      # Chart default is Local. With Local, MetalLB L2 may only announce
+      # 10.0.0.202 from a node that runs a Pi-hole pod AND has a speaker that
+      # is allowed to announce. Pi-hole runs on talos-210-73x, which carries
+      # Talos' control-plane label node.kubernetes.io/exclude-from-external-load-balancers,
+      # so MetalLB never announces the IP (no ServiceL2Status, ARP INCOMPLETE).
+      # Cluster lets the speaker on talos-8me-tcy announce it, as it does for
+      # the ingress-nginx IPs. Cost: Pi-hole sees node IPs (SNAT), not real
+      # client IPs, in its query log.
+      externalTrafficPolicy: Cluster
       # loadBalancerIP: 10.0.0.202
       annotations:
         metallb.universe.tf/loadBalancerIPs: 10.0.0.202
