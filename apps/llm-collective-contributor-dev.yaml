@@ -142,23 +142,25 @@ data:
       # converted max context), all backed. Measured: ~120-200 tok/s 1 stream, ~350 tok/s at 5. Takes the inkling-2-mini
       # alias while the laptop Basalt engine below is parked (aliases must be unique per machine).
       # Template levels low/medium/high/xhigh/max; none is passed to it as its own level (still thinks briefly).
-      - name: inkling2-mini-radiance
-        url: http://inkling2-mini-radiance.default.svc.cluster.local:8000
-        protocols: [openai, anthropic]
-        concurrency: 1         # dev 1 + prod 4 = max-num-seqs 5
-        models:
-          - alias: inkling-2-mini
-            model: inkling-2-mini
-            limits:
-              context: 200000
-            reasoning:
-              levels:
-                - none
-                - low
-                - medium
-                - high
-                - xhigh
-            inputs: [text, image]
+      # PARKED 2026-12-03: this R9700 is trialling MiniCPM5-15B on vLLM ROCm (#180, apps/minicpm5-15b-vllm.yaml).
+      # Rollback = uncomment, replicas 1 in apps/inkling2-mini-radiance.yaml, replicas 0 in apps/minicpm5-15b-vllm.yaml.
+      # - name: inkling2-mini-radiance
+      #   url: http://inkling2-mini-radiance.default.svc.cluster.local:8000
+      #   protocols: [openai, anthropic]
+      #   concurrency: 1         # dev 1 + prod 4 = max-num-seqs 5
+      #   models:
+      #     - alias: inkling-2-mini
+      #       model: inkling-2-mini
+      #       limits:
+      #         context: 200000
+      #       reasoning:
+      #         levels:
+      #           - none
+      #           - low
+      #           - medium
+      #           - high
+      #           - xhigh
+      #       inputs: [text, image]
       # Inkling 2 Mini on Basalt (C++ engine, apps/inkling2-mini-basalt.yaml) on the laptop's Thunderbolt RTX 5090
       # (talos-8me-tcy), since 2026-11-22. --parallel 2 slots of 262,144 tokens each (Basalt splits --max-context);
       # longer contexts spill experts over Thunderbolt and collapse (inkling2-mini skill). Prod 2 = slots, dev 1.

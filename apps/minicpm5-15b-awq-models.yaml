@@ -1,0 +1,73 @@
+# MiniCPM5-15B-A2.5B official 4-bit checkpoint for apps/minicpm5-15b-vllm.yaml (issue #180). Staging only, on bigly.
+#
+#   /models/minicpm5-15b-awq/   openbmb/MiniCPM5-15B-A2.5B-GPTQ @ 5b973234 (whole repo, minus the READMEs)
+#
+# Despite the repo name the checkpoint is AWQ: quantization_config = awq, 4 bits, group 128, zero point, gemm,
+# lm_head unquantized. Verified 2026-12-03 against the HF tree API at that revision:
+#   model.safetensors  8604124656 bytes (8.01 GiB)  sha256 f4f8e3c0effef81eca54fc279896f64421676ddd42718f9b3b4766bb1737473c
+#
+# Storage: local-path (bigly's NVMe). Standalone PVC so retiring the Job never prunes the weights.
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: minicpm5-15b-awq-models
+  namespace: default
+spec:
+  accessModes: ["ReadWriteOnce"]
+  storageClassName: local-path
+  resources:
+    requests:
+      storage: 15Gi
+---
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: minicpm5-15b-awq-models-download
+  namespace: default
+spec:
+  ttlSecondsAfterFinished: 3600
+  backoffLimit: 3
+  template:
+    spec:
+      restartPolicy: OnFailure
+      enableServiceLinks: false
+      automountServiceAccountToken: false
+      nodeSelector: { kubernetes.io/hostname: bigly, home-k8s/vendor: amd }
+      tolerations:
+        - { key: dedicated, operator: Equal, value: amd, effect: NoSchedule }
+      containers:
+        - name: dl
+          image: python:3.12-slim
+          command: ["/bin/bash", "-lc"]
+          args:
+            - |
+              set -euo pipefail
+              REV=5b97323497ac58548a21f7fb908848817be7eef4
+              D=/models/minicpm5-15b-awq
+              SHA=f4f8e3c0effef81eca54fc279896f64421676ddd42718f9b3b4766bb1737473c
+              SIZE=8604124656
+              MARK=/models/.verified-minicpm5-15b-awq-$REV
+              if [ -f "$MARK" ]; then echo "already verified"; ls -l $D; exit 0; fi
+              pip install -q -U "huggingface_hub[cli]"
+              rm -rf /models/.staging && mkdir -p /models/.staging
+              hf download openbmb/MiniCPM5-15B-A2.5B-GPTQ --revision "$REV" --exclude "README*" --local-dir /models/.staging
+              got=$(stat -c %s /models/.staging/model.safetensors)
+              [ "$got" = "$SIZE" ] || { echo "size mismatch: $got != $SIZE"; exit 1; }
+              echo "$SHA  /models/.staging/model.safetensors" | sha256sum --check
+              rm -rf /models/.staging/.cache "$D"
+              mv /models/.staging "$D"
+              touch "$MARK" && ls -l "$D" && df -h /models
+          env:
+            - { name: HF_HUB_DISABLE_TELEMETRY, value: "1" }
+            - { name: HF_XET_HIGH_PERFORMANCE, value: "1" }
+            - name: HF_TOKEN                                       # read-only token, secret apps/hf-token.enc.yaml
+              valueFrom: { secretKeyRef: { name: hf-token, key: HF_TOKEN } }
+          resources:
+            requests: { cpu: "500m", memory: 1Gi }
+            limits: { cpu: "2", memory: 4Gi }
+          volumeMounts:
+            - { name: models, mountPath: /models }
+      volumes:
+        - name: models
+          persistentVolumeClaim: { claimName: minicpm5-15b-awq-models }

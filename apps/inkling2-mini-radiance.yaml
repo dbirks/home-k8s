@@ -45,7 +45,7 @@ metadata:
   namespace: default
   labels: { app.kubernetes.io/name: inkling2-mini-radiance }
 spec:
-  replicas: 1
+  replicas: 0   # PARKED 2026-12-03: card lent to MiniCPM5-15B on vLLM ROCm (#180, apps/minicpm5-15b-vllm.yaml). Rollback = 1 + park that one.
   strategy: { type: Recreate }
   selector:
     matchLabels: { app.kubernetes.io/name: inkling2-mini-radiance }

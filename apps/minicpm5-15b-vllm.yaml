@@ -1,0 +1,148 @@
+# OpenBMB MiniCPM5-15B-A2.5B on upstream vLLM (ROCm nightly) on ONE of bigly's Radeon AI PRO R9700s, issue #180.
+# Takes Inkling 2 Mini's card (apps/inkling2-mini-radiance.yaml parked); the other card keeps Qwen3.8-27B on Radiance.
+# Weights: apps/minicpm5-15b-awq-models.yaml (openbmb's official 4-bit checkpoint; the repo says GPTQ, the config says AWQ).
+#
+# WHY NOT llama.cpp (apps/minicpm5-15b-llamacpp.yaml, parked): 2026-12-03 bigly hard-rebooted twice within seconds of
+# that Vulkan engine loading the 14.87 GiB Q8_0 GGUF via mmap beside Qwen's Radiance load. Leading suspect: page-cache /
+# host-RAM pressure on the 16 GB box. So this engine loads with --load-format fastsafetensors: weights are read with
+# O_DIRECT (nogds path; GDS if available) through a small bounce buffer straight into VRAM, never through the page cache.
+# fastsafetensors >= 0.3.3 ships in the ROCm image (requirements/rocm.txt) and documents ROCm support.
+#
+# IMAGE: vllm/vllm-openai-rocm nightly built from vllm main 3d7020db (2026-12-03, ROCm 10.1 base), which contains the
+# MiniCPM5 model (PR 69127, merged 2026-11-29) and the minicpm5 tool-parser fix (PR 69128). PYTORCH_ROCM_ARCH includes
+# gfx1201. Pinned by digest: do not float the nightly tag.
+#
+# QUANT PATH (unvalidated on RDNA4 when written): AWQ linear layers via vLLM's Triton AWQ kernels (VLLM_USE_TRITON_AWQ=1;
+# the CUDA AWQ/Marlin kernels do not exist on ROCm), quantized MoE via the Triton moe_wna16 path. Startup logs name
+# the chosen backends; record them in the issue.
+#
+# START CONSERVATIVE (issue #180 step 2): 32K context, 4 sequences. Raise after correctness + stability are proven.
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: minicpm5-15b-vllm
+  namespace: default
+  labels: { app.kubernetes.io/name: minicpm5-15b-vllm }
+spec:
+  replicas: 1
+  strategy: { type: Recreate }
+  selector:
+    matchLabels: { app.kubernetes.io/name: minicpm5-15b-vllm }
+  template:
+    metadata:
+      labels: { app.kubernetes.io/name: minicpm5-15b-vllm }
+    spec:
+      schedulerName: hami-scheduler
+      enableServiceLinks: false
+      automountServiceAccountToken: false
+      terminationGracePeriodSeconds: 60
+      nodeSelector: { kubernetes.io/hostname: bigly, home-k8s/vendor: amd }
+      tolerations:
+        - { key: dedicated, operator: Equal, value: amd, effect: NoSchedule }
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1000
+        runAsGroup: 1000
+        seccompProfile: { type: RuntimeDefault }
+      initContainers:
+        # weights verified; then stagger behind Qwen's Radiance load (host-RAM peak), like Inkling did.
+        - name: wait-ready
+          image: python:3.12-slim
+          command: ["python3", "-c"]
+          args:
+            - |
+              import os, time, urllib.request
+              m = "/models/.verified-minicpm5-15b-awq-5b97323497ac58548a21f7fb908848817be7eef4"
+              while not os.path.exists(m):
+                  print("waiting for weights", flush=True); time.sleep(15)
+              for _ in range(60):
+                  try:
+                      urllib.request.urlopen("http://qwen38-27b-radiance.default.svc.cluster.local:8000/health", timeout=3); break
+                  except Exception:
+                      time.sleep(5)
+          securityContext: { allowPrivilegeEscalation: false, capabilities: { drop: ["ALL"] }, readOnlyRootFilesystem: true }
+          resources:
+            requests: { cpu: 10m, memory: 32Mi }
+            limits: { memory: 128Mi }
+          volumeMounts:
+            - { name: models, mountPath: /models, readOnly: true }
+      containers:
+        - name: vllm
+          image: docker.io/vllm/vllm-openai-rocm:nightly-3d7020db2ea8e435eee38150c48bb758d9e34749@sha256:47f19fe9f3332bd4f6897056179d5e34f43d5884c708ddef1cd0e3cdec41cfcd
+          command: ["vllm", "serve"]
+          args:
+            - /models/minicpm5-15b-awq
+            - --served-model-name
+            - minicpm5-15b
+            - --host
+            - 0.0.0.0
+            - --port
+            - "8000"
+            - --load-format
+            - fastsafetensors
+            - --tensor-parallel-size
+            - "1"
+            - --max-model-len
+            - "32768"
+            - --max-num-seqs
+            - "4"
+            - --gpu-memory-utilization
+            - "0.90"
+            - --enable-auto-tool-choice
+            - --tool-call-parser
+            - minicpm5
+            - --reasoning-parser
+            - qwen3
+          ports:
+            - { name: http, containerPort: 8000 }
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities: { drop: ["ALL"] }
+          env:
+            - { name: HOME, value: /tmp }
+            - { name: VLLM_CACHE_ROOT, value: /tmp/vllm-cache }
+            - { name: TRITON_CACHE_DIR, value: /tmp/triton-cache }
+            - { name: VLLM_USE_TRITON_AWQ, value: "1" }
+            - { name: VLLM_NO_USAGE_STATS, value: "1" }
+            - { name: DO_NOT_TRACK, value: "1" }
+            - { name: HF_HUB_OFFLINE, value: "1" }
+          startupProbe:
+            httpGet: { path: /health, port: http }
+            periodSeconds: 10
+            failureThreshold: 180          # Triton JIT + graph capture on a fresh ROCm arch can be slow
+          readinessProbe:
+            httpGet: { path: /health, port: http }
+            periodSeconds: 10
+            timeoutSeconds: 5
+          livenessProbe:
+            httpGet: { path: /health, port: http }
+            periodSeconds: 30
+            timeoutSeconds: 10
+            failureThreshold: 6
+          resources:
+            requests: { amd.com/gpu: "1", cpu: "1", memory: 4Gi }
+            limits: { amd.com/gpu: "1", cpu: "3", memory: 9Gi }
+          volumeMounts:
+            - { name: models, mountPath: /models, readOnly: true }
+            - { name: tmp, mountPath: /tmp }
+            - { name: shm, mountPath: /dev/shm }
+      volumes:
+        - name: models
+          persistentVolumeClaim: { claimName: minicpm5-15b-awq-models, readOnly: true }
+        - name: tmp
+          emptyDir: { sizeLimit: 8Gi }
+        - name: shm
+          emptyDir: { medium: Memory, sizeLimit: 1Gi }
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: minicpm5-15b-vllm
+  namespace: default
+  labels: { app.kubernetes.io/name: minicpm5-15b-vllm }
+spec:
+  type: ClusterIP
+  selector: { app.kubernetes.io/name: minicpm5-15b-vllm }
+  ports:
+    - { name: http, port: 8000, targetPort: http }
