@@ -83,7 +83,7 @@ spec:
       initContainers:
         # Idempotent: migrations + source registry sync + glossary seed.
         - name: bootstrap
-          image: ghcr.io/dbirks/chinese-ai-news:main@sha256:b16dee4e169a63143541f5d9143243769588056d53951bc3ce7fa707f65d54da # {"$imagepolicy": "flux-system:chinese-ai-news"}
+          image: ghcr.io/dbirks/chinese-ai-news:main@sha256:42732c49587e89cb1e72ff6fc11ee62e6bde35c3654eca2eb5261a5c91c75cc4 # {"$imagepolicy": "flux-system:chinese-ai-news"}
           command: [cain, bootstrap]
           envFrom:
             - secretRef: {name: chinese-ai-news-secrets}
@@ -95,7 +95,7 @@ spec:
             - {name: tmp, mountPath: /tmp}
       containers:
         - name: api
-          image: ghcr.io/dbirks/chinese-ai-news:main@sha256:b16dee4e169a63143541f5d9143243769588056d53951bc3ce7fa707f65d54da # {"$imagepolicy": "flux-system:chinese-ai-news"}
+          image: ghcr.io/dbirks/chinese-ai-news:main@sha256:42732c49587e89cb1e72ff6fc11ee62e6bde35c3654eca2eb5261a5c91c75cc4 # {"$imagepolicy": "flux-system:chinese-ai-news"}
           command: [cain, api, --host, 0.0.0.0, --port, "8000"]
           ports:
             - {containerPort: 8000, name: http}
@@ -152,7 +152,7 @@ spec:
         - {name: tmp, emptyDir: {sizeLimit: 512Mi}}
       containers:
         - name: worker
-          image: ghcr.io/dbirks/chinese-ai-news:main@sha256:b16dee4e169a63143541f5d9143243769588056d53951bc3ce7fa707f65d54da # {"$imagepolicy": "flux-system:chinese-ai-news"}
+          image: ghcr.io/dbirks/chinese-ai-news:main@sha256:42732c49587e89cb1e72ff6fc11ee62e6bde35c3654eca2eb5261a5c91c75cc4 # {"$imagepolicy": "flux-system:chinese-ai-news"}
           command: [cain, worker]
           envFrom:
             - secretRef: {name: chinese-ai-news-secrets}
