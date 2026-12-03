@@ -45,7 +45,7 @@ metadata:
   namespace: default
   labels: { app.kubernetes.io/name: inkling2-mini-radiance }
 spec:
-  replicas: 1
+  replicas: 0   # PARKED 2026-12-03: this R9700 now serves MiniCPM5-15B (apps/minicpm5-15b-llamacpp.yaml). Rollback = 1 + park that one.
   strategy: { type: Recreate }
   selector:
     matchLabels: { app.kubernetes.io/name: inkling2-mini-radiance }

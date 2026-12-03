@@ -1,0 +1,76 @@
+# MiniCPM5-15B-A2.5B Q8_0 GGUF (openbmb's own quant) for apps/minicpm5-15b-llamacpp.yaml. Staging only: no GPU is touched.
+# Runs on bigly (2x Radeon AI PRO R9700), the only node that will read it.
+#
+#   /models/MiniCPM5-15B-A2.5B-Q8_0.gguf   openbmb/MiniCPM5-15B-A2.5B-GGUF @ 9f0e57b2 (ONE file of the repo)
+#
+# Verified 2026-12-03 against the HF tree API at that full revision:
+#   size   15971711008 bytes (14.87 GiB)
+#   sha256 ae49af3be3980a40dd8761b9674e73b1324ff1e51afe25044ae3480eb2180f03 (LFS oid)
+# Why Q8_0: it is the best openbmb GGUF that leaves room for a big KV pool on one 32 GB card (BF16 is 27.97 GiB, Q4_K_M
+# 8.49 GiB). There is no NVFP4 export of the 15B (only of MiniCPM5-2B), and NVFP4 would not run on AMD anyway.
+#
+# Storage: local-path (bigly's NVMe). Standalone PVC so retiring the Job never prunes the weights.
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: minicpm5-15b-models
+  namespace: default
+spec:
+  accessModes: ["ReadWriteOnce"]
+  storageClassName: local-path
+  resources:
+    requests:
+      storage: 20Gi
+---
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: minicpm5-15b-models-download
+  namespace: default
+spec:
+  ttlSecondsAfterFinished: 3600
+  backoffLimit: 3
+  template:
+    spec:
+      restartPolicy: OnFailure
+      enableServiceLinks: false
+      automountServiceAccountToken: false
+      nodeSelector: { kubernetes.io/hostname: bigly, home-k8s/vendor: amd }
+      tolerations:
+        - { key: dedicated, operator: Equal, value: amd, effect: NoSchedule }
+      containers:
+        - name: dl
+          image: python:3.12-slim
+          command: ["/bin/bash", "-lc"]
+          args:
+            - |
+              set -euo pipefail
+              REV=9f0e57b2c67d789c4d746ea10090653fa37886c9
+              F=MiniCPM5-15B-A2.5B-Q8_0.gguf
+              SHA=ae49af3be3980a40dd8761b9674e73b1324ff1e51afe25044ae3480eb2180f03
+              SIZE=15971711008
+              MARK=/models/.verified-$F-$REV
+              if [ -f "$MARK" ]; then echo "already verified"; ls -l /models; exit 0; fi
+              pip install -q -U "huggingface_hub[cli]"
+              mkdir -p /models/.staging
+              hf download openbmb/MiniCPM5-15B-A2.5B-GGUF "$F" --revision "$REV" --local-dir /models/.staging
+              got=$(stat -c %s "/models/.staging/$F")
+              [ "$got" = "$SIZE" ] || { echo "size mismatch: $got != $SIZE"; exit 1; }
+              echo "$SHA  /models/.staging/$F" | sha256sum --check
+              mv "/models/.staging/$F" "/models/$F"
+              rm -rf /models/.staging
+              touch "$MARK" && ls -l /models && df -h /models
+          env:
+            - { name: HF_HUB_DISABLE_TELEMETRY, value: "1" }
+            - { name: HF_XET_HIGH_PERFORMANCE, value: "1" }
+            - name: HF_TOKEN                                       # read-only token, secret apps/hf-token.enc.yaml
+              valueFrom: { secretKeyRef: { name: hf-token, key: HF_TOKEN } }
+          resources:
+            requests: { cpu: "500m", memory: 1Gi }
+            limits: { cpu: "2", memory: 4Gi }
+          volumeMounts:
+            - { name: models, mountPath: /models }
+      volumes:
+        - name: models
+          persistentVolumeClaim: { claimName: minicpm5-15b-models }

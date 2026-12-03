@@ -1,0 +1,146 @@
+# OpenBMB MiniCPM5-15B-A2.5B (15B total / 2.5B active MoE, Apache-2.0, 524K native context, hybrid thinking, tool calls)
+# on llama.cpp llama-server (Vulkan build) on ONE of bigly's Radeon AI PRO R9700s, replacing Inkling 2 Mini there
+# (apps/inkling2-mini-radiance.yaml is parked at replicas 0; the other card still serves Qwen3.8-27B on Radiance).
+# Weights: apps/minicpm5-15b-models.yaml (PVC minicpm5-15b-models, openbmb's Q8_0 GGUF, 14.87 GiB, read-only).
+# Collective: backend minicpm5-15b-llamacpp, alias minicpm5-15b.
+#
+# ENGINE CHOICE (2026-12-03). The model card lists vLLM (main/nightly + PRs 69127/69128), SGLang (main + PRs
+# 52071/52072), llama.cpp >= b12847 (PR 32644 "add MiniCPM5 MoE support"), Ollama, LM Studio, MLX, LiteRT. On gfx1201:
+#   - Radiance has no MiniCPM5 MoE plugin (StillDeadcode only converts the dense MiniCPM5-2B).
+#   - vLLM/SGLang on ROCm would need a nightly built for ROCm with the model PRs; GPTQ/AWQ do not run on AMD in vLLM and
+#     BF16 (27.97 GiB) leaves no KV on a 32 GB card.
+#   - llama.cpp ships official gfx1201 builds (ROCm 7.2.1 image targets gfx1200/gfx1201) and a Vulkan build. Vulkan
+#     first: 0.29 GiB image vs 7.2 GiB for ROCm and no host ROCm runtime to match. A/B the ROCm image if prefill lags.
+#
+# SIZING (one 32 GB card): Q8_0 weights 14.87 GiB. KV is cheap: 28 layers x 2 KV heads x 128 dims (GQA 32:2), so q8_0
+# K+V = ~15 KB/token. -c 786432 unified pool = ~11.2 GiB, shared by 6 slots of up to 262,144 tokens each
+# (--kv-unified-per-slot). Weights + pool + compute buffers ~= 27-28 GiB of the card.
+# --min-p 0: the card warns llama.cpp's default min_p 0.05 can trigger repetition. Sampling defaults = the card's
+# thinking-mode set (temperature 1.0, top_p 0.95). Thinking is on by default; clients turn it off with
+# chat_template_kwargs {"enable_thinking": false}.
+# Host RAM: weights are mmapped (page cache, reclaimable), so bigly's 16 GB is not pinned the way Radiance pins.
+#
+# Pod facts (shared with the Radiance pods): amd.com/gpu: 1 = one whole physical card (HAMi AMD splitCount 1);
+# renderD/kfd are 0666, so non-root needs no render group. No API key (cluster-internal).
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: minicpm5-15b-llamacpp
+  namespace: default
+  labels: { app.kubernetes.io/name: minicpm5-15b-llamacpp }
+spec:
+  replicas: 1
+  strategy: { type: Recreate }
+  selector:
+    matchLabels: { app.kubernetes.io/name: minicpm5-15b-llamacpp }
+  template:
+    metadata:
+      labels: { app.kubernetes.io/name: minicpm5-15b-llamacpp }
+    spec:
+      schedulerName: hami-scheduler
+      enableServiceLinks: false
+      automountServiceAccountToken: false
+      terminationGracePeriodSeconds: 30
+      nodeSelector: { kubernetes.io/hostname: bigly, home-k8s/vendor: amd }
+      tolerations:
+        - { key: dedicated, operator: Equal, value: amd, effect: NoSchedule }
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1000
+        runAsGroup: 1000
+        seccompProfile: { type: RuntimeDefault }
+      initContainers:
+        - name: wait-weights
+          image: python:3.12-slim
+          command: ["sh", "-c", "until [ -f /models/.verified-MiniCPM5-15B-A2.5B-Q8_0.gguf-9f0e57b2c67d789c4d746ea10090653fa37886c9 ]; do echo waiting for weights; sleep 15; done"]
+          securityContext: { allowPrivilegeEscalation: false, capabilities: { drop: ["ALL"] }, readOnlyRootFilesystem: true }
+          resources:
+            requests: { cpu: 10m, memory: 16Mi }
+            limits: { memory: 64Mi }
+          volumeMounts:
+            - { name: models, mountPath: /models, readOnly: true }
+      containers:
+        - name: llama
+          # llama.cpp b12888 (2026-12-01), >= b12847 for MiniCPM5 MoE. Vulkan server build.
+          image: ghcr.io/ggml-org/llama.cpp:server-vulkan-b12888@sha256:7c03885f657cc7a4bdf0202f57fde8d5419ab3f1ce409a3a2d631cd689778660
+          args:
+            - --model
+            - /models/MiniCPM5-15B-A2.5B-Q8_0.gguf
+            - --alias
+            - minicpm5-15b
+            - --host
+            - 0.0.0.0
+            - --port
+            - "8000"
+            - --n-gpu-layers
+            - "99"
+            - --flash-attn
+            - "on"
+            - --ctx-size
+            - "786432"
+            - --parallel
+            - "6"
+            - --kv-unified
+            - --kv-unified-per-slot
+            - "262144"
+            - --cache-type-k
+            - q8_0
+            - --cache-type-v
+            - q8_0
+            - --jinja
+            - --min-p
+            - "0"
+            - --temp
+            - "1.0"
+            - --top-p
+            - "0.95"
+            - --threads
+            - "2"
+            - --metrics
+            - --no-webui
+          ports:
+            - { name: http, containerPort: 8000 }
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities: { drop: ["ALL"] }
+            readOnlyRootFilesystem: true
+          env:
+            - { name: HOME, value: /tmp }
+            - { name: XDG_CACHE_HOME, value: /tmp/cache }   # Mesa/RADV shader cache
+          startupProbe:
+            httpGet: { path: /health, port: http }
+            periodSeconds: 10
+            failureThreshold: 60
+          readinessProbe:
+            httpGet: { path: /health, port: http }
+            periodSeconds: 10
+            timeoutSeconds: 5
+          livenessProbe:
+            httpGet: { path: /health, port: http }
+            periodSeconds: 30
+            timeoutSeconds: 10
+            failureThreshold: 6
+          resources:
+            requests: { amd.com/gpu: "1", cpu: "1", memory: 2Gi }
+            limits: { amd.com/gpu: "1", cpu: "2", memory: 6Gi }
+          volumeMounts:
+            - { name: models, mountPath: /models, readOnly: true }
+            - { name: tmp, mountPath: /tmp }
+      volumes:
+        - name: models
+          persistentVolumeClaim: { claimName: minicpm5-15b-models, readOnly: true }
+        - name: tmp
+          emptyDir: { sizeLimit: 2Gi }
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: minicpm5-15b-llamacpp
+  namespace: default
+  labels: { app.kubernetes.io/name: minicpm5-15b-llamacpp }
+spec:
+  type: ClusterIP
+  selector: { app.kubernetes.io/name: minicpm5-15b-llamacpp }
+  ports:
+    - { name: http, port: 8000, targetPort: http }
