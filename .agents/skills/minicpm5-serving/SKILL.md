@@ -88,3 +88,19 @@ python3 .agents/skills/pennyroyal-flashnext/scripts/conc_sweep.py --base http://
 ```
 Repeat with `--levels 1 --prompt-tokens 32000`, `100000`, and `--levels 4 --prompt-tokens 32000`. Run the 100K test
 two or three times in a row: a slowdown across repeats means stale KV is accumulating.
+
+## DSpark speculative decoding on the 5090 (2026-12-03)
+
+Official draft `openbmb/MiniCPM5-15B-A2.5B-DSpark` (5-layer Qwen3DSparkModel, 0.86 GB, staged by the second Job in
+`apps/minicpm5-15b-nvfp4-models.yaml`). Works on stock vLLM nightly: `--speculative-config
+'{"method":"dspark","model":"/models/minicpm5-15b-dspark","num_speculative_tokens":4}'`.
+
+- The draft was trained on <=8K sequences: acceptance falls with context (13K 3.1 tokens/step at k=7, 66K 1.3, 145K 1.0).
+- k=7 (card default): best for short code (616 tok/s single stream) but slower than no-spec past ~60K.
+  k=4 (kept): code 543, prose 316, 66K 293, 145K 185 tok/s; aggregate C12 1,799 vs 1,417 without spec.
+- `enable_adaptive_verification` CRASHES at startup with NVFP4 KV ("No valid attention backend ... nvfp4"): it needs
+  a varlen decode-graph backend that no SM120 backend offers for NVFP4 KV. Would need fp8 KV (smaller pool).
+- The draft KV costs pool: 2.32M -> 1.78M tokens at k=7.
+- vLLM #47930 (DSpark x prefix caching acceptance collapse) is OPEN; our multi-turn cache-hit tests stayed correct.
+- Judge DSpark on REAL prompts (code/prose/long context): random-word benchmark prompts make acceptance look ~1.2.
+  Helpers used: realgen.py (code/prose/thinking, reads vllm:spec_decode_* deltas) and longreal.py (repo manifests as context).
