@@ -1,0 +1,71 @@
+# MiniCPM5-15B-A2.5B NVFP4 (W4A4) for apps/minicpm5-15b-nvfp4-vllm.yaml on the laptop RTX 5090 (talos-8me-tcy). #180.
+#
+#   /models/minicpm5-15b-nvfp4/   tuevuong/MiniCPM5-15B-A2.5B-NVFP4 @ 5b9d93b4 (whole repo, minus README)
+#
+# Community quant (2026-12-03) made with llm-compressor (recipe.yaml in the repo): NVFP4 W4A4 on routed experts, shared
+# expert and layer-0 MLP; attention, router, embeddings and lm_head stay BF16. Verified against the HF tree API:
+#   model.safetensors  10300179752 bytes (9.59 GiB)  sha256 05688a37fc7bc58eb2c0303ab202eca848f17abd3e2d6b0cebb30f293750a728
+#
+# Storage: local-path (the laptop's NVMe). Standalone PVC so retiring the Job never prunes the weights.
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: minicpm5-15b-nvfp4-models
+  namespace: default
+spec:
+  accessModes: ["ReadWriteOnce"]
+  storageClassName: local-path
+  resources:
+    requests:
+      storage: 20Gi
+---
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: minicpm5-15b-nvfp4-models-download
+  namespace: default
+spec:
+  ttlSecondsAfterFinished: 3600
+  backoffLimit: 3
+  template:
+    spec:
+      restartPolicy: OnFailure
+      enableServiceLinks: false
+      automountServiceAccountToken: false
+      nodeSelector: { home-k8s/egpu: rtx5090 }
+      containers:
+        - name: dl
+          image: python:3.12-slim
+          command: ["/bin/bash", "-lc"]
+          args:
+            - |
+              set -euo pipefail
+              REV=5b9d93b42d64efdefbdc85e274fb1bf195f9b34b
+              D=/models/minicpm5-15b-nvfp4
+              SHA=05688a37fc7bc58eb2c0303ab202eca848f17abd3e2d6b0cebb30f293750a728
+              SIZE=10300179752
+              MARK=/models/.verified-minicpm5-15b-nvfp4-$REV
+              if [ -f "$MARK" ]; then echo "already verified"; ls -l $D; exit 0; fi
+              pip install -q -U "huggingface_hub[cli]"
+              rm -rf /models/.staging && mkdir -p /models/.staging
+              hf download tuevuong/MiniCPM5-15B-A2.5B-NVFP4 --revision "$REV" --exclude "README*" --local-dir /models/.staging
+              got=$(stat -c %s /models/.staging/model.safetensors)
+              [ "$got" = "$SIZE" ] || { echo "size mismatch: $got != $SIZE"; exit 1; }
+              echo "$SHA  /models/.staging/model.safetensors" | sha256sum --check
+              rm -rf /models/.staging/.cache "$D"
+              mv /models/.staging "$D"
+              touch "$MARK" && ls -l "$D" && df -h /models
+          env:
+            - { name: HF_HUB_DISABLE_TELEMETRY, value: "1" }
+            - { name: HF_XET_HIGH_PERFORMANCE, value: "1" }
+            - name: HF_TOKEN                                       # read-only token, secret apps/hf-token.enc.yaml
+              valueFrom: { secretKeyRef: { name: hf-token, key: HF_TOKEN } }
+          resources:
+            requests: { cpu: "500m", memory: 1Gi }
+            limits: { cpu: "2", memory: 4Gi }
+          volumeMounts:
+            - { name: models, mountPath: /models }
+      volumes:
+        - name: models
+          persistentVolumeClaim: { claimName: minicpm5-15b-nvfp4-models }

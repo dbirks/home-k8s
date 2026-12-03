@@ -1,0 +1,118 @@
+# OpenBMB MiniCPM5-15B-A2.5B, NVFP4 W4A4 (tuevuong community quant, llm-compressor), on upstream vLLM nightly on the
+# laptop RTX 5090 (talos-8me-tcy, SM120, Thunderbolt eGPU). Issue #180. Runs in parallel with the R9700 llama.cpp trial
+# (apps/minicpm5-15b-llamacpp.yaml) so the two can be A/B'd. Qwen-Image (apps/qwen-image.yaml) is parked to free the card.
+# Weights: apps/minicpm5-15b-nvfp4-models.yaml (9.59 GiB, fully VRAM-resident: Thunderbolt is ~3.5 GB/s, never spill).
+#
+# IMAGE: vllm/vllm-openai nightly built from vllm main 3d7020db (2026-12-03): has MiniCPM5 (PR 69127) and the minicpm5
+# tool parser fix (PR 69128). NVFP4 MoE on SM120 runs through FlashInfer/CUTLASS W4A4 kernels. The image is built on a
+# newer CUDA 13.x than driver 580's 13.0; NVIDIA_DISABLE_REQUIRE skips the toolkit's version gate and CUDA minor-version
+# compatibility does the rest (verify in the startup log; if it refuses, try the PTX/JIT notes in the skill).
+#
+# START: 262,144 context per request, 4 sequences, fp8 KV, prefix caching (vLLM default). Tune after the first numbers.
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: minicpm5-15b-nvfp4-vllm
+  namespace: default
+  labels: { app.kubernetes.io/name: minicpm5-15b-nvfp4-vllm }
+spec:
+  replicas: 1
+  strategy: { type: Recreate }
+  selector:
+    matchLabels: { app.kubernetes.io/name: minicpm5-15b-nvfp4-vllm }
+  template:
+    metadata:
+      labels: { app.kubernetes.io/name: minicpm5-15b-nvfp4-vllm }
+    spec:
+      runtimeClassName: nvidia
+      enableServiceLinks: false   # a Service named "vllm" would clash with vLLM's VLLM_PORT env
+      nodeSelector: { home-k8s/egpu: rtx5090 }
+      terminationGracePeriodSeconds: 60
+      initContainers:
+        - name: wait-weights
+          image: python:3.12-slim
+          command: ["sh", "-c", "until [ -f /models/.verified-minicpm5-15b-nvfp4-5b9d93b42d64efdefbdc85e274fb1bf195f9b34b ]; do echo waiting for weights; sleep 15; done"]
+          resources:
+            requests: { cpu: 10m, memory: 16Mi }
+            limits: { memory: 64Mi }
+          volumeMounts:
+            - { name: models, mountPath: /models, readOnly: true }
+      containers:
+        - name: main
+          image: docker.io/vllm/vllm-openai:nightly-3d7020db2ea8e435eee38150c48bb758d9e34749@sha256:4d062f862c8e905f99e5a0927d2833d042982e39e0ae2287b50e2500d0532cca
+          command: ["vllm", "serve"]
+          args:
+            - /models/minicpm5-15b-nvfp4
+            - --served-model-name
+            - minicpm5-15b
+            - --host
+            - 0.0.0.0
+            - --port
+            - "8000"
+            - --tensor-parallel-size
+            - "1"
+            - --kv-cache-dtype
+            - fp8
+            - --max-model-len
+            - "262144"
+            - --max-num-seqs
+            - "4"
+            - --gpu-memory-utilization
+            - "0.92"
+            - --enable-auto-tool-choice
+            - --tool-call-parser
+            - minicpm5
+            - --reasoning-parser
+            - qwen3
+            - --enable-prompt-tokens-details
+          env:
+            - { name: HF_HUB_OFFLINE, value: "1" }
+            - { name: TRANSFORMERS_OFFLINE, value: "1" }
+            - { name: VLLM_NO_USAGE_STATS, value: "1" }
+            - { name: DO_NOT_TRACK, value: "1" }
+            - { name: NVIDIA_VISIBLE_DEVICES, value: "all" }
+            - { name: NVIDIA_DISABLE_REQUIRE, value: "1" }
+            - { name: CUDA_DISABLE_CONTROL, value: "true" }   # HAMi allocator passthrough (as apps/inkling2-mini-vllm.yaml)
+          ports:
+            - { name: http, containerPort: 8000 }
+          startupProbe:
+            httpGet: { path: /health, port: http }
+            periodSeconds: 10
+            timeoutSeconds: 5
+            failureThreshold: 120
+          livenessProbe:
+            httpGet: { path: /health, port: http }
+            periodSeconds: 20
+            timeoutSeconds: 10
+            failureThreshold: 6
+          readinessProbe:
+            httpGet: { path: /health, port: http }
+            periodSeconds: 10
+            timeoutSeconds: 5
+          resources:
+            # whole 5090 through HAMi; percentage avoids guessing the MiB figure HAMi registers for the card
+            limits: { nvidia.com/gpu: "1", nvidia.com/gpumem-percentage: "100", cpu: "6", memory: 16Gi }
+            requests: { cpu: "2", memory: 6Gi }
+          volumeMounts:
+            - { name: models, mountPath: /models, readOnly: true }
+            - { name: dshm, mountPath: /dev/shm }
+      volumes:
+        - name: models
+          persistentVolumeClaim:
+            claimName: minicpm5-15b-nvfp4-models
+            readOnly: true
+        - name: dshm
+          emptyDir: { medium: Memory, sizeLimit: 4Gi }
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: minicpm5-15b-nvfp4-vllm
+  namespace: default
+  labels: { app.kubernetes.io/name: minicpm5-15b-nvfp4-vllm }
+spec:
+  type: ClusterIP
+  selector: { app.kubernetes.io/name: minicpm5-15b-nvfp4-vllm }
+  ports:
+    - { name: http, port: 8000, targetPort: http }

@@ -44,7 +44,7 @@ metadata:
   namespace: default
   labels: { app: qwen-image }
 spec:
-  replicas: 1
+  replicas: 0   # PARKED 2026-12-03: 5090 lent to MiniCPM5-15B NVFP4 trial (apps/minicpm5-15b-nvfp4-vllm.yaml, #180). Rollback = 1 + park that one.
   strategy: { type: Recreate }
   selector:
     matchLabels: { app: qwen-image }
