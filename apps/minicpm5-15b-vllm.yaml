@@ -131,6 +131,7 @@ spec:
             - "8000"
             - --load-format
             - fastsafetensors
+            - --enforce-eager              # DIAGNOSTIC 2026-12-03: hipErrorIllegalState during kernel warmup
             - --dtype
             - float16                      # vLLM's Triton AWQ GEMM accumulates in the output dtype; Triton rejects bf16 there
             - --tensor-parallel-size
@@ -160,6 +161,8 @@ spec:
             - { name: DO_NOT_TRACK, value: "1" }
             - { name: HF_HUB_OFFLINE, value: "1" }
             - { name: PYTHONPATH, value: /opt/shim }
+            - { name: AMD_SERIALIZE_KERNEL, value: "3" }   # DIAGNOSTIC: synchronous launches name the faulting kernel
+            - { name: HIP_LAUNCH_BLOCKING, value: "1" }
           startupProbe:
             httpGet: { path: /health, port: http }
             periodSeconds: 10
