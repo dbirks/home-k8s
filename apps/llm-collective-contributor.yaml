@@ -252,44 +252,43 @@ data:
                 - medium
                 - xhigh
             inputs: [text, image]
+      # PARKED 2026-12-03 (bigly hard-rebooted right after the engine loaded; see apps/minicpm5-15b-llamacpp.yaml).
       # OpenBMB MiniCPM5-15B-A2.5B (15B/2.5B-active MoE) Q8_0 GGUF on llama.cpp b12888 Vulkan, bigly's second Radeon AI
       # PRO R9700 (apps/minicpm5-15b-llamacpp.yaml), 2026-12-03, in place of Inkling 2 Mini. 6 slots share a unified
       # 786,432-token q8_0 KV pool, each capped at 262,144. Prod 5 + dev 1 = 6.
       # Thinking on by default; chat_template_kwargs enable_thinking false turns it off.
-      - name: minicpm5-15b-llamacpp
-        url: http://minicpm5-15b-llamacpp.default.svc.cluster.local:8000
-        protocols: [openai, anthropic]   # llama-server serves /v1/chat/completions, /v1/responses and /v1/messages
-        concurrency: 5         # prod 5 + dev 1 = llama-server --parallel 6
-        models:
-          - alias: minicpm5-15b
-            model: minicpm5-15b
-            limits:
-              context: 262144
-            inputs: [text]
-      # PARKED 2026-12-03: Inkling's R9700 now serves MiniCPM5-15B-A2.5B (block above). Rollback = uncomment this,
-      # comment the minicpm5 block, flip replicas in apps/inkling2-mini-radiance.yaml and apps/minicpm5-15b-llamacpp.yaml.
+      # - name: minicpm5-15b-llamacpp
+      #   url: http://minicpm5-15b-llamacpp.default.svc.cluster.local:8000
+      #   protocols: [openai, anthropic]   # llama-server serves /v1/chat/completions, /v1/responses and /v1/messages
+      #   concurrency: 5         # prod 5 + dev 1 = llama-server --parallel 6
+      #   models:
+      #     - alias: minicpm5-15b
+      #       model: minicpm5-15b
+      #       limits:
+      #         context: 262144
+      #       inputs: [text]
       # Inkling 2 Mini IQ4R-V4 + DFlash2 on StillDeadcode Radiance 2.4.1, bigly's second Radeon AI PRO R9700 (#175),
       # 2026-12-01 (apps/inkling2-mini-radiance.yaml). tp 1, i8 KV: 1.0M tokens = 5 sequences x 200,000 (the container's
       # converted max context), all backed. Measured: ~120-200 tok/s 1 stream, ~350 tok/s at 5. Takes the inkling-2-mini
       # alias while the laptop Basalt engine below is parked (aliases must be unique per machine).
       # Template levels low/medium/high/xhigh/max; none is passed to it as its own level (still thinks briefly).
-      # - name: inkling2-mini-radiance
-      #   url: http://inkling2-mini-radiance.default.svc.cluster.local:8000
-      #   protocols: [openai, anthropic]
-      #   concurrency: 6         # = max-num-seqs 6 (dev not counted); 1.0M KV = 5 full 200K sessions, 6 at ~167K each
-      #   models:
-      #     - alias: inkling-2-mini
-      #       model: inkling-2-mini
-      #       limits:
-      #         context: 200000
-      #       reasoning:
-      #         levels:
-      #           - none
-      #           - low
-      #           - medium
-      #           - high
-      #           - xhigh
-      #       inputs: [text, image]
+      - name: inkling2-mini-radiance
+        url: http://inkling2-mini-radiance.default.svc.cluster.local:8000
+        protocols: [openai, anthropic]
+        concurrency: 6         # = max-num-seqs 6 (dev not counted); 1.0M KV = 5 full 200K sessions, 6 at ~167K each
+        models:
+          - alias: inkling-2-mini
+            model: inkling-2-mini
+            limits:
+              context: 200000
+            reasoning:
+              levels:
+                - none
+                - low
+                - medium
+                - high
+                - xhigh
+            inputs: [text, image]
       # Inkling 2 Mini on Basalt (C++ engine, apps/inkling2-mini-basalt.yaml) on the laptop's Thunderbolt RTX 5090
       # (talos-8me-tcy), since 2026-11-22. --parallel 2 slots of 262,144 tokens each (Basalt splits --max-context);
       # longer contexts spill experts over Thunderbolt and collapse (inkling2-mini skill). Prod 2 = slots, dev 1.
