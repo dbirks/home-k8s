@@ -56,9 +56,9 @@ spec:
             - --tensor-parallel-size
             - "1"
             - --kv-cache-dtype
-            - fp8
+            - nvfp4                        # run 3: was fp8 (1,302,528-token pool, quality.py 15/15). Stock vLLM NVFP4 KV on SM12x
             - --max-model-len
-            - "262144"
+            - "524288"                     # run 3: native max (was 262144)
             - --max-num-seqs
             - "8"                          # run 2: 4 -> 8, no cost at C1/C4; C8 1098 tok/s agg (162/stream)
             - --gpu-memory-utilization
