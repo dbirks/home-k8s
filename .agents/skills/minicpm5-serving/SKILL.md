@@ -36,7 +36,9 @@ Both live ones serve the model name `minicpm5-15b` on their Service port 8000. N
 | C8 aggregate | 1098 (max-num-seqs 8) | n/a (4 slots) |
 | 32K prompt TTFT | 2.3 s | 9.4 s |
 | 100K prompt TTFT / decode | 17.5 s / 224 | 61 s / 33 |
-| 200K prompt TTFT / decode | 66.5 s / 183 | not run |
+| 200K prompt TTFT / decode | 65.6 s / 210 (nvfp4 KV) | not run |
+| KV pool | 2.32M tokens nvfp4 (1.30M fp8) | 4 x 262K q8_0 |
+| quality.py | 15/15 | 15/15 |
 | C4 x 32K TTFT p50 / p95 | 5.5 / 8.4 s | 25 / 39 s |
 | Multi-turn ~70K prefix, follow-up TTFT | 0.27 s | 0.15 s |
 
@@ -48,7 +50,10 @@ Smoke (answer, thinking off, two parallel tool calls) passes on both.
   `NVIDIA_DISABLE_REQUIRE=1` skips the toolkit's version gate and minor-version compat runs it fine.
 - Startup log "Backends selected" shows `FlashInferCutlassNvFp4LinearKernel` (dense) and
   `FlashInferExperts [w=nvfp4, a=nvfp4]` (MoE): native W4A4 on SM120, no Marlin fallback.
-- fp8 KV + 0.92 util: 1,302,528-token pool (~5 x 262K). Weight load 26 s; the image pull is the slow part (~20 min first time).
+- `--kv-cache-dtype nvfp4` (stock vLLM, XQA decode, uint8 cache) + 0.92 util: 2,315,584-token pool, 1.78x fp8's
+  1,302,528. quality.py (copy of `qwen38-27b-vllm/scripts/quality.py` with the model name swapped) 15/15 on fp8,
+  nvfp4 and the R9700 Q4_K_M. NVFP4 KV costs ~8-10% short-prompt aggregate, gains decode at 100K+.
+  `--max-model-len 524288` (native) works. Weight load 26 s; the image pull is the slow part (~20 min first time).
 - `--tool-call-parser minicpm5 --reasoning-parser qwen3 --enable-auto-tool-choice`.
 
 ## R9700: llama.cpp ROCm (hard-won settings)

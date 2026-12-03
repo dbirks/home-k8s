@@ -12,6 +12,9 @@
 # CUTLASS NvFp4 linear + FlashInferExperts nvfp4 MoE. C1 280 tok/s decode, C4 675 agg; 100K prompt TTFT 17.5 s, 224 tok/s;
 # C4x32K TTFT p50 5.5 s. Weight load 26 s, boot ~1.5 min after the (large) image pull.
 # RUN 2: max-num-seqs 8. C8 1098 tok/s agg; C8x32K TTFT p50 9.9 / p95 16.8 s; one 200K prompt TTFT 66.5 s, 183 tok/s.
+# RUN 3 (kept): NVFP4 KV + 524,288 context. Pool 2,315,584 tokens (1.78x fp8; 4.4 full 524K contexts). quality.py 15/15
+# (same as fp8 and as the R9700 Q4_K_M). Short-prompt aggregate ~8-10% lower (C4 600, C8 1015 tok/s), long-context
+# decode faster (100K 241 vs 224, 200K 210 vs 183 tok/s); TTFT unchanged (100K 17.4 s, 200K 65.6 s, C4x32K p50 5.5 s).
 ---
 apiVersion: apps/v1
 kind: Deployment
@@ -56,7 +59,7 @@ spec:
             - --tensor-parallel-size
             - "1"
             - --kv-cache-dtype
-            - nvfp4                        # run 3: was fp8 (1,302,528-token pool, quality.py 15/15). Stock vLLM NVFP4 KV on SM12x
+            - nvfp4                        # 2.32M-token pool (fp8 was 1.30M); quality.py 15/15 on both. Stock vLLM NVFP4 KV on SM12x
             - --max-model-len
             - "524288"                     # run 3: native max (was 262144)
             - --max-num-seqs
