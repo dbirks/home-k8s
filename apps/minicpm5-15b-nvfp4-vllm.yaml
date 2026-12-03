@@ -38,7 +38,7 @@ spec:
       initContainers:
         - name: wait-weights
           image: python:3.12-slim
-          command: ["sh", "-c", "until [ -f /models/.verified-minicpm5-15b-nvfp4-5b9d93b42d64efdefbdc85e274fb1bf195f9b34b ]; do echo waiting for weights; sleep 15; done"]
+          command: ["sh", "-c", "until [ -f /models/.verified-minicpm5-15b-nvfp4-5b9d93b42d64efdefbdc85e274fb1bf195f9b34b ] && [ -f /models/.verified-minicpm5-15b-dspark-085c6980b4773cfb99335368ea07603f66559505 ]; do echo waiting for weights; sleep 15; done"]
           resources:
             requests: { cpu: 10m, memory: 16Mi }
             limits: { memory: 64Mi }
@@ -72,6 +72,8 @@ spec:
             - --reasoning-parser
             - qwen3
             - --enable-prompt-tokens-details
+            - --speculative-config         # run 4: official DSpark draft (apps/minicpm5-15b-nvfp4-models.yaml), card's settings
+            - '{"method":"dspark","model":"/models/minicpm5-15b-dspark","num_speculative_tokens":7}'
           env:
             - { name: HF_HUB_OFFLINE, value: "1" }
             - { name: TRANSFORMERS_OFFLINE, value: "1" }
