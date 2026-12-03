@@ -101,9 +101,11 @@ spec:
             - --cache-type-v
             - q8_0
             - --batch-size
-            - "2048"                       # TUNING run 2 (2026-12-03): baseline was default 512 ubatch
+            - "2048"                       # run 2 (2026-12-03): ubatch 512 -> 2048, short TTFT 0.72 -> 0.39 s, rest unchanged
             - --ubatch-size
             - "2048"
+            - --cache-ram
+            - "2048"                       # host-RAM prompt cache (MiB). Default 8192 OOMKilled the 6Gi pod saving a 105K slot
             - --jinja
             - --min-p
             - "0"
@@ -123,6 +125,7 @@ spec:
             readOnlyRootFilesystem: true
           env:
             - { name: HOME, value: /tmp }
+            - { name: GPU_MAX_HW_QUEUES, value: "2" }   # run 3: gfx1201 stream->HW-queue latency (vLLM #69742, ROCm/TheRock#9297)
           startupProbe:
             httpGet: { path: /health, port: http }
             periodSeconds: 10
