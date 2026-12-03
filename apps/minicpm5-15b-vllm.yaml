@@ -139,6 +139,7 @@ spec:
             - --max-logprobs
             - "0"                          # no logprobs (agents do not use them); belt and braces for the warmup crash below
             - --no-enable-extensible-kv-cache   # its sizing warmup requests prompt logprobs (the crashing topk); also vLLM #69742 gfx1201 decode slowdown
+            - --enforce-eager              # graph/compile mode brings the warmup topk hipErrorIllegalState back (2026-12-03)
             - --dtype
             - float16                      # vLLM's Triton AWQ GEMM accumulates in the output dtype; Triton rejects bf16 there
             - --tensor-parallel-size
