@@ -13,7 +13,9 @@
 #   3. This: ROCm build, 4-bit Q4_K_M, --load-mode dio (O_DIRECT, the weights never enter the page cache).
 #
 # SIZING (one 32 GB card): weights 8.49 GiB. KV: 28 layers x 2 KV heads x 128 dims (GQA 32:2), q8_0 K+V ~= 15 KB/token.
-# -c 1048576 unified pool ~= 15 GiB shared by 4 slots, each capped at 262,144 (--kv-unified-per-slot).
+# -c 1048576 split into 4 SEPARATE slots of 262,144 (~15 GiB total). NOT --kv-unified: with one shared pool, idle slots'
+# stale context stays in it and every request's attention slowed as the pool filled (100K prompt: TTFT 69 -> 107 -> 128
+# -> 180 s, decode 33 -> 15 tok/s across successive runs, 2026-12-03).
 # --min-p 0: the card warns llama.cpp's default min_p 0.05 can trigger repetition. Sampling defaults = the card's
 # thinking-mode set (temperature 1.0, top_p 0.95). Thinking on by default; chat_template_kwargs enable_thinking false.
 # Tool calls: upstream llama.cpp's MiniCPM5 XML tool-call recovery is still an open PR (32746): verify before wiring agents.
@@ -93,9 +95,6 @@ spec:
             - "1048576"
             - --parallel
             - "4"
-            - --kv-unified
-            - --kv-unified-per-slot
-            - "262144"
             - --cache-type-k
             - q8_0
             - --cache-type-v
