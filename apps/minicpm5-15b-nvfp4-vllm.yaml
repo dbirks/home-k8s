@@ -78,8 +78,8 @@ spec:
             - --reasoning-parser
             - qwen3
             - --enable-prompt-tokens-details
-            - --speculative-config         # run 4: official DSpark draft (apps/minicpm5-15b-nvfp4-models.yaml), card's settings
-            - '{"method":"dspark","model":"/models/minicpm5-15b-dspark","num_speculative_tokens":7}'
+            - --speculative-config         # run 6: DSpark k=4 (run 4 was k=7, the card's block size); OpenBMB: 4 for mixed workloads
+            - '{"method":"dspark","model":"/models/minicpm5-15b-dspark","num_speculative_tokens":4}'
           env:
             - { name: HF_HUB_OFFLINE, value: "1" }
             - { name: TRANSFORMERS_OFFLINE, value: "1" }
