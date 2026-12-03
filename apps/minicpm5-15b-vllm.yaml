@@ -141,7 +141,7 @@ spec:
             - --max-num-seqs
             - "4"
             - --gpu-memory-utilization
-            - "0.90"
+            - "0.80"                       # DIAGNOSTIC: 0.90 -> hipErrorIllegalState in warmup's full-vocab prompt-logprob topk
             - --enable-auto-tool-choice
             - --tool-call-parser
             - minicpm5
