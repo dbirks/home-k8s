@@ -20,6 +20,9 @@
 # the CUDA AWQ/Marlin kernels do not exist on ROCm), quantized MoE via the Triton moe_wna16 path. Startup logs name
 # the chosen backends; record them in the issue.
 #
+# DTYPE float16: with bf16 the Triton AWQ GEMM (awq_triton.py, accumulator_dtype = output dtype) fails to compile:
+# "out_dtype=bfloat16 is unsupported". fp16 activations/accumulation are AWQ's normal mode; watch for overflow garbage.
+#
 # START CONSERVATIVE (issue #180 step 2): 32K context, 4 sequences. Raise after correctness + stability are proven.
 ---
 apiVersion: v1
@@ -128,6 +131,8 @@ spec:
             - "8000"
             - --load-format
             - fastsafetensors
+            - --dtype
+            - float16                      # vLLM's Triton AWQ GEMM accumulates in the output dtype; Triton rejects bf16 there
             - --tensor-parallel-size
             - "1"
             - --max-model-len
