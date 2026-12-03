@@ -1,0 +1,140 @@
+# Qwen-Image-2.1-Turbo IQ8R on StillDeadcode Radiance 2.4.1 on bigly: the SECOND R9700 (card one serves Qwen3.8-27B,
+# apps/qwen38-27b-radiance.yaml). issue #173, written 2026-12-03, replicas 0 until the orchestrator reviews it.
+# Weights: qwen-image-radiance-models.yaml (PVC qwen-image-radiance-models, read-only).
+# Config keys are the ones apps/qwen38-27b-radiance.yaml already uses (Radiance 2.4.1); image API per the model card.
+#
+# WHY: a second image door beside the laptop's RTX 5090 (apps/qwen-image.yaml, ComfyUI, 3.9 s warm), on an engine that
+# is already running on this box and speaks OpenAI's /v1/images/{generations,edits} natively - no shim, and the
+# Collective client needs no change. Vendor-measured on this exact card: 4.3 s / 1024x1024 (the FP8 container 4.2).
+# Weights load by direct I/O into VRAM, which is the property that keeps bigly's 16 GB host from being page-cache
+# OOM-killed mid-load (the failure mode that hard-rebooted bigly twice on 2026-12-03; see apps/minicpm5-15b-vllm.yaml).
+#
+# LICENSE: Qwen Research License = NON-COMMERCIAL. Cluster/tailnet only. NO Ingress, ever, and no public DNS record.
+#
+# CARD: needs one whole card (amd.com/gpu: 1 = HAMi AMD splitCount 1). That card currently runs the MiniCPM5 llama.cpp
+# trial (apps/minicpm5-15b-llamacpp.yaml); MiniCPM5 is served from the 5090 now, so park that one (replicas 0) before
+# setting this to 1. If Inkling or MiniCPM5 returns on bigly, this pod stays Pending until a card frees. Which physical card HAMi hands out is not selectable here: GPU1 is gen3 x16, GPU2 gen3 x4 on the
+# chipset DMI, so a cold load on the x4 card is slower - fine, weights are VRAM-resident after that (skill: a lone
+# card does not care about the x4 slot).
+#
+# MEMORY (bigly has 15.1 GiB allocatable, no swap; the Qwen pod holds 5Gi/9Gi and pins ~3.2 GiB): start at 3Gi/6Gi.
+# The image's host-RAM peak is UNMEASURED. The Qwen engine needed 9Gi because ~4 GiB of it is loader buffers
+# (7Gi was OOMKilled); if this one is OOMKilled during load, raise the limit before touching anything else.
+# Node-wide pin cap to remember: amdgpu ttm.pages_limit = 7.77 GiB for ALL engines on this box (skill).
+#
+# 8 steps are fixed by the model: a request's num_inference_steps is refused (model card).
+# No api-key (cluster-internal, same user decision as the LLM engines). Do not add server.api-key.
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: qwen-image-radiance
+  namespace: default
+data:
+  radiance.yaml: |
+    server:
+      host: 0.0.0.0
+      port: 8000
+    memory:
+      gpu-headroom-mib: 128        # same value the Qwen engine settled on (96 left ~400 MiB free)
+      queue-reserve: 2             # one model, never parks: fewer ready queues, more room for the pipeline
+      host-headroom-mib: 512       # pins are budgeted against the pod cgroup minus this (the 4096 default refused loads)
+    models:
+      qwen-image-2.1-turbo:        # server-chosen id, = what clients send as "model" (matches the 5090 door's name)
+        model: /models/qwen-image-2.1-turbo-iq8r.rad
+        tp: 1                      # the pod is given exactly one card; the card says tp: 1 serves it on one 32 GB card
+        placement: all_vram        # 16.13 GiB into a 32 GiB card (`vram` is refused by 2.4.1)
+        weights-disk-tier: false   # stream nothing: weights are VRAM-resident, and this box has no headroom for it
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: qwen-image-radiance
+  namespace: default
+  labels: { app.kubernetes.io/name: qwen-image-radiance }
+spec:
+  replicas: 0   # until the weights are verified and apps/minicpm5-15b-llamacpp.yaml is parked to free the card
+  strategy: { type: Recreate }
+  selector:
+    matchLabels: { app.kubernetes.io/name: qwen-image-radiance }
+  template:
+    metadata:
+      labels: { app.kubernetes.io/name: qwen-image-radiance }
+    spec:
+      schedulerName: hami-scheduler
+      enableServiceLinks: false
+      automountServiceAccountToken: false
+      shareProcessNamespace: true  # pause is PID 1 (upstream runs --init so SIGTERM reaches the engine)
+      terminationGracePeriodSeconds: 60
+      nodeSelector: { kubernetes.io/hostname: bigly, home-k8s/vendor: amd }
+      tolerations:
+        - { key: dedicated, operator: Equal, value: amd, effect: NoSchedule }
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1000
+        runAsGroup: 1000
+        seccompProfile: { type: RuntimeDefault }
+      initContainers:
+        # 1. the download Job's verified marker; 2. stagger behind Qwen's load (each load peaks at several GB of
+        # bigly's 16 GB): wait up to 5 min for its /health, then start regardless. Copied from
+        # apps/inkling2-mini-radiance.yaml, which is the pod that shares this node's second card.
+        - name: wait-ready
+          image: docker.io/stilldeadcode/radiance:2.4.1@sha256:31011253951c17a48e75dffa45fe48db4ef58768ca2b9ff83e6abb2770ad831f
+          command: ["busybox", "sh", "-c", "until [ -f /models/.verified-qwen-image-2.1-turbo-iq8r.rad-7f6be5f48c42b49f53d24504721a9c1b3e6c1b40 ]; do echo waiting for weights; sleep 15; done; for i in $(busybox seq 60); do busybox wget -qO- -T 3 http://qwen38-27b-radiance.default.svc.cluster.local:8000/health && exit 0; sleep 5; done; exit 0"]
+          securityContext: { allowPrivilegeEscalation: false, capabilities: { drop: ["ALL"] }, readOnlyRootFilesystem: true }
+          resources:
+            requests: { cpu: 10m, memory: 16Mi }
+            limits: { memory: 64Mi }
+          volumeMounts:
+            - { name: models, mountPath: /models, readOnly: true }
+      containers:
+        - name: radiance
+          image: docker.io/stilldeadcode/radiance:2.4.1@sha256:31011253951c17a48e75dffa45fe48db4ef58768ca2b9ff83e6abb2770ad831f
+          args: ["--config", "/config/radiance.yaml"]
+          ports:
+            - { name: http, containerPort: 8000 }
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities: { drop: ["ALL"] }
+            readOnlyRootFilesystem: true
+          env:
+            - { name: HOME, value: /tmp }
+          startupProbe:            # 16.13 GiB cold load: ~7 s at the 2.2-2.6 GB/s bigly's NVMe shows, ~80 s on the x4 card
+            httpGet: { path: /health, port: http }
+            periodSeconds: 10
+            failureThreshold: 60
+          readinessProbe:
+            httpGet: { path: /health, port: http }
+            periodSeconds: 10
+            timeoutSeconds: 5
+          livenessProbe:           # a 2048x2048 request runs ~22 s; must not look like a hang
+            httpGet: { path: /health, port: http }
+            periodSeconds: 30
+            timeoutSeconds: 10
+            failureThreshold: 6
+          resources:
+            requests: { amd.com/gpu: "1", cpu: "1", memory: 3Gi }
+            limits: { amd.com/gpu: "1", cpu: "2", memory: 6Gi }   # start conservative; raise to 8Gi then 9Gi (like Qwen) if the load is OOMKilled
+          volumeMounts:
+            - { name: models, mountPath: /models, readOnly: true }
+            - { name: config, mountPath: /config, readOnly: true }
+            - { name: tmp, mountPath: /tmp }
+      volumes:
+        - name: models
+          persistentVolumeClaim: { claimName: qwen-image-radiance-models, readOnly: true }
+        - name: config
+          configMap: { name: qwen-image-radiance }
+        - name: tmp
+          emptyDir: { sizeLimit: 1Gi }
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: qwen-image-radiance
+  namespace: default
+  labels: { app.kubernetes.io/name: qwen-image-radiance }
+spec:
+  type: ClusterIP
+  selector: { app.kubernetes.io/name: qwen-image-radiance }
+  ports:
+    - { name: http, port: 8000, targetPort: http }
