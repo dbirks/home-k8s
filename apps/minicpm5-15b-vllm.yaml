@@ -23,6 +23,11 @@
 # DTYPE float16: with bf16 the Triton AWQ GEMM (awq_triton.py, accumulator_dtype = output dtype) fails to compile:
 # "out_dtype=bfloat16 is unsupported". fp16 activations/accumulation are AWQ's normal mode; watch for overflow garbage.
 #
+# WARMUP CRASH (2026-12-03): with the default extensible KV cache, vLLM's KV-sizing warmup requests full-vocab prompt
+# logprobs and torch.topk there dies with hipErrorIllegalState on gfx1201 (standalone topk of every size works; not memory
+# pressure; persists eager + serialized launches). --no-enable-extensible-kv-cache skips that warmup (and avoids vLLM
+# #69742, a gfx1201 decode slowdown with it on). Smoke-tested OK: correct answers, thinking on/off, parallel tool calls.
+#
 # START CONSERVATIVE (issue #180 step 2): 32K context, 4 sequences. Raise after correctness + stability are proven.
 ---
 apiVersion: v1
@@ -132,9 +137,8 @@ spec:
             - --load-format
             - fastsafetensors
             - --max-logprobs
-            - "0"                          # warmup's prompt-logprob topk dies with hipErrorIllegalState on gfx1201 (2026-12-03)
+            - "0"                          # no logprobs (agents do not use them); belt and braces for the warmup crash below
             - --no-enable-extensible-kv-cache   # its sizing warmup requests prompt logprobs (the crashing topk); also vLLM #69742 gfx1201 decode slowdown
-            - --enforce-eager              # DIAGNOSTIC 2026-12-03: hipErrorIllegalState during kernel warmup
             - --dtype
             - float16                      # vLLM's Triton AWQ GEMM accumulates in the output dtype; Triton rejects bf16 there
             - --tensor-parallel-size
@@ -144,7 +148,7 @@ spec:
             - --max-num-seqs
             - "4"
             - --gpu-memory-utilization
-            - "0.80"                       # DIAGNOSTIC: 0.90 -> hipErrorIllegalState in warmup's full-vocab prompt-logprob topk
+            - "0.90"
             - --enable-auto-tool-choice
             - --tool-call-parser
             - minicpm5
@@ -164,8 +168,6 @@ spec:
             - { name: DO_NOT_TRACK, value: "1" }
             - { name: HF_HUB_OFFLINE, value: "1" }
             - { name: PYTHONPATH, value: /opt/shim }
-            - { name: AMD_SERIALIZE_KERNEL, value: "3" }   # DIAGNOSTIC: synchronous launches name the faulting kernel
-            - { name: HIP_LAUNCH_BLOCKING, value: "1" }
           startupProbe:
             httpGet: { path: /health, port: http }
             periodSeconds: 10
