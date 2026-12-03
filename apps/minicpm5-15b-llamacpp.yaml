@@ -11,6 +11,9 @@
 #      runs with --enforce-eager (graph mode dies in warmup with hipErrorIllegalState) and then decodes ~12 tok/s per
 #      stream, 40 tok/s at 4 parallel. Unusable.
 #   3. This: ROCm build, 4-bit Q4_K_M, --load-mode dio (O_DIRECT, the weights never enter the page cache).
+#   Tuned result (per-slot KV, ubatch 2048, --cache-ram 0): C1 88 / C2 125 / C4 181 tok/s agg; 32K TTFT 9.4 s;
+#   100K TTFT 61 s at 33 tok/s; C4x32K TTFT p50 25 s. Multi-turn on a ~70K prefix: follow-up TTFT 0.15 s.
+#   Tool calls in the smoke test were correct (two parallel structured calls).
 #
 # SIZING (one 32 GB card): weights 8.49 GiB. KV: 28 layers x 2 KV heads x 128 dims (GQA 32:2), q8_0 K+V ~= 15 KB/token.
 # -c 1048576 split into 4 SEPARATE slots of 262,144 (~15 GiB total). NOT --kv-unified: with one shared pool, idle slots'
