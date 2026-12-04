@@ -1,0 +1,74 @@
+---
+name: qwen4-serving
+description: Serve Qwen4-35B-A3B (RadixArk NVFP4, PLE n-gram table offloaded to host RAM) on SGLang on the laptop RTX 5090 (apps/qwen4-35b-sglang.yaml, issue 181) - staging, the cookbook flags, how VRAM splits between weights, the MTP or DFlash2 drafter, KV and recurrent (mamba) state, which KV dtypes work with which drafter, the OOM traps, prefix-cache behaviour, and how to benchmark. Use when tuning, re-deploying, moving or rolling back the Qwen4 engine, or sizing any hybrid GDN model on a 32 GB card.
+---
+
+# Qwen4-35B-A3B on SGLang (laptop RTX 5090)
+
+Files: `apps/qwen4-35b-models.yaml` (PVC `qwen4-35b-models`, download Jobs, image pre-pull) and
+`apps/qwen4-35b-sglang.yaml` (Deployment + ClusterIP Service `qwen4-35b-sglang:8000`, served name `qwen4-35b-a3b`).
+The manifest header logs every run with numbers; issue 181 has the full write-ups.
+
+## Artifacts (pinned)
+- `RadixArk/Qwen4-35B-A3B-NVFP4` @ `7d83fac3` (46.92 GB, 11 shards). ModelOpt experts-only: routed experts NVFP4
+  W4A4, the 20B-param PLE n-gram table FP8, everything else (GDN, QSA + indexer, shared experts, MTP head) BF16.
+- `RadixArk/Qwen4-35B-A3B-Dflash2` @ `cb9d9b21` (0.79 GB, BF16, block 8).
+- Image `lmsysorg/sglang:qwen4@sha256:a574b8c4…` = sglang `0.5.24.dev1+gcd1dc28`, CUDA 13.0 (matches driver 580).
+  Flag source of truth: SGLang main `python/sglang/cli/_commands/RadixArk--Qwen4-35B-A3B-NVFP4.json` and
+  `docs/src/snippets/configs/Qwen/qwen4.jsx` (the cookbook page renders commands client-side; read these instead).
+- Download is the long pole at home (~13 MB/s house-wide; the EdgeRouter caps the k8s nodes at 80 Mbit/s since
+  2026-12-04). The Job checks every file's byte size against the HF tree API at the pinned revision.
+
+## Memory model (what decides everything)
+- GPU: main weights **23.37 GB** with `--ple-offload-embedding`. MTP head **+3.51 GB** (BF16). DFlash2 draft **+1.28 GB**.
+- Host: the FP8 PLE is pinned in host RAM (~20 GB, shows as SHARED on the node). Pod ~25.5 GiB of a 27 GiB limit;
+  the laptop is left with ~1.8 GiB available. Nothing else fits on that node while this runs.
+  If host RAM gets tighter: `--ple-offload-backend file` (mmap from NVMe with a resident cap), weights only.
+- KV per token (10 full-attention layers): FP4 ~5 KB (the SGLang default for Qwen4 on Blackwell), FP8 ~9.8 KB
+  (~12.7 KB with the DFlash draft KV), BF16 ~19 KB.
+- Recurrent (GDN) state: ~32 MB per slot. With the radix cache a running request holds **5 slots**
+  (`extra_buffer`, default) or **4** (`--mamba-radix-cache-strategy extra_buffer_lazy`), plus speculative
+  intermediates: MTP ~0.8 GB for 6 running, **DFlash2 ~0.3 GB per running request**. If the boot log says
+  `max_running_requests is capped to N by the mamba state cache`, pin `--max-mamba-cache-size` (running x 4 + spare).
+  See SGLang `docs/docs/advanced_features/hybrid_model_memory.mdx`.
+- Non-static headroom: keep `available_gpu_mem` after graph capture at **>= ~1.9 GB**. SGLang under-reports
+  (Triton kernels load after "fired up"; 0.78 GB reported was 0.20 GiB real), and prefill scratch grows ~2 MB per 2K
+  chunk with prompt length (OOM at ~135K tokens with 1.36 GB reported). `--context-length 262144` bounds it.
+
+## Measured configs (2026-12-04)
+| run | drafter | KV | mem-frac | pool / running | 1-stream code/think/prose | notes |
+|---|---|---|---|---|---|---|
+| 1 | MTP 3/1/4 | FP4 | 0.93 | 16,384 / 4 | 305 / 261 / 233 | cookbook cell verbatim, radix off |
+| 3 | MTP | FP4 | 0.95 | 46,400 / 6 | 308 / 263 / 227 | C6 616 tok/s agg |
+| 4 | DFlash2 | BF16 | 0.90 | 32,768 / 2 | 476 / 376 / 213 | cookbook cell verbatim |
+| 5d | DFlash2 | FP8 | 0.90 | 99,648 / 3 | 435 / 371 / 214 | 69K prompt decode 367 tok/s |
+| 6b | none | FP4 | 0.90 | **504,064 / 8** | 179 / 179 / 181 | C8 830 tok/s agg, 15/15 incl 135K needles |
+
+Failures worth not repeating: FP4 target KV with DFlash2 is refused (`needs the same
+--speculative-draft-kv-cache-dtype`), and FP4 draft KV fails CUDA-graph capture (draft README). DFlash2 at mem 0.95
+or 0.93 OOMs in warmup; no-spec at 0.93 OOMs on a ~135K prefill. The cookbook note that DFlash2 is "not yet in the
+published qwen4 image" is stale: it works in the digest above.
+
+## Prefix cache
+`extra_buffer_lazy` checkpoints lazily: an identical resend misses once, but appended turns (what agents send) hit.
+Measured: a 69K-token repo context, follow-up turns reused 69,120+ tokens and took 0.37-0.96 s vs 5.0 s cold.
+GPU radix only (no HiCache / disk) - ZDR.
+
+## Boot and operate
+- Boot ~10-12 min: weights ~2.5 min, MTP 0.5 min, then ~8 min FlashInfer/TileLang autotune. First request after boot
+  pays another 15-30 s of JIT (ignore that C1 TTFT).
+- Every flag change is a GitOps commit to `apps/qwen4-35b-sglang.yaml` (Recreate rollout). Watch the boot with
+  `kubectl --context admin@home -n default logs -f deploy/qwen4-35b-sglang -c main | grep -E "max_total_num_tokens|KV Cache is allocated|Mamba Cache|capped|fired up|out of memory"`.
+- Tool calls: `--tool-call-parser qwen4` (parallel calls OK). Reasoning: `--reasoning-parser qwen4`;
+  `chat_template_kwargs.enable_thinking:false` turns thinking off.
+
+## Benchmark
+Port-forward `svc/qwen4-35b-sglang` and reuse the MiniCPM5 scripts with the model name swapped (realgen / longreal /
+quality / smoke, see the minicpm5-serving skill) plus
+`.agents/skills/pennyroyal-flashnext/scripts/conc_sweep.py --model qwen4-35b-a3b`. Speculative acceptance on SGLang =
+`sglang:generation_tokens_total / sglang:spec_verify_calls_total` deltas from `/metrics`. Judge drafters on real
+prompts; random-word sweep prompts make every drafter look bad.
+
+## Rollback
+Set `apps/qwen4-35b-sglang.yaml` replicas 0, set `apps/minicpm5-15b-nvfp4-vllm.yaml` replicas 1, uncomment the
+`minicpm5-15b-nvfp4` blocks in both contributor files. Keep both PVCs.
