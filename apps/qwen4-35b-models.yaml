@@ -1,0 +1,149 @@
+# Qwen4-35B-A3B NVFP4 + DFlash2 draft for apps/qwen4-35b-sglang.yaml on the laptop RTX 5090 (talos-8me-tcy). Issue #181.
+#
+#   /models/qwen4-35b-a3b-nvfp4/    RadixArk/Qwen4-35B-A3B-NVFP4 @ 7d83fac3 (11 shards, 46.92 GB)
+#   /models/qwen4-35b-a3b-dflash2/  RadixArk/Qwen4-35B-A3B-Dflash2 @ cb9d9b21 (model.safetensors 0.79 GB)
+#
+# ModelOpt experts-only recipe (README): routed experts NVFP4 W4A4 g16, the 20B-param PLE n-gram embedding FP8-E4M3,
+# everything else (GDN, QSA + indexer, shared experts, routers, embeddings, lm_head, vision, the 31 MTP/NextN tensors)
+# BF16. Apache-2.0. Each file's byte size is checked against the HF tree API at the pinned revision (xet verifies
+# content hashes in transit).
+#
+# Storage: local-path (laptop NVMe, ~98 GB free on /var at staging time). Standalone PVC, never pruned with the Jobs.
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: qwen4-35b-models
+  namespace: default
+spec:
+  accessModes: ["ReadWriteOnce"]
+  storageClassName: local-path
+  resources:
+    requests:
+      storage: 60Gi
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: qwen4-35b-models-dl
+  namespace: default
+data:
+  dl.sh: |
+    set -euo pipefail
+    REPO=$1 REV=$2 NAME=$3
+    D=/models/$NAME
+    MARK=/models/.verified-$NAME-$REV
+    if [ -f "$MARK" ]; then echo "already verified"; ls -l "$D"; exit 0; fi
+    pip install -q -U "huggingface_hub[cli]"
+    S=/models/.staging-$NAME
+    mkdir -p "$S"
+    hf download "$REPO" --revision "$REV" --local-dir "$S"
+    python3 - "$REPO" "$REV" "$S" <<'EOF'
+    import json, os, sys, urllib.request
+    repo, rev, d = sys.argv[1:]
+    req = urllib.request.Request(f"https://huggingface.co/api/models/{repo}/tree/{rev}?recursive=true",
+                                 headers={"Authorization": "Bearer " + os.environ["HF_TOKEN"]})
+    bad = 0
+    for f in json.load(urllib.request.urlopen(req)):
+        if f["type"] != "file": continue
+        p = os.path.join(d, f["path"])
+        got = os.path.getsize(p) if os.path.exists(p) else -1
+        if got != f["size"]: print("MISMATCH", f["path"], got, f["size"]); bad += 1
+    print("files ok" if not bad else f"{bad} bad"); sys.exit(1 if bad else 0)
+    EOF
+    rm -rf "$S/.cache" "$D"
+    mv "$S" "$D"
+    touch "$MARK" && ls -l "$D" && df -h /models
+---
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: qwen4-35b-nvfp4-download
+  namespace: default
+spec:
+  ttlSecondsAfterFinished: 3600
+  backoffLimit: 4
+  template:
+    spec:
+      restartPolicy: OnFailure
+      enableServiceLinks: false
+      automountServiceAccountToken: false
+      nodeSelector: { home-k8s/egpu: rtx5090 }
+      containers:
+        - name: dl
+          image: python:3.12-slim
+          command: ["/bin/bash", "/scripts/dl.sh", "RadixArk/Qwen4-35B-A3B-NVFP4", "7d83fac3c8f038eebf69d6373e332853fb5001a7", "qwen4-35b-a3b-nvfp4"]
+          env:
+            - { name: HF_HUB_DISABLE_TELEMETRY, value: "1" }
+            - { name: HF_XET_HIGH_PERFORMANCE, value: "1" }
+            - name: HF_TOKEN                                       # read-only token, secret apps/hf-token.enc.yaml
+              valueFrom: { secretKeyRef: { name: hf-token, key: HF_TOKEN } }
+          resources:
+            requests: { cpu: "500m", memory: 1Gi }
+            limits: { cpu: "2", memory: 4Gi }
+          volumeMounts:
+            - { name: models, mountPath: /models }
+            - { name: scripts, mountPath: /scripts }
+      volumes:
+        - name: models
+          persistentVolumeClaim: { claimName: qwen4-35b-models }
+        - name: scripts
+          configMap: { name: qwen4-35b-models-dl }
+---
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: qwen4-35b-dflash2-download
+  namespace: default
+spec:
+  ttlSecondsAfterFinished: 3600
+  backoffLimit: 4
+  template:
+    spec:
+      restartPolicy: OnFailure
+      enableServiceLinks: false
+      automountServiceAccountToken: false
+      nodeSelector: { home-k8s/egpu: rtx5090 }
+      containers:
+        - name: dl
+          image: python:3.12-slim
+          command: ["/bin/bash", "/scripts/dl.sh", "RadixArk/Qwen4-35B-A3B-Dflash2", "cb9d9b21871526620506c9a6fb4d3f5ffff1bdc7", "qwen4-35b-a3b-dflash2"]
+          env:
+            - { name: HF_HUB_DISABLE_TELEMETRY, value: "1" }
+            - { name: HF_XET_HIGH_PERFORMANCE, value: "1" }
+            - name: HF_TOKEN
+              valueFrom: { secretKeyRef: { name: hf-token, key: HF_TOKEN } }
+          resources:
+            requests: { cpu: "200m", memory: 512Mi }
+            limits: { cpu: "1", memory: 2Gi }
+          volumeMounts:
+            - { name: models, mountPath: /models }
+            - { name: scripts, mountPath: /scripts }
+      volumes:
+        - name: models
+          persistentVolumeClaim: { claimName: qwen4-35b-models }
+        - name: scripts
+          configMap: { name: qwen4-35b-models-dl }
+---
+# Pre-pull the pinned SGLang day-0 image on the laptop while weights download (runs a no-op, then completes).
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: qwen4-35b-sglang-prepull
+  namespace: default
+spec:
+  ttlSecondsAfterFinished: 3600
+  backoffLimit: 2
+  template:
+    spec:
+      restartPolicy: OnFailure
+      enableServiceLinks: false
+      automountServiceAccountToken: false
+      nodeSelector: { home-k8s/egpu: rtx5090 }
+      containers:
+        - name: pull
+          image: docker.io/lmsysorg/sglang:qwen4@sha256:a574b8c4d271459718a64f9dacd5ba373fcd4e75ee99770abeab4203557eccbd
+          command: ["/bin/sh", "-c", "python3 -c 'import sglang; print(sglang.__version__)'; nvcc --version 2>/dev/null | tail -2 || true"]
+          resources:
+            requests: { cpu: 100m, memory: 256Mi }
+            limits: { memory: 2Gi }
