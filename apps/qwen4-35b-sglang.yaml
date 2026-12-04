@@ -31,6 +31,10 @@
 # RUN 6: no spec, FP4 KV default, mem 0.93, extra_buffer_lazy 40 slots, 8 running, chunk 2048.
 #   -> 648,128-token FP4 pool, 8 running. 1 stream ~179 tok/s (code/prose/think alike). OOM + container restart during a
 #   ~135K-token prefill: one allocation grew 113 -> 195 MB chunk by chunk ("free: 3 MB"). 6b: mem 0.90, context 262144.
+#   6b -> 504,064-token FP4 pool, 8 running, 2.31 GB free. 15/15 incl. needles ~43K/~87K/~135K; 147K real prompt TTFT
+#   10.4 s, 172 tok/s. Sweep 2K/512: C1 165, C2 281, C4 510, C8 830 tok/s agg (TTFT p95 <= 1.04 s). Multi-turn agent with a
+#   69K repo context: follow-up turns reuse 69,120+ cached tokens, 0.37-0.96 s per turn (first turn 5.0 s). Lazy radix:
+#   an identical resend misses once, appended turns hit.
 ---
 apiVersion: apps/v1
 kind: Deployment
