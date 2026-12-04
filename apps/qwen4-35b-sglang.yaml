@@ -13,6 +13,9 @@
 #   (PLE pinned, 20.3 GB shared). Math 8/8, code 4/4, parallel tool calls OK. 1 stream: code 305 / prose 233 / think
 #   261 tok/s (2.2-2.9 tok per verify). Sweep 2K-in/512-out: C2 267, C4 324 tok/s agg.
 # RUN 2: radix cache on, no --max-total-tokens (pool sized by mem-fraction 0.93), 8 running, chunk 2048, decode graphs bs<=8.
+#   -> pool 139,584 tokens BUT max_running_requests capped to 1: "capped to 1 by the mamba state cache (max_mamba_cache_size=9,
+#   5 state slots per request)". Needles 5/5 at ~43K and ~130K tokens on FP4 KV; 69K real prompt TTFT 4.9 s, 288 tok/s.
+# RUN 3: extra_buffer_lazy, pinned 28 state slots, 6 running, mem-fraction 0.95.
 ---
 apiVersion: apps/v1
 kind: Deployment
@@ -64,13 +67,17 @@ spec:
             - bfloat16
             - --ple-offload-embedding           # FP8 PLE table in host RAM; every routed expert stays on the GPU
             - --mem-fraction-static
-            - "0.93"                            # run 2: no --max-total-tokens, the pool takes what is left (FP4 KV ~5 KB/token)
+            - "0.95"                            # run 3 (0.93 left ~2.9 GB idle after graphs). No --max-total-tokens: KV takes the rest
+            - --mamba-radix-cache-strategy
+            - extra_buffer_lazy                 # 4 state slots per running request instead of 5, better prefix reuse (SGLang hybrid-memory doc)
+            - --max-mamba-cache-size
+            - "28"                              # ~32 MB per slot: 6 running x 4 + 4 retained checkpoints
             - --max-running-requests
-            - "8"
+            - "6"
             - --chunked-prefill-size
             - "2048"
             - --cuda-graph-max-bs-decode
-            - "8"
+            - "6"
             - --cuda-graph-backend-prefill
             - disabled
             - --speculative-algorithm
