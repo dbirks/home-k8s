@@ -128,22 +128,24 @@ data:
       # 200K prompt TTFT ~66 s; quality.py 15/15. Qwen-Image (apps/qwen-image.yaml) is parked to free the card.
       # Reasoning is on/off only: reasoning_effort none (or Anthropic thinking disabled) turns it off; every other
       # level thinks the same. Same level strings as the other models so client settings carry over.
-      - name: minicpm5-15b-nvfp4
-        url: http://minicpm5-15b-nvfp4-vllm.default.svc.cluster.local:8000
-        protocols: [openai, anthropic]   # vLLM serves /v1/chat/completions and /v1/messages (probed 2026-12-03)
-        concurrency: 2        # dev 2 + prod 12 = vLLM --max-num-seqs 14
-        models:
-          - alias: minicpm5-15b
-            model: minicpm5-15b
-            limits:
-              context: 524288
-            reasoning:
-              levels:
-                - none
-                - low
-                - medium
-                - xhigh
-            inputs: [text]
+      # PARKED 2026-12-03: the 5090 now trials Qwen4-35B-A3B on SGLang (#181, apps/qwen4-35b-sglang.yaml).
+      # Rollback = uncomment, replicas 1 in apps/minicpm5-15b-nvfp4-vllm.yaml, replicas 0 in apps/qwen4-35b-sglang.yaml.
+      # - name: minicpm5-15b-nvfp4
+      #   url: http://minicpm5-15b-nvfp4-vllm.default.svc.cluster.local:8000
+      #   protocols: [openai, anthropic]   # vLLM serves /v1/chat/completions and /v1/messages (probed 2026-12-03)
+      #   concurrency: 2        # dev 2 + prod 12 = vLLM --max-num-seqs 14
+      #   models:
+      #     - alias: minicpm5-15b
+      #       model: minicpm5-15b
+      #       limits:
+      #         context: 524288
+      #       reasoning:
+      #         levels:
+      #           - none
+      #           - low
+      #           - medium
+      #           - xhigh
+      #       inputs: [text]
       # Inkling 2 Mini IQ4R-V4 + DFlash2 on StillDeadcode Radiance 2.4.1, bigly's second Radeon AI PRO R9700 (#175),
       # 2026-12-01 (apps/inkling2-mini-radiance.yaml). tp 1, i8 KV: 1.0M tokens = 5 sequences x 200,000 (the container's
       # converted max context), all backed. Measured: ~120-200 tok/s 1 stream, ~350 tok/s at 5. Takes the inkling-2-mini

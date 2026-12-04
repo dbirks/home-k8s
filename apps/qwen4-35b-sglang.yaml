@@ -1,0 +1,141 @@
+# Qwen4-35B-A3B (RadixArk NVFP4, experts-only W4A4 + FP8 PLE) on SGLang's day-0 qwen4 image, laptop RTX 5090
+# (talos-8me-tcy, SM120, 32 GB, Thunderbolt eGPU). Issue #181. Replaces MiniCPM5 on the card
+# (apps/minicpm5-15b-nvfp4-vllm.yaml at replicas 0). Weights: apps/qwen4-35b-models.yaml.
+#
+# Model: 40 layers = 10 x (3 Gated DeltaNet + 1 Qwen Sparse Attention), 256 experts top-8 + shared, hyper-connections,
+# a 20B-param PLE n-gram embedding (FP8, ~18.6 GiB) and one BF16 MTP/NextN layer. 10 full-attention layers x 2 KV heads
+# x 256 head_dim. Native context 1,048,576.
+#
+# RUN 1 (MTP canary): the cookbook's verified rtx5090/nvfp4/mtp cell verbatim (PLE offloaded to host RAM, NEXTN 3/1/4,
+# 16K pool, 4 running, radix cache off), plus our served name/port and offline env. Next runs grow the pool.
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: qwen4-35b-sglang
+  namespace: default
+  labels: { app.kubernetes.io/name: qwen4-35b-sglang }
+spec:
+  replicas: 1
+  strategy: { type: Recreate }
+  selector:
+    matchLabels: { app.kubernetes.io/name: qwen4-35b-sglang }
+  template:
+    metadata:
+      labels: { app.kubernetes.io/name: qwen4-35b-sglang }
+    spec:
+      runtimeClassName: nvidia
+      enableServiceLinks: false
+      nodeSelector: { home-k8s/egpu: rtx5090 }
+      terminationGracePeriodSeconds: 60
+      initContainers:
+        - name: wait-weights
+          image: python:3.12-slim
+          command: ["sh", "-c", "until [ -f /models/.verified-qwen4-35b-a3b-nvfp4-7d83fac3c8f038eebf69d6373e332853fb5001a7 ]; do echo waiting for weights; sleep 15; done"]
+          resources:
+            requests: { cpu: 10m, memory: 16Mi }
+            limits: { memory: 64Mi }
+          volumeMounts:
+            - { name: models, mountPath: /models, readOnly: true }
+      containers:
+        - name: main
+          image: docker.io/lmsysorg/sglang:qwen4@sha256:a574b8c4d271459718a64f9dacd5ba373fcd4e75ee99770abeab4203557eccbd
+          command: ["sglang", "serve"]
+          args:
+            - --model-path
+            - /models/qwen4-35b-a3b-nvfp4
+            - --served-model-name
+            - qwen4-35b-a3b
+            - --trust-remote-code
+            - --tp
+            - "1"
+            - --qsa-indexer-dtype
+            - fp8_e4m3
+            - --linear-attn-prefill-backend
+            - flashinfer
+            - --linear-attn-decode-backend
+            - flashinfer
+            - --mamba-ssm-dtype
+            - bfloat16
+            - --ple-offload-embedding           # FP8 PLE table in host RAM; every routed expert stays on the GPU
+            - --disable-radix-cache
+            - --mem-fraction-static
+            - "0.93"
+            - --max-total-tokens
+            - "16384"
+            - --max-running-requests
+            - "4"
+            - --chunked-prefill-size
+            - "512"
+            - --cuda-graph-max-bs-decode
+            - "4"
+            - --cuda-graph-backend-prefill
+            - disabled
+            - --speculative-algorithm
+            - NEXTN
+            - --speculative-num-steps
+            - "3"
+            - --speculative-eagle-topk
+            - "1"
+            - --speculative-num-draft-tokens
+            - "4"
+            - --reasoning-parser
+            - qwen4
+            - --tool-call-parser
+            - qwen4
+            - --enable-metrics
+            - --enable-cache-report
+            - --host
+            - 0.0.0.0
+            - --port
+            - "8000"
+          env:
+            - { name: HF_HUB_OFFLINE, value: "1" }
+            - { name: TRANSFORMERS_OFFLINE, value: "1" }
+            - { name: SGLANG_DISABLE_USAGE_STATS, value: "1" }
+            - { name: DO_NOT_TRACK, value: "1" }
+            - { name: NVIDIA_VISIBLE_DEVICES, value: "all" }
+            - { name: NVIDIA_DISABLE_REQUIRE, value: "1" }     # image CUDA may be newer than driver 580's 13.0 (minor-version compat)
+            - { name: CUDA_DISABLE_CONTROL, value: "true" }    # HAMi allocator passthrough; the only GPU tenant on the laptop
+          ports:
+            - { name: http, containerPort: 8000 }
+          startupProbe:
+            httpGet: { path: /health, port: http }
+            periodSeconds: 10
+            timeoutSeconds: 10
+            failureThreshold: 180
+          livenessProbe:
+            httpGet: { path: /health, port: http }
+            periodSeconds: 20
+            timeoutSeconds: 10
+            failureThreshold: 6
+          readinessProbe:
+            httpGet: { path: /health, port: http }
+            periodSeconds: 10
+            timeoutSeconds: 10
+          resources:
+            # whole 5090 through HAMi. Host RAM: ~18.6 GiB PLE + runtime; the node has ~31 GiB and ~26 GiB free with MiniCPM5 parked
+            limits: { nvidia.com/gpu: "1", nvidia.com/gpumem-percentage: "100", cpu: "6", memory: 27Gi }
+            requests: { cpu: "2", memory: 22Gi }
+          volumeMounts:
+            - { name: models, mountPath: /models, readOnly: true }
+            - { name: dshm, mountPath: /dev/shm }
+      volumes:
+        - name: models
+          persistentVolumeClaim:
+            claimName: qwen4-35b-models
+            readOnly: true
+        - name: dshm
+          emptyDir: { medium: Memory, sizeLimit: 2Gi }
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: qwen4-35b-sglang
+  namespace: default
+  labels: { app.kubernetes.io/name: qwen4-35b-sglang }
+spec:
+  type: ClusterIP
+  selector: { app.kubernetes.io/name: qwen4-35b-sglang }
+  ports:
+    - { name: http, port: 8000, targetPort: http }

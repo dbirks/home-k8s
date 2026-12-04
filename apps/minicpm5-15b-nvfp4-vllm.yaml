@@ -32,7 +32,7 @@ metadata:
   namespace: default
   labels: { app.kubernetes.io/name: minicpm5-15b-nvfp4-vllm }
 spec:
-  replicas: 1
+  replicas: 0                     # PARKED 2026-12-03: the 5090 trials Qwen4-35B-A3B (#181, apps/qwen4-35b-sglang.yaml)
   strategy: { type: Recreate }
   selector:
     matchLabels: { app.kubernetes.io/name: minicpm5-15b-nvfp4-vllm }
