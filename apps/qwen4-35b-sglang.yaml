@@ -24,7 +24,8 @@
 #   prose 213 (2.3). Math+code 12/12, tools OK, warm C1 TTFT 0.32 s, C2 183 tok/s agg.
 # RUN 5: DFlash2 + explicit FP4 target KV, mem 0.95, extra_buffer_lazy, 20 slots, 4 running, no token cap.
 #   5a refused at startup (FP4 target KV needs FP4 draft KV). 5b: FP8 KV for both -> 195,520-token pool (~9.8 KB/token),
-#   state 1.84 GB (20 slots: ssm 0.62 + DFlash intermediates 1.17), 0.53 GB free -> OOM in warmup. 5c: mem 0.93, chunk 1024.
+#   state 1.84 GB (20 slots: ssm 0.62 + DFlash intermediates 1.17), 0.53 GB free -> OOM in warmup. 5c: mem 0.93, chunk 1024
+#   -> 145,152 pool, still OOM (reported 0.78 GB free, real 0.20 GiB once Triton kernels loaded). 5d: mem 0.90, 3 running, 16 slots.
 ---
 apiVersion: apps/v1
 kind: Deployment
@@ -80,15 +81,15 @@ spec:
             - fp8_e4m3                          # run 5b. Run 5a fp4 refused: "--kv-cache-dtype fp4_e4m3_block16 needs the same
                                                 # --speculative-draft-kv-cache-dtype" and FP4 draft KV fails graph capture (draft README)
             - --mem-fraction-static
-            - "0.93"                            # 5b at 0.95: 195,520-token FP8 pool but 0.53 GB left -> CUDA OOM in the warmup request
+            - "0.90"                            # 5d. 0.95 (5b) and 0.93 (5c) both OOMed at warmup; DFlash needs ~2 GB non-static
             - --mamba-radix-cache-strategy
             - extra_buffer_lazy
             - --max-mamba-cache-size
-            - "20"                              # 4 running x 4 + 4 retained
+            - "16"                              # 3 running x 4 + 4 retained
             - --max-running-requests
-            - "4"
+            - "3"                               # each DFlash request also holds ~0.3 GB of intermediate state
             - --cuda-graph-max-bs-decode
-            - "4"
+            - "3"
             - --chunked-prefill-size
             - "1024"                            # 5c: less activation memory than 2048
             - --cuda-graph-backend-prefill
