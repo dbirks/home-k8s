@@ -26,6 +26,9 @@
 #   5a refused at startup (FP4 target KV needs FP4 draft KV). 5b: FP8 KV for both -> 195,520-token pool (~9.8 KB/token),
 #   state 1.84 GB (20 slots: ssm 0.62 + DFlash intermediates 1.17), 0.53 GB free -> OOM in warmup. 5c: mem 0.93, chunk 1024
 #   -> 145,152 pool, still OOM (reported 0.78 GB free, real 0.20 GiB once Triton kernels loaded). 5d: mem 0.90, 3 running, 16 slots.
+#   5d -> OK: FP8 KV 99,648 tokens, 3 running, 1.87 GB free. 1 stream: code 435 (4.74 tok/verify), think 371, prose 214 tok/s.
+#   14/14 incl. needles ~43K/~87K. 69K real prompt: TTFT 9.4 s (chunk 1024), decode 367 tok/s (MTP: 288). Sweep C1 163, C2 236, C3 312.
+# RUN 6: no spec, FP4 KV default, mem 0.93, extra_buffer_lazy 40 slots, 8 running, chunk 2048.
 ---
 apiVersion: apps/v1
 kind: Deployment
@@ -76,33 +79,21 @@ spec:
             - --mamba-ssm-dtype
             - bfloat16
             - --ple-offload-embedding           # FP8 PLE table in host RAM; every routed expert stays on the GPU
-            # RUN 5: DFlash2 + bigger pool. Run 4 was the cookbook rtx5090/nvfp4/dflash2 cell verbatim
-            - --kv-cache-dtype
-            - fp8_e4m3                          # run 5b. Run 5a fp4 refused: "--kv-cache-dtype fp4_e4m3_block16 needs the same
-                                                # --speculative-draft-kv-cache-dtype" and FP4 draft KV fails graph capture (draft README)
+            # RUN 6: no speculative decoding, default FP4 KV, biggest pool (baseline for MTP / DFlash2)
             - --mem-fraction-static
-            - "0.90"                            # 5d. 0.95 (5b) and 0.93 (5c) both OOMed at warmup; DFlash needs ~2 GB non-static
+            - "0.93"
             - --mamba-radix-cache-strategy
             - extra_buffer_lazy
             - --max-mamba-cache-size
-            - "16"                              # 3 running x 4 + 4 retained
+            - "40"                              # 8 running x 4 + 8 retained
             - --max-running-requests
-            - "3"                               # each DFlash request also holds ~0.3 GB of intermediate state
+            - "8"
             - --cuda-graph-max-bs-decode
-            - "3"
+            - "8"
             - --chunked-prefill-size
-            - "1024"                            # 5c: less activation memory than 2048
+            - "2048"
             - --cuda-graph-backend-prefill
             - disabled
-            - --speculative-algorithm
-            - DFLASH
-            - --speculative-draft-model-path
-            - /models/qwen4-35b-a3b-dflash2
-            - --speculative-dflash-block-size
-            - "8"
-            - --speculative-draft-kv-cache-dtype
-            - fp8_e4m3                          # matches the target (draft README: FP4 draft KV fails CUDA graph capture)
-            - --speculative-use-block-verification
             - --reasoning-parser
             - qwen4
             - --tool-call-parser
