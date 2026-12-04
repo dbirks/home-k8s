@@ -19,6 +19,10 @@
 #   -> state 1.7 GB (28 slots + MTP intermediates), KV 46,400 tokens, 6 running. 1 stream: code 308 / prose 227 / think
 #   263 tok/s; warm C1 TTFT 0.29 s; sweep C2 213, C4 384, C6 616 tok/s agg. MTP head (3.51 GB) is what starves the pools.
 # RUN 4: DFlash2 (0.79 GB draft instead of the 3.51 GB MTP head), cookbook rtx5090 dflash2 cell verbatim.
+#   -> works in this image (despite the cookbook note). Draft 1.28 GB on GPU; target KV switched to BF16 (~19 KB/token);
+#   32,768 pool, running capped to 2 (12 state slots). 1 stream: code 476 tok/s (5.0 tok/verify), think 362-390 (3.9-4.3),
+#   prose 213 (2.3). Math+code 12/12, tools OK, warm C1 TTFT 0.32 s, C2 183 tok/s agg.
+# RUN 5: DFlash2 + explicit FP4 target KV, mem 0.95, extra_buffer_lazy, 20 slots, 4 running, no token cap.
 ---
 apiVersion: apps/v1
 kind: Deployment
@@ -69,13 +73,19 @@ spec:
             - --mamba-ssm-dtype
             - bfloat16
             - --ple-offload-embedding           # FP8 PLE table in host RAM; every routed expert stays on the GPU
-            # RUN 4: the cookbook's verified rtx5090/nvfp4/dflash2 cell (radix on), no MTP flags
+            # RUN 5: DFlash2 + bigger pool. Run 4 was the cookbook rtx5090/nvfp4/dflash2 cell verbatim
+            - --kv-cache-dtype
+            - fp4_e4m3_block16                  # target KV: does FP4 hold next to the BF16 draft KV? (run 4 defaulted to bf16)
             - --mem-fraction-static
-            - "0.90"
-            - --max-total-tokens
-            - "32768"
+            - "0.95"
+            - --mamba-radix-cache-strategy
+            - extra_buffer_lazy
+            - --max-mamba-cache-size
+            - "20"                              # 4 running x 4 + 4 retained
             - --max-running-requests
-            - "16"
+            - "4"
+            - --cuda-graph-max-bs-decode
+            - "4"
             - --chunked-prefill-size
             - "2048"
             - --cuda-graph-backend-prefill
