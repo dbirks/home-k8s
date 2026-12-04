@@ -72,7 +72,7 @@ spec:
             - --max-model-len
             - "524288"                     # run 3: native max (was 262144)
             - --max-num-seqs
-            - "12"                         # Collective prod 10 + dev 2; 2.32M nvfp4 KV / 12 = ~193K each (8 was run 2)
+            - "14"                         # Collective prod 12 + dev 2; 1.79M KV (nvfp4 + DSpark draft) / 14 = ~128K each
             - --gpu-memory-utilization
             - "0.92"
             - --enable-auto-tool-choice

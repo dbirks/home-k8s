@@ -254,14 +254,14 @@ data:
             inputs: [text, image]
       # OpenBMB MiniCPM5-15B-A2.5B (15B / 2.5B-active MoE, Apache-2.0) NVFP4 W4A4 on upstream vLLM nightly, the laptop
       # RTX 5090 (apps/minicpm5-15b-nvfp4-vllm.yaml, #180), 2026-12-03. Native 524,288 context (no RoPE scaling).
-      # NVFP4 KV: 2.32M-token pool = 12 sessions at ~193K each. Measured: 274 tok/s 1 stream, ~1,000 tok/s at 8;
+      # NVFP4 KV + DSpark k=4: 1.79M-token pool = 14 sessions (prod 12 + dev 2) at ~128K each. Measured: 274 tok/s 1 stream, ~1,000 tok/s at 8;
       # 200K prompt TTFT ~66 s; quality.py 15/15. Qwen-Image (apps/qwen-image.yaml) is parked to free the card.
       # Reasoning is on/off only: reasoning_effort none (or Anthropic thinking disabled) turns it off; every other
       # level thinks the same. Same level strings as the other models so client settings carry over.
       - name: minicpm5-15b-nvfp4
         url: http://minicpm5-15b-nvfp4-vllm.default.svc.cluster.local:8000
         protocols: [openai, anthropic]   # vLLM serves /v1/chat/completions and /v1/messages (probed 2026-12-03)
-        concurrency: 10        # prod 10 + dev 2 = vLLM --max-num-seqs 12
+        concurrency: 12        # prod 12 + dev 2 = vLLM --max-num-seqs 14 (1.79M KV with DSpark k=4 = ~128K each when all busy)
         models:
           - alias: minicpm5-15b
             model: minicpm5-15b
