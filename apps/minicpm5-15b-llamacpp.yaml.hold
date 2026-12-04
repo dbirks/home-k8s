@@ -1,3 +1,6 @@
+# HELD 2026-12-03: MiniCPM5 is served from the laptop RTX 5090 (apps/minicpm5-15b-nvfp4-vllm.yaml, Collective minicpm5-15b);
+# this R9700 now runs Qwen-Image on Radiance (apps/qwen-image-radiance.yaml). Weights PVC stays (apps/minicpm5-15b-q4-models.yaml).
+# Revive = rename back to .yaml and set apps/qwen-image-radiance.yaml replicas 0.
 # OpenBMB MiniCPM5-15B-A2.5B (15B total / 2.5B active MoE, Apache-2.0, 524K native context, hybrid thinking, tool calls)
 # on llama.cpp llama-server (ROCm build) on ONE of bigly's Radeon AI PRO R9700s, in place of Inkling 2 Mini
 # (apps/inkling2-mini-radiance.yaml parked; the other card still serves Qwen3.8-27B on Radiance). Issue #180.

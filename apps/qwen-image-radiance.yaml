@@ -1,5 +1,5 @@
 # Qwen-Image-2.1-Turbo IQ8R on StillDeadcode Radiance 2.4.1 on bigly: the SECOND R9700 (card one serves Qwen3.8-27B,
-# apps/qwen38-27b-radiance.yaml). issue #173, written 2026-12-03, replicas 0 until the orchestrator reviews it.
+# apps/qwen38-27b-radiance.yaml). issue #173, written 2026-12-03 (live from 2026-12-03 on the card MiniCPM5 llama.cpp used).
 # Weights: qwen-image-radiance-models.yaml (PVC qwen-image-radiance-models, read-only).
 # Config keys are the ones apps/qwen38-27b-radiance.yaml already uses (Radiance 2.4.1); image API per the model card.
 #
@@ -53,7 +53,7 @@ metadata:
   namespace: default
   labels: { app.kubernetes.io/name: qwen-image-radiance }
 spec:
-  replicas: 0   # until the weights are verified and apps/minicpm5-15b-llamacpp.yaml is parked to free the card
+  replicas: 1   # 2026-12-03: card freed (apps/minicpm5-15b-llamacpp.yaml.hold); weights verified
   strategy: { type: Recreate }
   selector:
     matchLabels: { app.kubernetes.io/name: qwen-image-radiance }
