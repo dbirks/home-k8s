@@ -17,7 +17,7 @@
 # chipset DMI, so a cold load on the x4 card is slower - fine, weights are VRAM-resident after that (skill: a lone
 # card does not care about the x4 slot).
 #
-# MEMORY (bigly has 15.1 GiB allocatable, no swap; the Qwen pod holds 5Gi/9Gi and pins ~3.2 GiB): start at 3Gi/6Gi.
+# MEMORY (bigly has 15.1 GiB allocatable, no swap; the Qwen pod holds 5Gi/9Gi and pins ~3.2 GiB): 4Gi/8Gi (6Gi OOMKilled during the first load).
 # The image's host-RAM peak is UNMEASURED. The Qwen engine needed 9Gi because ~4 GiB of it is loader buffers
 # (7Gi was OOMKilled); if this one is OOMKilled during load, raise the limit before touching anything else.
 # Node-wide pin cap to remember: amdgpu ttm.pages_limit = 7.77 GiB for ALL engines on this box (skill).
@@ -113,8 +113,8 @@ spec:
             timeoutSeconds: 10
             failureThreshold: 6
           resources:
-            requests: { amd.com/gpu: "1", cpu: "1", memory: 3Gi }
-            limits: { amd.com/gpu: "1", cpu: "2", memory: 6Gi }   # start conservative; raise to 8Gi then 9Gi (like Qwen) if the load is OOMKilled
+            requests: { amd.com/gpu: "1", cpu: "1", memory: 4Gi }
+            limits: { amd.com/gpu: "1", cpu: "2", memory: 8Gi }   # 6Gi was OOMKilled mid-load 2026-12-03 (~4 GiB loader buffers + 1.16 GiB pinned embedding); next step 9Gi
           volumeMounts:
             - { name: models, mountPath: /models, readOnly: true }
             - { name: config, mountPath: /config, readOnly: true }
