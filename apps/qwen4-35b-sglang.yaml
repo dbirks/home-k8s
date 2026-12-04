@@ -8,6 +8,11 @@
 #
 # RUN 1 (MTP canary): the cookbook's verified rtx5090/nvfp4/mtp cell verbatim (PLE offloaded to host RAM, NEXTN 3/1/4,
 # 16K pool, 4 running, radix cache off), plus our served name/port and offline env. Next runs grow the pool.
+#   Boot 12.5 min (weights 155 s + MTP 29 s + ~8 min FlashInfer/TileLang autotune). GPU: weights 23.37 GB + MTP 3.51 GB,
+#   FP4 KV default (fp4_e4m3_block16, ~5 KB/token), 3.34 GB VRAM left idle. Host: pod 25.5 of 27 GiB, node ~1.7 GiB free
+#   (PLE pinned, 20.3 GB shared). Math 8/8, code 4/4, parallel tool calls OK. 1 stream: code 305 / prose 233 / think
+#   261 tok/s (2.2-2.9 tok per verify). Sweep 2K-in/512-out: C2 267, C4 324 tok/s agg.
+# RUN 2: radix cache on, no --max-total-tokens (pool sized by mem-fraction 0.93), 8 running, chunk 2048, decode graphs bs<=8.
 ---
 apiVersion: apps/v1
 kind: Deployment
@@ -58,17 +63,14 @@ spec:
             - --mamba-ssm-dtype
             - bfloat16
             - --ple-offload-embedding           # FP8 PLE table in host RAM; every routed expert stays on the GPU
-            - --disable-radix-cache
             - --mem-fraction-static
-            - "0.93"
-            - --max-total-tokens
-            - "16384"
+            - "0.93"                            # run 2: no --max-total-tokens, the pool takes what is left (FP4 KV ~5 KB/token)
             - --max-running-requests
-            - "4"
+            - "8"
             - --chunked-prefill-size
-            - "512"
+            - "2048"
             - --cuda-graph-max-bs-decode
-            - "4"
+            - "8"
             - --cuda-graph-backend-prefill
             - disabled
             - --speculative-algorithm
