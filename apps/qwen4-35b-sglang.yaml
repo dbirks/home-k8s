@@ -23,7 +23,8 @@
 #   32,768 pool, running capped to 2 (12 state slots). 1 stream: code 476 tok/s (5.0 tok/verify), think 362-390 (3.9-4.3),
 #   prose 213 (2.3). Math+code 12/12, tools OK, warm C1 TTFT 0.32 s, C2 183 tok/s agg.
 # RUN 5: DFlash2 + explicit FP4 target KV, mem 0.95, extra_buffer_lazy, 20 slots, 4 running, no token cap.
-#   5a refused at startup (FP4 target KV needs FP4 draft KV). 5b: FP8 KV for both.
+#   5a refused at startup (FP4 target KV needs FP4 draft KV). 5b: FP8 KV for both -> 195,520-token pool (~9.8 KB/token),
+#   state 1.84 GB (20 slots: ssm 0.62 + DFlash intermediates 1.17), 0.53 GB free -> OOM in warmup. 5c: mem 0.93, chunk 1024.
 ---
 apiVersion: apps/v1
 kind: Deployment
@@ -79,7 +80,7 @@ spec:
             - fp8_e4m3                          # run 5b. Run 5a fp4 refused: "--kv-cache-dtype fp4_e4m3_block16 needs the same
                                                 # --speculative-draft-kv-cache-dtype" and FP4 draft KV fails graph capture (draft README)
             - --mem-fraction-static
-            - "0.95"
+            - "0.93"                            # 5b at 0.95: 195,520-token FP8 pool but 0.53 GB left -> CUDA OOM in the warmup request
             - --mamba-radix-cache-strategy
             - extra_buffer_lazy
             - --max-mamba-cache-size
@@ -89,7 +90,7 @@ spec:
             - --cuda-graph-max-bs-decode
             - "4"
             - --chunked-prefill-size
-            - "2048"
+            - "1024"                            # 5c: less activation memory than 2048
             - --cuda-graph-backend-prefill
             - disabled
             - --speculative-algorithm
