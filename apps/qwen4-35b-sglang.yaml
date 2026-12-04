@@ -29,6 +29,8 @@
 #   5d -> OK: FP8 KV 99,648 tokens, 3 running, 1.87 GB free. 1 stream: code 435 (4.74 tok/verify), think 371, prose 214 tok/s.
 #   14/14 incl. needles ~43K/~87K. 69K real prompt: TTFT 9.4 s (chunk 1024), decode 367 tok/s (MTP: 288). Sweep C1 163, C2 236, C3 312.
 # RUN 6: no spec, FP4 KV default, mem 0.93, extra_buffer_lazy 40 slots, 8 running, chunk 2048.
+#   -> 648,128-token FP4 pool, 8 running. 1 stream ~179 tok/s (code/prose/think alike). OOM + container restart during a
+#   ~135K-token prefill: one allocation grew 113 -> 195 MB chunk by chunk ("free: 3 MB"). 6b: mem 0.90, context 262144.
 ---
 apiVersion: apps/v1
 kind: Deployment
@@ -81,7 +83,9 @@ spec:
             - --ple-offload-embedding           # FP8 PLE table in host RAM; every routed expert stays on the GPU
             # RUN 6: no speculative decoding, default FP4 KV, biggest pool (baseline for MTP / DFlash2)
             - --mem-fraction-static
-            - "0.93"
+            - "0.90"                            # 6b: 0.93 gave 648,128 tokens but OOMed mid-prefill on a ~135K prompt
+            - --context-length
+            - "262144"                          # 6b: prefill scratch grows ~2 MB per 2K chunk (113 -> 195 MB at ~135K); bound it
             - --mamba-radix-cache-strategy
             - extra_buffer_lazy
             - --max-mamba-cache-size
