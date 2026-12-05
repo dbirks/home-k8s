@@ -65,7 +65,7 @@ data:
         max-model-len: 131072      # match the GGUF baseline's 128K per-slot window
         max-num-seqs: 4            # C4 eval target; drop to 2 if the startup KV ledger will not cover 4 x 128K
         max-num-batched-tokens: 2048
-        kv-cache-dtype: bf16       # honest default for a quality A/B; set i8 to halve KV (bf16/i8 are the only two this arch accepts)
+        kv-cache-dtype: __KV__       # env KV per Deployment (default bf16). bf16 = honest default for a quality A/B; set i8 to halve KV (bf16/i8 are the only two this arch accepts)
         # UNVERIFIED key for THIS arch: state-cache-dtype: f32  (the live Qwen engine sets it for its DeltaNet state;
         # the gemma4 plugin has none. Add it only if `radiance --config F --check` accepts and wants it.)
         num-speculative-tokens: 0  # no drafter is bundled in our converted .rad files
@@ -115,11 +115,12 @@ spec:
               while not os.path.exists(rad):
                   print("waiting for", rad, "(run the medgemma2-quant convert Job)", flush=True); time.sleep(20)
               print(os.path.getsize(rad), "bytes", rad, flush=True)
-              t = open("/config/radiance.yaml.tmpl").read().replace("__RAD__", rad).replace("__VISION__", os.environ.get("VISION", "ram"))
+              t = open("/config/radiance.yaml.tmpl").read().replace("__RAD__", rad).replace("__VISION__", os.environ.get("VISION", "ram")).replace("__KV__", os.environ.get("KV", "bf16"))
               open("/run/radiance.yaml", "w").write(t)
           env:
             - { name: RAD, value: /work/out/medgemma2-q4-i8t.rad }   # bootstrap was medgemma2-q4-rtn.rad
-            - { name: VISION, value: vram }   # 2026-12-05: Q4-i8t text evaluated; re-run VQA-RAD with the tower in VRAM (ram = ~30 s/image)
+            - { name: VISION, value: vram }   # 2026-12-05: VQA-RAD ram 5206 s -> vram 139 s, 82.5 vs 81.5, KV still 4 x 128K
+            - { name: KV, value: i8 }         # 2026-12-05: KV A/B (bf16 vs i8) on Q4-i8t, all 4 sets
           securityContext: { allowPrivilegeEscalation: false, capabilities: { drop: ["ALL"] }, readOnlyRootFilesystem: true }
           resources:
             requests: { cpu: 10m, memory: 16Mi }
@@ -227,7 +228,7 @@ spec:
               while not os.path.exists(rad):
                   print("waiting for", rad, "(run the medgemma2-quant convert Job)", flush=True); time.sleep(20)
               print(os.path.getsize(rad), "bytes", rad, flush=True)
-              t = open("/config/radiance.yaml.tmpl").read().replace("__RAD__", rad).replace("__VISION__", os.environ.get("VISION", "ram"))
+              t = open("/config/radiance.yaml.tmpl").read().replace("__RAD__", rad).replace("__VISION__", os.environ.get("VISION", "ram")).replace("__KV__", os.environ.get("KV", "bf16"))
               open("/run/radiance.yaml", "w").write(t)
           env:
             - { name: RAD, value: /work/out/medgemma2-q6-i8t.rad }   # Q5-i8t evaluated 2026-12-05
