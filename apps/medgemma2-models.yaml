@@ -1,0 +1,139 @@
+# MedGemma 2 26B-A4B staging on bigly for issue #184 (native Radiance Q4/Q5/Q6 of the Gemma 4 MoE arch) and #183.
+#
+#   /work/medgemma-2-26b-a4b-it/      google/medgemma-2-26B-A4B-it @ 7b3cfd24 (BF16, ~48 GiB, gated HAI-DEF terms)
+#   /work/gguf-ggml/                  ggml-org GGUF @ 45b0d6b0: Q4_K_M, Q6_K (medical-imatrix), mmproj Q8_0  (baselines)
+#   /work/gguf-unsloth/               unsloth GGUF @ 355d36e8: UD-Q5_K_XL                                     (baseline)
+#
+# Conversion outputs (.rad) and padded checkpoints go in /work too. Weights only - no prompt or patient data, ever.
+# Each file's byte size is checked against the HF tree API at the pinned revision; xet verifies content hashes.
+# Standalone PVC (never pruned with the Jobs). Download only: nothing here takes a GPU.
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: medgemma2-workspace
+  namespace: default
+spec:
+  accessModes: ["ReadWriteOnce"]
+  storageClassName: local-path
+  resources:
+    requests:
+      storage: 300Gi
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: medgemma2-models-dl
+  namespace: default
+data:
+  dl.sh: |
+    # usage: dl.sh REPO REV NAME [include-glob ...]
+    set -euo pipefail
+    REPO=$1 REV=$2 NAME=$3; shift 3
+    D=/work/$NAME
+    MARK=/work/.verified-$NAME-$REV
+    if [ -f "$MARK" ]; then echo "already verified"; ls -l "$D"; exit 0; fi
+    pip install -q -U "huggingface_hub[cli]"
+    S=/work/.staging-$NAME
+    mkdir -p "$S"
+    INC=(); for g in "$@"; do INC+=(--include "$g"); done
+    hf download "$REPO" --revision "$REV" --local-dir "$S" "${INC[@]}"
+    python3 - "$REPO" "$REV" "$S" "$@" <<'EOF'
+    import fnmatch, json, os, sys, urllib.request
+    repo, rev, d, *globs = sys.argv[1:]
+    req = urllib.request.Request(f"https://huggingface.co/api/models/{repo}/tree/{rev}?recursive=true",
+                                 headers={"Authorization": "Bearer " + os.environ["HF_TOKEN"]})
+    bad = n = 0
+    for f in json.load(urllib.request.urlopen(req)):
+        if f["type"] != "file": continue
+        if globs and not any(fnmatch.fnmatch(f["path"], g) for g in globs): continue
+        n += 1
+        p = os.path.join(d, f["path"])
+        got = os.path.getsize(p) if os.path.exists(p) else -1
+        if got != f["size"]: print("MISMATCH", f["path"], got, f["size"]); bad += 1
+    print(f"{n} files checked,", "ok" if not bad else f"{bad} bad"); sys.exit(1 if bad or not n else 0)
+    EOF
+    rm -rf "$S/.cache" "$D"
+    mv "$S" "$D"
+    touch "$MARK" && ls -l "$D" && df -h /work
+---
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: medgemma2-bf16-download
+  namespace: default
+spec:
+  ttlSecondsAfterFinished: 3600
+  backoffLimit: 4
+  template:
+    spec:
+      restartPolicy: OnFailure
+      enableServiceLinks: false
+      automountServiceAccountToken: false
+      nodeSelector: { kubernetes.io/hostname: bigly, home-k8s/vendor: amd }
+      tolerations:
+        - { key: dedicated, operator: Equal, value: amd, effect: NoSchedule }
+      containers:
+        - name: dl
+          image: python:3.12-slim
+          command: ["/bin/bash", "/scripts/dl.sh", "google/medgemma-2-26B-A4B-it", "7b3cfd24a9016d61812993108993b225c840f38e", "medgemma-2-26b-a4b-it"]
+          env:
+            - { name: HF_HUB_DISABLE_TELEMETRY, value: "1" }
+            - { name: HF_XET_HIGH_PERFORMANCE, value: "1" }
+            - name: HF_TOKEN                                       # read-only token, secret apps/hf-token.enc.yaml
+              valueFrom: { secretKeyRef: { name: hf-token, key: HF_TOKEN } }
+          resources:
+            requests: { cpu: "500m", memory: 1Gi }
+            limits: { cpu: "2", memory: 3Gi }
+          volumeMounts:
+            - { name: work, mountPath: /work }
+            - { name: scripts, mountPath: /scripts }
+      volumes:
+        - name: work
+          persistentVolumeClaim: { claimName: medgemma2-workspace }
+        - name: scripts
+          configMap: { name: medgemma2-models-dl }
+---
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: medgemma2-gguf-download
+  namespace: default
+spec:
+  ttlSecondsAfterFinished: 3600
+  backoffLimit: 4
+  template:
+    spec:
+      restartPolicy: OnFailure
+      enableServiceLinks: false
+      automountServiceAccountToken: false
+      nodeSelector: { kubernetes.io/hostname: bigly, home-k8s/vendor: amd }
+      tolerations:
+        - { key: dedicated, operator: Equal, value: amd, effect: NoSchedule }
+      containers:
+        - name: dl
+          image: python:3.12-slim
+          command: ["/bin/bash", "-c"]
+          args:
+            - |
+              set -euo pipefail
+              bash /scripts/dl.sh ggml-org/medgemma-2-26B-A4B-it-GGUF 45b0d6b03715c0b5616e54c66ea91f3aa46830ee gguf-ggml \
+                'medgemma-2-26B-A4B-it-Q4_K_M.gguf' 'medgemma-2-26B-A4B-it-Q6_K.gguf' 'mmproj-medgemma-2-26B-A4B-it-Q8_0.gguf'
+              bash /scripts/dl.sh unsloth/medgemma-2-26B-A4B-it-GGUF 355d36e82e0e1758b3c956f283d9352ea75d6d15 gguf-unsloth \
+                'medgemma-2-26B-A4B-it-UD-Q5_K_XL.gguf'
+          env:
+            - { name: HF_HUB_DISABLE_TELEMETRY, value: "1" }
+            - { name: HF_XET_HIGH_PERFORMANCE, value: "1" }
+            - name: HF_TOKEN
+              valueFrom: { secretKeyRef: { name: hf-token, key: HF_TOKEN } }
+          resources:
+            requests: { cpu: "500m", memory: 1Gi }
+            limits: { cpu: "2", memory: 3Gi }
+          volumeMounts:
+            - { name: work, mountPath: /work }
+            - { name: scripts, mountPath: /scripts }
+      volumes:
+        - name: work
+          persistentVolumeClaim: { claimName: medgemma2-workspace }
+        - name: scripts
+          configMap: { name: medgemma2-models-dl }
