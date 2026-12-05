@@ -1,0 +1,126 @@
+# MedGemma 2 26B-A4B -> Radiance 2.5.0 containers on bigly (issue #184). Steps 3 and 4a of the plan in the
+# medgemma2-quant.yaml header (recipes + tools live in ConfigMap medgemma2-quant-tools there).
+#
+#   medgemma2-convert-bf16  CPU only. The padded checkpoint with NO recipe = an all-bf16 container (~52 GiB). It is
+#                           what the calibration run serves: gemma4 taps the routed gate/up Grams only on layers whose
+#                           gate/up is NOT quantised (arch/gemma4/gemma4.cpp:1835-1840). Too big for one 32 GB R9700,
+#                           so calibration runs TP2 over both cards (next file revision, after the GGUF baselines).
+#   medgemma2-convert-rtn   One R9700. The Q4 encodings round-to-nearest (recipe medgemma2-rtn-bootstrap: gptq with an
+#                           empty calib dir rounds to nearest; stderr says so per weight, the proof it ran uncalibrated).
+#                           Served once to prove the encodings load and answer before spending the calibrated runs.
+#
+# Plan-only (2026-12-05, Job medgemma2-plan): all three recipes pass declare; q4/q5/q6-i8t = 16.17/19.07/21.97 GiB,
+# 8473 weights (7805 quantised, 668 kept). Outputs go to /work/out (chmod 777 by medgemma2-pad). Weights only: no
+# prompt or patient data is written anywhere in /work.
+# The card: bigly's qwen38-27b-radiance is parked for this (user OK 2026-12-05); qwen-image-radiance's card runs the
+# GGUF baselines (apps/medgemma2-llamacpp.yaml). Restore both when #184 testing is done.
+---
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: medgemma2-convert-bf16
+  namespace: default
+spec:
+  ttlSecondsAfterFinished: 86400
+  backoffLimit: 0
+  template:
+    spec:
+      restartPolicy: Never
+      enableServiceLinks: false
+      automountServiceAccountToken: false
+      nodeSelector: { kubernetes.io/hostname: bigly, home-k8s/vendor: amd }
+      tolerations:
+        - { key: dedicated, operator: Equal, value: amd, effect: NoSchedule }
+      containers:
+        - name: convert
+          image: docker.io/stilldeadcode/radiance:2.5.0@sha256:8d34f9aeff9848da8b3bb7a0f5bccc69293bb238c43f9aca82286343834ce30d
+          command: ["/bin/sh", "-c"]
+          args:
+            - |
+              set -eu
+              until [ -f /work/.padded-768-2176 ]; do echo waiting for pad; sleep 60; done
+              O=/work/out/medgemma2-bf16.rad
+              if [ -f /work/out/.done-bf16 ]; then echo "already converted"; ls -l $O; exit 0; fi
+              date -u; df -h /work
+              rad-convert /work/medgemma-2-26b-a4b-it-pad -o $O --max-ctx 8192 -v 2>&1 | tail -60
+              rad-info $O 2>&1 | head -40
+              ls -l $O; df -h /work; date -u
+              touch /work/out/.done-bf16
+          env:
+            - { name: HOME, value: /tmp }
+            - { name: OMP_NUM_THREADS, value: "2" }
+          resources:
+            requests: { cpu: "500m", memory: 2Gi }
+            limits: { cpu: "2", memory: 6Gi }
+          volumeMounts:
+            - { name: work, mountPath: /work }
+            - { name: tmp, mountPath: /tmp }
+      volumes:
+        - name: work
+          persistentVolumeClaim: { claimName: medgemma2-workspace }
+        - name: tmp
+          emptyDir: { sizeLimit: 1Gi }
+---
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: medgemma2-convert-rtn
+  namespace: default
+spec:
+  ttlSecondsAfterFinished: 86400
+  backoffLimit: 0
+  template:
+    spec:
+      restartPolicy: Never
+      schedulerName: hami-scheduler
+      enableServiceLinks: false
+      automountServiceAccountToken: false
+      nodeSelector: { kubernetes.io/hostname: bigly, home-k8s/vendor: amd }
+      tolerations:
+        - { key: dedicated, operator: Equal, value: amd, effect: NoSchedule }
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1000
+        runAsGroup: 1000
+        seccompProfile: { type: RuntimeDefault }
+      containers:
+        - name: convert
+          image: docker.io/stilldeadcode/radiance:2.5.0@sha256:8d34f9aeff9848da8b3bb7a0f5bccc69293bb238c43f9aca82286343834ce30d
+          command: ["/bin/sh", "-c"]
+          args:
+            - |
+              set -eu
+              until [ -f /work/.padded-768-2176 ]; do echo waiting for pad; sleep 60; done
+              O=/work/out/medgemma2-q4-rtn.rad
+              if [ -f /work/out/.done-q4-rtn ]; then echo "already converted"; ls -l $O; exit 0; fi
+              mkdir -p /tmp/calib-empty
+              date -u
+              # the per-weight "no calibration ... rounds it to nearest" lines are expected; count them, keep the rest
+              CALIB=/tmp/calib-empty rad-convert /work/medgemma-2-26b-a4b-it-pad --recipe /tools/medgemma2-rtn-bootstrap.recipe \
+                -o $O --gpus 0 --gpu-workers 1 --max-ctx 131072 --report 30 -v > /tmp/convert.log 2>&1 || { tail -80 /tmp/convert.log; exit 1; }
+              echo "rounds-to-nearest lines: $(grep -c 'rounds it to nearest' /tmp/convert.log || true)"
+              grep -v 'rounds it to nearest' /tmp/convert.log | tail -80
+              rad-info $O 2>&1 | head -40
+              rad-info --recipe $O 2>&1 | head -20
+              ls -l $O; date -u
+              touch /work/out/.done-q4-rtn
+          env:
+            - { name: HOME, value: /tmp }
+            - { name: OMP_NUM_THREADS, value: "3" }
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities: { drop: ["ALL"] }
+          resources:
+            requests: { amd.com/gpu: "1", cpu: "1", memory: 3Gi }
+            limits: { amd.com/gpu: "1", cpu: "3", memory: 8Gi }
+          volumeMounts:
+            - { name: work, mountPath: /work }
+            - { name: tools, mountPath: /tools, readOnly: true }
+            - { name: tmp, mountPath: /tmp }
+      volumes:
+        - name: work
+          persistentVolumeClaim: { claimName: medgemma2-workspace }
+        - name: tools
+          configMap: { name: medgemma2-quant-tools }
+        - name: tmp
+          emptyDir: { sizeLimit: 4Gi }

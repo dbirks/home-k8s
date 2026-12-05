@@ -104,24 +104,26 @@ data:
       # that board, so TP2 lost 2.6x prefill; one card: ~2,900 t/s prefill, ~55 t/s single-stream decode (DFlash2),
       # i8 KV ~284K tokens, max-num-seqs 2 (Radiance queues the rest). Takes the qwen3-8-27b alias while the vLLM
       # engine on the RTX PRO 6000 is parked (its block below is commented; aliases must be unique per machine).
-      - name: qwen38-27b-radiance
-        url: http://qwen38-27b-radiance.default.svc.cluster.local:8000
-        protocols: [openai, anthropic]   # Radiance serves /v1/chat/completions, /v1/responses and /v1/messages
-        concurrency: 1         # dev 1; prod 2 = max-num-seqs
-        models:
-          - alias: qwen3-8-27b
-            model: qwen3.8-27b-iq6r
-            limits:
-              context: 262144
-            # Probed 2026-12-01: reasoning_effort none turns thinking off; low/medium/xhigh think (template default xhigh,
-            # server default set to medium). Anthropic thinking.type=disabled works on /v1/messages. Tool calls + vision OK.
-            reasoning:
-              levels:
-                - none
-                - low
-                - medium
-                - xhigh
-            inputs: [text, image]
+      # PARKED 2026-12-05: both bigly R9700s run MedGemma 2 #184 conversion/calibration/evals (apps/medgemma2-*.yaml).
+      # Restore = uncomment, replicas 1 in apps/qwen38-27b-radiance.yaml.
+      # - name: qwen38-27b-radiance
+      #   url: http://qwen38-27b-radiance.default.svc.cluster.local:8000
+      #   protocols: [openai, anthropic]   # Radiance serves /v1/chat/completions, /v1/responses and /v1/messages
+      #   concurrency: 1         # dev 1; prod 2 = max-num-seqs
+      #   models:
+      #     - alias: qwen3-8-27b
+      #       model: qwen3.8-27b-iq6r
+      #       limits:
+      #         context: 262144
+      #       # Probed 2026-12-01: reasoning_effort none turns thinking off; low/medium/xhigh think (template default xhigh,
+      #       # server default set to medium). Anthropic thinking.type=disabled works on /v1/messages. Tool calls + vision OK.
+      #       reasoning:
+      #         levels:
+      #           - none
+      #           - low
+      #           - medium
+      #           - xhigh
+      #       inputs: [text, image]
       # OpenBMB MiniCPM5-15B-A2.5B (15B / 2.5B-active MoE, Apache-2.0) NVFP4 W4A4 on upstream vLLM nightly, the laptop
       # RTX 5090 (apps/minicpm5-15b-nvfp4-vllm.yaml, #180), 2026-12-03. Native 524,288 context (no RoPE scaling).
       # NVFP4 KV + DSpark k=4: 1.79M-token pool = 14 sessions (prod 12 + dev 2) at ~128K each. Measured: 274 tok/s 1 stream, ~1,000 tok/s at 8;
