@@ -78,7 +78,7 @@ spec:
             - {name: data, mountPath: /data}
       containers:
         - name: app
-          image: ghcr.io/dbirks/personal-medical-agent:main@sha256:9c5b69c869149e6f545a355739f4a8c7d9eba49149e204493fbd1f0f0b1aaa2b # {"$imagepolicy": "flux-system:personal-medical-agent"}
+          image: ghcr.io/dbirks/personal-medical-agent:main@sha256:0a15674f89eaebd9407f0fb5e43b0d5f0eb4535a1942c7c59f44af6047b8140b # {"$imagepolicy": "flux-system:personal-medical-agent"}
           ports:
             - {containerPort: 8765, name: http}
           envFrom:
