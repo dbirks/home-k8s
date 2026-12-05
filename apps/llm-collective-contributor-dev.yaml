@@ -277,15 +277,17 @@ data:
       # 1024x1024 in 3.8 s; two at once run one after the other (7.4 s wall); an edit of a 1024 image returns 2048x2048
       # in ~25 s. Radiance queues rather than 429s, so concurrency is queue depth (dev 1 + prod 3).
       # LICENSE: Qwen Research License (non-commercial) - private Collective use only.
-      - name: qwen-image-radiance
-        url: http://qwen-image-radiance.default.svc.cluster.local:8000
-        protocols: [openai]
-        concurrency: 1
-        models:
-          - alias: qwen-image-2-1-turbo
-            model: qwen-image-2.1-turbo
-            types: [image]
-            inputs: [text, image]
+      # PARKED 2026-12-05: bigly's second R9700 runs MedGemma 2 #184 evals/conversion (apps/medgemma2-*.yaml).
+      # Restore = uncomment, replicas 1 in apps/qwen-image-radiance.yaml, replicas 0 in apps/medgemma2-llamacpp.yaml + -radiance.yaml.
+      # - name: qwen-image-radiance
+      #   url: http://qwen-image-radiance.default.svc.cluster.local:8000
+      #   protocols: [openai]
+      #   concurrency: 1
+      #   models:
+      #     - alias: qwen-image-2-1-turbo
+      #       model: qwen-image-2.1-turbo
+      #       types: [image]
+      #       inputs: [text, image]
 ---
 apiVersion: apps/v1
 kind: Deployment

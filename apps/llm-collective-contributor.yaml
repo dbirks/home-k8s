@@ -149,15 +149,17 @@ data:
       # 1024x1024 in 3.8 s; two at once run one after the other (7.4 s wall); an edit of a 1024 image returns 2048x2048
       # in ~25 s. Radiance queues rather than 429s, so concurrency is queue depth (prod 3 + dev 1).
       # LICENSE: Qwen Research License (non-commercial) - private Collective use only.
-      - name: qwen-image-radiance
-        url: http://qwen-image-radiance.default.svc.cluster.local:8000
-        protocols: [openai]
-        concurrency: 3
-        models:
-          - alias: qwen-image-2-1-turbo
-            model: qwen-image-2.1-turbo
-            types: [image]
-            inputs: [text, image]
+      # PARKED 2026-12-05: bigly's second R9700 runs MedGemma 2 #184 evals/conversion (apps/medgemma2-*.yaml).
+      # Restore = uncomment, replicas 1 in apps/qwen-image-radiance.yaml, replicas 0 in apps/medgemma2-llamacpp.yaml + -radiance.yaml.
+      # - name: qwen-image-radiance
+      #   url: http://qwen-image-radiance.default.svc.cluster.local:8000
+      #   protocols: [openai]
+      #   concurrency: 3
+      #   models:
+      #     - alias: qwen-image-2-1-turbo
+      #       model: qwen-image-2.1-turbo
+      #       types: [image]
+      #       inputs: [text, image]
       # Ripple-65B Preview NVFP4 on stock SGLang 0.5.19 (apps/ripple-65b-sglang.yaml, #168), 2026-11-04, whole card in
       # place of qwen38-27b. Dense 65B, NVFP4 MLPs + BF16 attention, BF16 KV, radix cache, ripple tool + reasoning
       # parsers. No reasoning levels: Ripple's template has no thinking switch (it always thinks). Text only.

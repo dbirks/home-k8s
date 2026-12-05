@@ -52,7 +52,7 @@ metadata:
   namespace: default
   labels: { app.kubernetes.io/name: medgemma2-llamacpp }
 spec:
-  replicas: 0            # PARKED. Free qwen-image-radiance's card first, then scale to 1.
+  replicas: 1            # 2026-12-05: GGUF baselines on the card qwen-image-radiance freed (#184)
   strategy: { type: Recreate }
   selector:
     matchLabels: { app.kubernetes.io/name: medgemma2-llamacpp }

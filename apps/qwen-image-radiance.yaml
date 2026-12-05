@@ -53,7 +53,7 @@ metadata:
   namespace: default
   labels: { app.kubernetes.io/name: qwen-image-radiance }
 spec:
-  replicas: 1   # 2026-12-03: card freed (apps/minicpm5-15b-llamacpp.yaml.hold); weights verified
+  replicas: 0   # PARKED 2026-12-05 for MedGemma 2 #184 (apps/medgemma2-llamacpp.yaml, -radiance.yaml); restore to 1 after
   strategy: { type: Recreate }
   selector:
     matchLabels: { app.kubernetes.io/name: qwen-image-radiance }
