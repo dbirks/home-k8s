@@ -116,7 +116,7 @@ spec:
             - "8"                                # [TASK] 8 concurrent decodes without spec decode (= 32 GDN
                                                  #   state slots if MTP-3 is enabled); [P] ran 1
             - --max-model-len
-            - "262144"                           # [TASK] = our SGLang RUN 6b context (native is 1,048,576)
+            - "131072"                           # RUN C only: with MTP the pool is 2.26 GiB (~180K tokens), 262144 refused at init                           # [TASK] = our SGLang RUN 6b context (native is 1,048,576)
             - --max-num-batched-tokens
             - "8192"                             # [ADAPTED from P] PR used 2048 at 1 seq; drop to 2048 if prefill
                                                  #   scratch OOMs (our SGLang OOMed mid-135K-prefill at 0.93)
