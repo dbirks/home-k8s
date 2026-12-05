@@ -67,8 +67,8 @@
 # RUN 9b: same, but --max-total-tokens 640000 (+27% over 6b) and pod memory limit 26Gi so a cgroup OOM hits the pod,
 #   not the node. Watch node MemAvailable through warmup; grow the cap only if the headroom allows.
 #   9b -> OOMKilled (137) by the 26Gi cgroup during FlashInfer autotune; node survived. Both checkpoints carry the SAME
-#   FP8 PLE (138 tensors, 19.07 GiB), so the extra host RAM is not the PLE: it comes from the modelopt_mixed load/warmup
-#   path. The laptop (31 GiB, ~1.8 GiB spare under 6b) cannot hold it. REVERTED to run 6b (2026-12-05). The Dodogabrie
+#   FP8 PLE (138 tensors, 19.07 GiB), so the extra host RAM is not the PLE (6b also loads as quant=modelopt_mixed): it is the
+#   FP8 dense-layer handling at load/warmup. The laptop (31 GiB, ~1.8 GiB spare under 6b) cannot hold it. REVERTED to run 6b (2026-12-05). The Dodogabrie
 #   copy stays staged at /models/qwen4-35b-a3b-dodo-fp8dense for a bigger-RAM host or a leaner SGLang loader.
 ---
 apiVersion: apps/v1
