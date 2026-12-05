@@ -1,0 +1,1478 @@
+# MedGemma 2 26B-A4B -> native Radiance Q4/Q5/Q6 (issue #184), phase 0/1 on bigly. Workspace: apps/medgemma2-models.yaml.
+# Tools and recipes were written by a pi worker (mg-recipes) from the Radiance v2.5.0 source and reviewed here:
+#   pad_gemma4.py  wraps radiance tools/pad_tp.py --moe-ffn 768 --ff 2176 (experts 704->768, dense 2112->2176, zero pad)
+#                  and adds an element-exact verify + a one-expert padded-vs-unpadded forward check
+#   *.recipe       experts: gptq computed trellis codes=u4|u5|u6 (fwht128); trunk: rotated i8 (shipped i8e lines);
+#                  rtn-bootstrap = the Q4 encodings without calibration (gptq without calib= is round-to-nearest)
+# Derived sizes (not measured): Q4 16.2 / Q5 19.1 / Q6 22.0 GiB; i8 KV 0.72 GiB per 128K session (K-only global layers).
+# Jobs here take NO GPU: medgemma2-pad (CPU), medgemma2-plan (rad-convert --plan-only, CPU first; if declare needs a
+# card it says so and we schedule a window). Weights only - no prompt data, no patient data.
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: medgemma2-quant-tools
+  namespace: default
+data:
+  lint_recipes.py: |
+    #!/usr/bin/env python3
+    """lint_recipes.py — offline syntax/ordering check for the medgemma2 recipes, against the radiance
+    v2.5.0 source (no binary needed): every option key must be in the quantiser's own option table, the
+    trellis rules must satisfy the shape constraints the converter and the decoder enforce, and the
+    rule order must not let a trunk pattern shadow an expert pattern (first match wins,
+    core/format/recipe.h:5-8).
+
+        lint_recipes.py SRC_TREE RECIPE [RECIPE...]
+    """
+    import os
+    import re
+    import sys
+
+
+    G = 128                                    # RAD_SCALE_GROUP, arch/common/rad_linear.h:38
+
+
+    def grid_option_keys(tree):
+        """The keys rtn takes: the LQ_GRID_OPTIONS macro in libquant/lq_quant.h."""
+        t = open(os.path.join(tree, "libquant/lq_quant.h")).read()
+        m = re.search(r"#define LQ_GRID_OPTIONS(.*?)\n\n", t, re.S)
+        body = m.group(1)
+        keys = re.findall(r'\{\s*"([a-z0-9_]+)"\s*,\s*RAD_P_', body)
+        calib = re.findall(r'\{\s*"([a-z0-9_]+)"\s*,\s*RAD_P_', t[t.index("#define LQ_CALIB_OPTION"):])
+        return keys, calib
+
+
+    def gptq_extra_keys(tree):
+        t = open(os.path.join(tree, "libquant/lq_registry.cpp")).read()
+        m = re.search(r"kGptqOptions\[\] = \{(.*?)\n\};", t, re.S)
+        body = m.group(1)
+        keys = re.findall(r'\{\s*"([a-z0-9_]+)"\s*,\s*RAD_P_', body)
+        if "LQ_CALIB_OPTION" in body:                       # the macro expands to { "calib", ... }
+            keys.append("calib")                            # libquant/lq_quant.h:63-67
+        return keys
+
+
+    def recipe_glob(p, n):
+        """Same language as core/format/recipe.cpp:23-35 (`*` any run, dots included, `?` one char);
+        written as plain backtracking here - one backtrack point is enough for the engine, and this is
+        only a checker."""
+        if not p:
+            return not n
+        if p[0] == "*":
+            for k in range(len(n) + 1):
+                if recipe_glob(p[1:], n[k:]):
+                    return True
+            return False
+        if not n or (p[0] != "?" and p[0] != n[0]):
+            return False
+        return recipe_glob(p[1:], n[1:])
+
+
+    def parse(path):
+        """-> [(lineno, pattern, quantiser, {k: v})] in file order; comments and blanks skipped."""
+        out = []
+        for ln, line in enumerate(open(path), 1):
+            line = line.split("#", 1)[0].strip()
+            if not line:
+                continue
+            parts = line.split()
+            if len(parts) < 2:
+                sys.exit(f"{path}:{ln}: a rule is PATTERN QUANTISER key=value ...")
+            pat, q, opts = parts[0], parts[1], parts[2:]
+            d = {}
+            for kv in opts:
+                if "=" not in kv:
+                    sys.exit(f"{path}:{ln}: '{kv}' is not key=value (core/format/recipe.cpp:64-70)")
+                k, v = kv.split("=", 1)
+                if k in d:
+                    sys.exit(f"{path}:{ln}: option '{k}' given twice")
+                d[k] = v
+            out.append((ln, pat, q, d))
+        return out
+
+
+    # the container's logical weight names and extents, per projection, for gemma4 26B-A4B at the
+    # padded widths (arch/gemma4/gemma4.cpp:809-810, :948-974, :1565-1566)
+    NAMES = {
+        "gate_up_exps": ("blk.7.ffn_gate_up_exps.9.weight", 1536, 2816),
+        "down_exps":    ("blk.7.ffn_down_exps.9.weight", 2816, 768),
+        "attn_qkv":     ("blk.7.attn_qkv.weight", 8192, 2816),
+        "attn_q":       ("blk.11.attn_q.weight", 8192, 2816),
+        "attn_k":       ("blk.11.attn_k.weight", 1024, 2816),
+        "attn_output":  ("blk.11.attn_output.weight", 2816, 8192),
+        "ffn_gate_up":  ("blk.7.ffn_gate_up.weight", 4352, 2816),
+        "ffn_down":     ("blk.7.ffn_down.weight", 2816, 2176),
+        "token_embd":   ("token_embd.weight", 262144, 2816),
+    }
+
+
+    def main():
+        tree, files = sys.argv[1], sys.argv[2:]
+        grid, calib = grid_option_keys(tree)
+        extra = gptq_extra_keys(tree)
+        rtn_keys = set(grid) | (set(calib) if False else set())
+        gptq_keys = set(grid) | set(extra)            # extra already holds "calib" (LQ_CALIB_OPTION)
+        bad = 0
+        all_rules = []
+        for f in files:
+            rules = parse(f)
+            all_rules.append((f, rules))
+            for ln, pat, q, d in rules:
+                keys = gptq_keys if q == "gptq" else rtn_keys
+                if q not in ("rtn", "gptq", "cast", "autoround", "awq", "paroquant", "gguf", "bf16x12"):
+                    print(f"{f}:{ln}: unknown quantiser '{q}' (rad-convert --list-quantizers is the "
+                          f"runtime check)"); bad += 1
+                for k in d:
+                    if k not in keys:
+                        print(f"{f}:{ln}: option '{k}' is not in {q}'s option table"); bad += 1
+                for v in d.values():
+                    for m in re.finditer(r"\$[A-Za-z_][A-Za-z_0-9]*|\$\{[A-Za-z_][A-Za-z_0-9]*\}", v):
+                        if os.environ.get(m.group(0).strip("${}")) is None and m.group(0) != "$CALIB":
+                            print(f"{f}:{ln}: {m.group(0)} is not a name this plan exports; an unset "
+                                  f"$NAME is refused at parse (core/format/recipe.cpp:49-60)"); bad += 1
+                if q == "rtn" and "calib" in d:
+                    print(f"{f}:{ln}: rtn takes no calib= (rtn's table is LQ_GRID_OPTIONS only, "
+                          f"libquant/lq_registry.cpp:55)"); bad += 1
+                for name in NAMES:
+                    wn, n_rows, n_cols = NAMES[name]
+                    if not recipe_glob(pat, wn):
+                        continue
+                    expert = "_exps" in name
+                    bits = 0
+                    if "codes" in d:
+                        m = re.fullmatch(r"u([1-8])", d["codes"])
+                        bits = int(m.group(1)) if m else 0
+                    if "tcq" in d:
+                        L = int(d["tcq"])
+                        if not bits or L <= bits or L > 16:
+                            print(f"{f}:{ln}: tcq={L} with codes={d.get('codes')}: needs codes=uK, "
+                                  f"k < L <= 16 (libquant/lq_grid.cpp:433-441)"); bad += 1
+                        T = int(d.get("tcq_rows", 256))
+                        c = (L + bits - 1) // bits if bits else 99
+                        if T < c:
+                            print(f"{f}:{ln}: tcq_rows={T} is below the {c} rows one state needs "
+                                  f"(libquant/lq_grid.cpp:449-456)"); bad += 1
+                        if n_rows % T:
+                            tail = n_rows - (n_rows - 1) // T * T
+                            if tail < c:
+                                print(f"{f}:{ln}: matched '{wn}' [{n_rows},{n_cols}]: its last trellis "
+                                      f"run is {tail} rows < {c} (libquant/lq_gptq.cpp:521-532)"); bad += 1
+                        else:
+                            print(f"{f}:{ln}: OK  '{wn}' [{n_rows}x{n_cols}] trellis u{bits}, "
+                                  f"runs of {T}: {n_rows // T} whole runs")
+                        if d.get("tcq_code") != "mad":
+                            print(f"{f}:{ln}: gemma4's expert reader wants a computed table "
+                                  f"(arch/common/rad_linear.h:1136); tcq_code={d.get('tcq_code')}"); bad += 1
+                        if d.get("block") != "1x*" or d.get("scale") != "f32":
+                            print(f"{f}:{ln}: gemma4's expert trellis wants block=1x* scale=f32 "
+                                  f"(arch/common/rad_linear.h:1139-1143 linear_w8h_rowf)"); bad += 1
+                        if int(d.get("tcq_order", 0)) and (int(d.get("dyn", 0)) or int(d.get("tcq_rb", 0))
+                                                           or "scale2" in d):
+                            print(f"{f}:{ln}: tcq_order=1 with dyn/tcq_rb/scale2 is refused "
+                                  f"(libquant/lq_registry.cpp:204-207)"); bad += 1
+                    elif expert:
+                        if d.get("codes") != "i8" or d.get("transform") != "fwht128":
+                            print(f"{f}:{ln}: a quantised expert must be block fp8, rotated i8 or the "
+                                  f"trellis (arch/gemma4/gemma4.cpp:491-533)"); bad += 1
+                        elif d.get("scale") != "bf16" or d.get("group") != "128":
+                            print(f"{f}:{ln}: rotated i8 experts want group=128 scale=bf16 "
+                                  f"(arch/gemma4/gemma4.cpp:515-522)"); bad += 1
+                    if "transform" in d:
+                        m = re.fullmatch(r"fwht(\d+)", d["transform"])
+                        if not m:
+                            print(f"{f}:{ln}: transform={d['transform']} is not fwhtN"); bad += 1
+                        elif n_cols % int(m.group(1)):
+                            print(f"{f}:{ln}: '{wn}' has {n_cols} columns, not whole "
+                                  f"{d['transform']} blocks (libquant/lq_registry.cpp:34)"); bad += 1
+                        elif n_cols % G:
+                            print(f"{f}:{ln}: '{wn}': {n_cols} columns is not a whole number of "
+                                  f"128-column scale blocks (RAD_SCALE_GROUP)"); bad += 1
+                if not any(recipe_glob(pat, wn) for wn, _, _ in NAMES.values()):
+                    print(f"{f}:{ln}: pattern '{pat}' matches none of the gemma4 logical weights"); bad += 1
+
+        # first match wins: no trunk pattern may answer an expert's name ahead of the expert rule
+        for f, rules in all_rules:
+            for wn, n_rows, n_cols in NAMES.values():
+                first = [(ln, pat, q) for ln, pat, q, _ in rules if recipe_glob(pat, wn)]
+                if not first:
+                    continue
+                want = "exps" if "_exps" in wn else "trunk"
+                got = "exps" if "_exps" in first[0][1] else "trunk"
+                if want != got:
+                    print(f"{f}:{first[0][0]}: '{wn}' is answered by '{first[0][1]}' ({first[0][2]}) "
+                          f"first; a rule for the experts must precede the trunk's"); bad += 1
+        print(f"lint: {len(files)} recipe(s), {sum(len(r) for _, r in all_rules)} rules, "
+              f"{bad} problem(s)")
+        sys.exit(1 if bad else 0)
+
+
+    if __name__ == "__main__":
+        main()
+  medgemma2-q4-i8t.recipe: |
+    # medgemma2-q4-i8t.recipe -- MedGemma 2 26B-A4B (gemma4 arch, google/medgemma-2-26B-A4B-it) with
+    # every routed expert at four bits and the trunk on the rotated int8 grid.
+    #
+    #   REQUIRES THE PADDED CHECKPOINT: experts.moe_intermediate_size 704 -> 768,
+    #   mlp.intermediate_size 2112 -> 2176.  `python3 pad_gemma4.py pad SRC DST` makes it with
+    #   radiance's own tools/pad_tp.py; `pad_gemma4.py verify SRC PADDED` proves the pad.  Without it
+    #   the converter refuses both down projections by name (arch/gemma4/gemma4.cpp:859-868 for the
+    #   experts, :923-930 for the dense arm) and libquant refuses any rotated weight whose columns are
+    #   not whole 128-blocks (libquant/lq_registry.cpp:34).
+    #
+    #   CALIB=/work/calib rad-convert /work/medgemma-2-26b-a4b-it-pad \
+    #       --recipe medgemma2-q4-i8t.recipe -o /work/out/medgemma2-q4-i8t.rad --gpus 0
+    #
+    # WHAT EVERY OPTION HERE IS (each key cited to the option table or the reader that requires it):
+    #   experts   gptq                    the error-feedback loop; needs a calibration Hessian, and
+    #                                     without `calib=` every value falls back to round-to-nearest
+    #                                     (libquant/lq_registry.cpp:60, libquant/lq_quant.h:63-66, libquant/lq_gptq.cpp:232,
+    #                                     libquant/lq_gptq.h:45-46)
+    #     codes=u4                        four-bit unsigned codes; `tcq=16` wants codes=u1..u8 with
+    #                                     k < L <= 16 (libquant/lq_grid.cpp:434-439)
+    #     tcq=16 tcq_code=mad             a tail-biting trellis of 2^16 states whose values are COMPUTED
+    #                                     from the state (bytesum((st*A+B) & 0x3F3F3F3F) - 126), so the
+    #                                     reader carries a `trellis.mad` plane instead of a table
+    #                                     (libquant/lq_quant.h:26-42, libquant/lq_grid.cpp:457-468,
+    #                                     :771-790; arch/common/rad_linear.h:1134-1136)
+    #     tcq_rows=128|256                the rows one trellis run covers: a run holds its seam state in
+    #                                     its last ceil(L/k) codes (libquant/lq_grid.cpp:449-455) and the
+    #                                     decoder takes rows only in whole runs
+    #                                     (libquant/lq_grid.cpp:1220), so this MUST divide the weight's
+    #                                     row count: gate_up 2 x 768 = 1536 = 12 x 128, down 2816 =
+    #                                     22 x 128 = 11 x 256.  128 for gate_up, 256 for down, exactly
+    #                                     as data/recipes/inkling2-mini-iq4r-v4.recipe:71-72 does.
+    #     block=1x* scale=f32             one f32 scale a ROW, plus the 128-column blocks' shared
+    #                                     factors as a `scale.col` view: that pair, and only that pair,
+    #                                     is what gemma4's expert reader accepts
+    #                                     (arch/common/rad_linear.h:1137-1143 linear_w8h_rowf,
+    #                                     libquant/lq_grid.h:145-147 row_scaled, libquant/lq_grid.cpp:788)
+    #     transform=fwht128               rotate each 128 of K by the unnormalised Hadamard; the GEMM
+    #                                     reads the experts' input as rotated int8 written by the
+    #                                     routing norm (arch/gemma4/gemma4.cpp:84-94)
+    #     tcq_gain=1.12 damp=0.01         the block scale's divisor over the table's rms, and the
+    #                                     Hessian's damping (libquant/lq_quant.h:28,
+    #                                     libquant/lq_registry.cpp:61)
+    #     calib=$CALIB                    the directory the ENGINE's calibration tap wrote
+    #                                     ($NAME is read from the environment when the recipe is read,
+    #                                     and an unset name is refused rather than empty:
+    #                                     core/format/recipe.h:11-13, core/format/recipe.cpp:38-61).
+    #                                     Files are gram.r<rank>.<stem>.bin; the stem is the weight's
+    #                                     name with the expert index stripped, which is what gemma4's
+    #                                     tap writes for the pooled expert streams
+    #                                     (libquant/lq_hess.h:33-49, arch/gemma4/gemma4.cpp:2463-2506).
+    #     tcq_order=1                     run GPTQ over the columns by descending input energy, store
+    #                                     them in column order.  Legal ONLY because the grid is one
+    #                                     static scale a row (libquant/lq_registry.cpp:204-207); it is
+    #                                     what every shipped IQR-V4 recipe uses
+    #                                     (data/recipes/q38-27b-iq4r-v4.recipe:16-19).
+    #   gemma4's plugin reads exactly these four expert encodings and names this one in its refusal
+    #   message (arch/gemma4/gemma4.cpp:491-533, with this rule's own spelling at :525-530); one
+    #   encoding and one code width per projection per layer (:537-570), and a model's quantised
+    #   experts are all block-fp8 OR all rotated-against-int8 (rotated i8 and the trellis mix,
+    #   :826-840).  Both arms quantised needs the padded checkpoint (above); :841-846 wants an even
+    #   number of experts per rank, satisfied at tp 1 and 2 (128 experts).
+    #   trunk     the shipped data/recipes/gemma4-26b-a4b-iq8r-v4-i8e.recipe:25-30 spells the six
+    #             trunk lines this way; keep them verbatim.  `attn_qkv` matches only the sliding layers,
+    #             `attn_q`/`attn_k` only the global ones, where attention_k_eq_v means V is the k
+    #             projection before its norm and rotary (arch/gemma4/gemma4.cpp:948-960, :1302-1305).
+    #   everything else -- the tied embedding, the router (proj/scale/per_expert_scale), every norm,
+    #   layer_scalar and the vision tower -- is left to its checkpoint encoding, i.e. bf16, exactly as
+    #   both shipped gemma4 recipes do (gemma4-26b-a4b-df-i8.recipe:18,
+    #   gemma4-26b-a4b-iq8r-v4-i8e.recipe:23; the plugin does not serve an i8 lm_head at all,
+    #   gemma4.cpp:137-139), and an unmatched weight is copied, not quantised (core/format/recipe.h:6-7).
+    #
+    # A container made from THIS recipe holds the experts at 4 bits a code plus the row scale, the
+    # 128-column factors and the computed state table: about 4.18 effective bits over the routed
+    # experts, 12.1 GiB of expert bytes and ~16.2 GiB total with the int8 trunk -- see plan.md for the
+    # arithmetic, and check it with `rad-convert --plan-only --sources` before a long run.
+
+    # --- the routed experts: 4-bit rotated computed trellis, gate|up and down, all 30 layers ---------
+    blk.*.ffn_gate_up_exps.*.weight      gptq codes=u4 tcq=16 tcq_code=mad tcq_rows=128 block=1x* scale=f32 transform=fwht128 tcq_gain=1.12 damp=0.01 calib=$CALIB tcq_order=1
+    blk.*.ffn_down_exps.*.weight         gptq codes=u4 tcq=16 tcq_code=mad tcq_rows=256 block=1x* scale=f32 transform=fwht128 tcq_gain=1.12 damp=0.01 calib=$CALIB tcq_order=1
+
+    # --- the trunk: rotated int8, GPTQ against the same calibration (gemma4-...-i8e.recipe:25-30) ----
+    blk.*.attn_qkv.weight                gptq codes=i8 group=128 scale=bf16 transform=fwht128 clamp=sym rule=search calib=$CALIB
+    blk.*.attn_q.weight                  gptq codes=i8 group=128 scale=bf16 transform=fwht128 clamp=sym rule=search calib=$CALIB
+    blk.*.attn_k.weight                  gptq codes=i8 group=128 scale=bf16 transform=fwht128 clamp=sym rule=search calib=$CALIB
+    blk.*.attn_output.weight             gptq codes=i8 group=128 scale=bf16 transform=fwht128 clamp=sym rule=search calib=$CALIB
+    blk.*.ffn_gate_up.weight             gptq codes=i8 group=128 scale=bf16 transform=fwht128 clamp=sym rule=search calib=$CALIB
+    blk.*.ffn_down.weight                gptq codes=i8 group=128 scale=bf16 transform=fwht128 clamp=sym rule=search calib=$CALIB
+
+    # A bf16-trunk variant (for a quality ceiling at the cost of ~1.5 GiB): delete the six trunk lines
+    # above.  It does NOT fit one card at Q6 with a 128K KV pool; see the size table in plan.md.
+  medgemma2-q5-i8t.recipe: |
+    # medgemma2-q5-i8t.recipe -- MedGemma 2 26B-A4B (gemma4 arch, google/medgemma-2-26B-A4B-it) with
+    # every routed expert at five bits and the trunk on the rotated int8 grid.
+    #
+    #   REQUIRES THE PADDED CHECKPOINT: experts.moe_intermediate_size 704 -> 768,
+    #   mlp.intermediate_size 2112 -> 2176.  `python3 pad_gemma4.py pad SRC DST` makes it with
+    #   radiance's own tools/pad_tp.py; `pad_gemma4.py verify SRC PADDED` proves the pad.  Without it
+    #   the converter refuses both down projections by name (arch/gemma4/gemma4.cpp:859-868 for the
+    #   experts, :923-930 for the dense arm) and libquant refuses any rotated weight whose columns are
+    #   not whole 128-blocks (libquant/lq_registry.cpp:34).
+    #
+    #   CALIB=/work/calib rad-convert /work/medgemma-2-26b-a4b-it-pad \
+    #       --recipe medgemma2-q5-i8t.recipe -o /work/out/medgemma2-q5-i8t.rad --gpus 0
+    #
+    # WHAT EVERY OPTION HERE IS (each key cited to the option table or the reader that requires it):
+    #   experts   gptq                    the error-feedback loop; needs a calibration Hessian, and
+    #                                     without `calib=` every value falls back to round-to-nearest
+    #                                     (libquant/lq_registry.cpp:60, libquant/lq_quant.h:63-66, libquant/lq_gptq.cpp:232,
+    #                                     libquant/lq_gptq.h:45-46)
+    #     codes=u5                        five-bit unsigned codes; `tcq=16` wants codes=u1..u8 with
+    #                                     k < L <= 16 (libquant/lq_grid.cpp:434-439)
+    #     tcq=16 tcq_code=mad             a tail-biting trellis of 2^16 states whose values are COMPUTED
+    #                                     from the state (bytesum((st*A+B) & 0x3F3F3F3F) - 126), so the
+    #                                     reader carries a `trellis.mad` plane instead of a table
+    #                                     (libquant/lq_quant.h:26-42, libquant/lq_grid.cpp:457-468,
+    #                                     :771-790; arch/common/rad_linear.h:1134-1136)
+    #     tcq_rows=128|256                the rows one trellis run covers: a run holds its seam state in
+    #                                     its last ceil(L/k) codes (libquant/lq_grid.cpp:449-455) and the
+    #                                     decoder takes rows only in whole runs
+    #                                     (libquant/lq_grid.cpp:1220), so this MUST divide the weight's
+    #                                     row count: gate_up 2 x 768 = 1536 = 12 x 128, down 2816 =
+    #                                     22 x 128 = 11 x 256.  128 for gate_up, 256 for down, exactly
+    #                                     as data/recipes/inkling2-mini-iq4r-v4.recipe:71-72 does.
+    #     block=1x* scale=f32             one f32 scale a ROW, plus the 128-column blocks' shared
+    #                                     factors as a `scale.col` view: that pair, and only that pair,
+    #                                     is what gemma4's expert reader accepts
+    #                                     (arch/common/rad_linear.h:1137-1143 linear_w8h_rowf,
+    #                                     libquant/lq_grid.h:145-147 row_scaled, libquant/lq_grid.cpp:788)
+    #     transform=fwht128               rotate each 128 of K by the unnormalised Hadamard; the GEMM
+    #                                     reads the experts' input as rotated int8 written by the
+    #                                     routing norm (arch/gemma4/gemma4.cpp:84-94)
+    #     tcq_gain=1.12 damp=0.01         the block scale's divisor over the table's rms, and the
+    #                                     Hessian's damping (libquant/lq_quant.h:28,
+    #                                     libquant/lq_registry.cpp:61)
+    #     calib=$CALIB                    the directory the ENGINE's calibration tap wrote
+    #                                     ($NAME is read from the environment when the recipe is read,
+    #                                     and an unset name is refused rather than empty:
+    #                                     core/format/recipe.h:11-13, core/format/recipe.cpp:38-61).
+    #                                     Files are gram.r<rank>.<stem>.bin; the stem is the weight's
+    #                                     name with the expert index stripped, which is what gemma4's
+    #                                     tap writes for the pooled expert streams
+    #                                     (libquant/lq_hess.h:33-49, arch/gemma4/gemma4.cpp:2463-2506).
+    #     tcq_order=1                     run GPTQ over the columns by descending input energy, store
+    #                                     them in column order.  Legal ONLY because the grid is one
+    #                                     static scale a row (libquant/lq_registry.cpp:204-207); it is
+    #                                     what every shipped IQR-V4 recipe uses
+    #                                     (data/recipes/q38-27b-iq4r-v4.recipe:16-19).
+    #   gemma4's plugin reads exactly these four expert encodings and names this one in its refusal
+    #   message (arch/gemma4/gemma4.cpp:491-533, with this rule's own spelling at :525-530); one
+    #   encoding and one code width per projection per layer (:537-570), and a model's quantised
+    #   experts are all block-fp8 OR all rotated-against-int8 (rotated i8 and the trellis mix,
+    #   :826-840).  Both arms quantised needs the padded checkpoint (above); :841-846 wants an even
+    #   number of experts per rank, satisfied at tp 1 and 2 (128 experts).
+    #   trunk     the shipped data/recipes/gemma4-26b-a4b-iq8r-v4-i8e.recipe:25-30 spells the six
+    #             trunk lines this way; keep them verbatim.  `attn_qkv` matches only the sliding layers,
+    #             `attn_q`/`attn_k` only the global ones, where attention_k_eq_v means V is the k
+    #             projection before its norm and rotary (arch/gemma4/gemma4.cpp:948-960, :1302-1305).
+    #   everything else -- the tied embedding, the router (proj/scale/per_expert_scale), every norm,
+    #   layer_scalar and the vision tower -- is left to its checkpoint encoding, i.e. bf16, exactly as
+    #   both shipped gemma4 recipes do (gemma4-26b-a4b-df-i8.recipe:18,
+    #   gemma4-26b-a4b-iq8r-v4-i8e.recipe:23; the plugin does not serve an i8 lm_head at all,
+    #   gemma4.cpp:137-139), and an unmatched weight is copied, not quantised (core/format/recipe.h:6-7).
+    #
+    # Identical to medgemma2-q4-i8t.recipe in every option except the code width.
+    # A container made from THIS recipe holds the experts at 4 bits a code plus the row scale, the
+    # 128-column factors and the computed state table: about 5.18 effective bits over the routed
+    # experts, 15.0 GiB of expert bytes and ~19.1 GiB total with the int8 trunk -- see plan.md for the
+    # arithmetic, and check it with `rad-convert --plan-only --sources` before a long run.
+
+    # --- the routed experts: four-bit rotated computed trellis, gate|up and down, all 30 layers ---------
+    blk.*.ffn_gate_up_exps.*.weight      gptq codes=u5 tcq=16 tcq_code=mad tcq_rows=128 block=1x* scale=f32 transform=fwht128 tcq_gain=1.12 damp=0.01 calib=$CALIB tcq_order=1
+    blk.*.ffn_down_exps.*.weight         gptq codes=u5 tcq=16 tcq_code=mad tcq_rows=256 block=1x* scale=f32 transform=fwht128 tcq_gain=1.12 damp=0.01 calib=$CALIB tcq_order=1
+
+    # --- the trunk: rotated int8, GPTQ against the same calibration (gemma4-...-i8e.recipe:25-30) ----
+    blk.*.attn_qkv.weight                gptq codes=i8 group=128 scale=bf16 transform=fwht128 clamp=sym rule=search calib=$CALIB
+    blk.*.attn_q.weight                  gptq codes=i8 group=128 scale=bf16 transform=fwht128 clamp=sym rule=search calib=$CALIB
+    blk.*.attn_k.weight                  gptq codes=i8 group=128 scale=bf16 transform=fwht128 clamp=sym rule=search calib=$CALIB
+    blk.*.attn_output.weight             gptq codes=i8 group=128 scale=bf16 transform=fwht128 clamp=sym rule=search calib=$CALIB
+    blk.*.ffn_gate_up.weight             gptq codes=i8 group=128 scale=bf16 transform=fwht128 clamp=sym rule=search calib=$CALIB
+    blk.*.ffn_down.weight                gptq codes=i8 group=128 scale=bf16 transform=fwht128 clamp=sym rule=search calib=$CALIB
+
+    # A bf16-trunk variant (for a quality ceiling at the cost of ~1.5 GiB): delete the six trunk lines
+    # above.  It does NOT fit one card at Q6 with a 128K KV pool; see the size table in plan.md.
+  medgemma2-q6-i8t.recipe: |
+    # medgemma2-q6-i8t.recipe -- MedGemma 2 26B-A4B (gemma4 arch, google/medgemma-2-26B-A4B-it) with
+    # every routed expert at six bits and the trunk on the rotated int8 grid.
+    #
+    #   REQUIRES THE PADDED CHECKPOINT: experts.moe_intermediate_size 704 -> 768,
+    #   mlp.intermediate_size 2112 -> 2176.  `python3 pad_gemma4.py pad SRC DST` makes it with
+    #   radiance's own tools/pad_tp.py; `pad_gemma4.py verify SRC PADDED` proves the pad.  Without it
+    #   the converter refuses both down projections by name (arch/gemma4/gemma4.cpp:859-868 for the
+    #   experts, :923-930 for the dense arm) and libquant refuses any rotated weight whose columns are
+    #   not whole 128-blocks (libquant/lq_registry.cpp:34).
+    #
+    #   CALIB=/work/calib rad-convert /work/medgemma-2-26b-a4b-it-pad \
+    #       --recipe medgemma2-q6-i8t.recipe -o /work/out/medgemma2-q6-i8t.rad --gpus 0
+    #
+    # WHAT EVERY OPTION HERE IS (each key cited to the option table or the reader that requires it):
+    #   experts   gptq                    the error-feedback loop; needs a calibration Hessian, and
+    #                                     without `calib=` every value falls back to round-to-nearest
+    #                                     (libquant/lq_registry.cpp:60, libquant/lq_quant.h:63-66, libquant/lq_gptq.cpp:232,
+    #                                     libquant/lq_gptq.h:45-46)
+    #     codes=u6                        six-bit unsigned codes; `tcq=16` wants codes=u1..u8 with
+    #                                     k < L <= 16 (libquant/lq_grid.cpp:434-439)
+    #     tcq=16 tcq_code=mad             a tail-biting trellis of 2^16 states whose values are COMPUTED
+    #                                     from the state (bytesum((st*A+B) & 0x3F3F3F3F) - 126), so the
+    #                                     reader carries a `trellis.mad` plane instead of a table
+    #                                     (libquant/lq_quant.h:26-42, libquant/lq_grid.cpp:457-468,
+    #                                     :771-790; arch/common/rad_linear.h:1134-1136)
+    #     tcq_rows=128|256                the rows one trellis run covers: a run holds its seam state in
+    #                                     its last ceil(L/k) codes (libquant/lq_grid.cpp:449-455) and the
+    #                                     decoder takes rows only in whole runs
+    #                                     (libquant/lq_grid.cpp:1220), so this MUST divide the weight's
+    #                                     row count: gate_up 2 x 768 = 1536 = 12 x 128, down 2816 =
+    #                                     22 x 128 = 11 x 256.  128 for gate_up, 256 for down, exactly
+    #                                     as data/recipes/inkling2-mini-iq4r-v4.recipe:71-72 does.
+    #     block=1x* scale=f32             one f32 scale a ROW, plus the 128-column blocks' shared
+    #                                     factors as a `scale.col` view: that pair, and only that pair,
+    #                                     is what gemma4's expert reader accepts
+    #                                     (arch/common/rad_linear.h:1137-1143 linear_w8h_rowf,
+    #                                     libquant/lq_grid.h:145-147 row_scaled, libquant/lq_grid.cpp:788)
+    #     transform=fwht128               rotate each 128 of K by the unnormalised Hadamard; the GEMM
+    #                                     reads the experts' input as rotated int8 written by the
+    #                                     routing norm (arch/gemma4/gemma4.cpp:84-94)
+    #     tcq_gain=1.12 damp=0.01         the block scale's divisor over the table's rms, and the
+    #                                     Hessian's damping (libquant/lq_quant.h:28,
+    #                                     libquant/lq_registry.cpp:61)
+    #     calib=$CALIB                    the directory the ENGINE's calibration tap wrote
+    #                                     ($NAME is read from the environment when the recipe is read,
+    #                                     and an unset name is refused rather than empty:
+    #                                     core/format/recipe.h:11-13, core/format/recipe.cpp:38-61).
+    #                                     Files are gram.r<rank>.<stem>.bin; the stem is the weight's
+    #                                     name with the expert index stripped, which is what gemma4's
+    #                                     tap writes for the pooled expert streams
+    #                                     (libquant/lq_hess.h:33-49, arch/gemma4/gemma4.cpp:2463-2506).
+    #     tcq_order=1                     run GPTQ over the columns by descending input energy, store
+    #                                     them in column order.  Legal ONLY because the grid is one
+    #                                     static scale a row (libquant/lq_registry.cpp:204-207); it is
+    #                                     what every shipped IQR-V4 recipe uses
+    #                                     (data/recipes/q38-27b-iq4r-v4.recipe:16-19).
+    #   gemma4's plugin reads exactly these four expert encodings and names this one in its refusal
+    #   message (arch/gemma4/gemma4.cpp:491-533, with this rule's own spelling at :525-530); one
+    #   encoding and one code width per projection per layer (:537-570), and a model's quantised
+    #   experts are all block-fp8 OR all rotated-against-int8 (rotated i8 and the trellis mix,
+    #   :826-840).  Both arms quantised needs the padded checkpoint (above); :841-846 wants an even
+    #   number of experts per rank, satisfied at tp 1 and 2 (128 experts).
+    #   trunk     the shipped data/recipes/gemma4-26b-a4b-iq8r-v4-i8e.recipe:25-30 spells the six
+    #             trunk lines this way; keep them verbatim.  `attn_qkv` matches only the sliding layers,
+    #             `attn_q`/`attn_k` only the global ones, where attention_k_eq_v means V is the k
+    #             projection before its norm and rotary (arch/gemma4/gemma4.cpp:948-960, :1302-1305).
+    #   everything else -- the tied embedding, the router (proj/scale/per_expert_scale), every norm,
+    #   layer_scalar and the vision tower -- is left to its checkpoint encoding, i.e. bf16, exactly as
+    #   both shipped gemma4 recipes do (gemma4-26b-a4b-df-i8.recipe:18,
+    #   gemma4-26b-a4b-iq8r-v4-i8e.recipe:23; the plugin does not serve an i8 lm_head at all,
+    #   gemma4.cpp:137-139), and an unmatched weight is copied, not quantised (core/format/recipe.h:6-7).
+    #
+    # Identical to medgemma2-q4-i8t.recipe in every option except the code width.
+    # A container made from THIS recipe holds the experts at 4 bits a code plus the row scale, the
+    # 128-column factors and the computed state table: about 6.18 effective bits over the routed
+    # experts, 17.9 GiB of expert bytes and ~22.0 GiB total with the int8 trunk -- see plan.md for the
+    # arithmetic, and check it with `rad-convert --plan-only --sources` before a long run.
+
+    # --- the routed experts: six-bit rotated computed trellis, gate|up and down, all 30 layers ---------
+    blk.*.ffn_gate_up_exps.*.weight      gptq codes=u6 tcq=16 tcq_code=mad tcq_rows=128 block=1x* scale=f32 transform=fwht128 tcq_gain=1.12 damp=0.01 calib=$CALIB tcq_order=1
+    blk.*.ffn_down_exps.*.weight         gptq codes=u6 tcq=16 tcq_code=mad tcq_rows=256 block=1x* scale=f32 transform=fwht128 tcq_gain=1.12 damp=0.01 calib=$CALIB tcq_order=1
+
+    # --- the trunk: rotated int8, GPTQ against the same calibration (gemma4-...-i8e.recipe:25-30) ----
+    blk.*.attn_qkv.weight                gptq codes=i8 group=128 scale=bf16 transform=fwht128 clamp=sym rule=search calib=$CALIB
+    blk.*.attn_q.weight                  gptq codes=i8 group=128 scale=bf16 transform=fwht128 clamp=sym rule=search calib=$CALIB
+    blk.*.attn_k.weight                  gptq codes=i8 group=128 scale=bf16 transform=fwht128 clamp=sym rule=search calib=$CALIB
+    blk.*.attn_output.weight             gptq codes=i8 group=128 scale=bf16 transform=fwht128 clamp=sym rule=search calib=$CALIB
+    blk.*.ffn_gate_up.weight             gptq codes=i8 group=128 scale=bf16 transform=fwht128 clamp=sym rule=search calib=$CALIB
+    blk.*.ffn_down.weight                gptq codes=i8 group=128 scale=bf16 transform=fwht128 clamp=sym rule=search calib=$CALIB
+
+    # A bf16-trunk variant (for a quality ceiling at the cost of ~1.5 GiB): delete the six trunk lines
+    # above.  It does NOT fit one card at Q6 with a 128K KV pool; see the size table in plan.md.
+  medgemma2-rtn-bootstrap.recipe: |
+    # medgemma2-rtn-bootstrap.recipe -- MedGemma 2 26B-A4B at the SAME encodings as
+    # medgemma2-q4-i8t.recipe but with NO calibration: the first thing to convert, the first thing to
+    # load, and the container whose numbers the calibrated run is compared against.
+    #
+    #   CALIB=/work/calib-empty rad-convert /work/medgemma-2-26b-a4b-it-pad \
+    #       --recipe medgemma2-rtn-bootstrap.recipe -o /work/out/medgemma2-q4-rtn.rad --gpus 0
+    #
+    # Why it works and what it costs:
+    #   - `gptq` with no `calib=` option is round-to-nearest, exactly: "without one, or for a weight it
+    #     holds nothing for, every value is rounded to nearest" (libquant/lq_registry.cpp:60, the
+    #     LQ_CALIB_OPTION help text), gptq_factor returns no Hessian for a null/empty directory
+    #     (libquant/lq_gptq.cpp:232), and gptq_quantise with `u` null "is byte-identical to grid_rtn"
+    #     (libquant/lq_gptq.h:45-46).
+    #   - The ENCODINGS are identical to the Q4 recipe's, so the container exercises the same plugin
+    #     dispatch (arch/gemma4/gemma4.cpp:491-533 expert_format), the same trellis views (:1517-1519,
+    #     :1551-1560) and the same kernels, and it loads on the same serve config.  Only the code VALUES
+    #     differ, so it is the right control for a KL A/B.
+    #   - `tcq_order=1` is still legal without a Hessian: with no recording, "its columns stay in their
+    #     own" order (libquant/lq_registry.cpp:183-190) and the run is the identity permutation.
+    #   - The trellis grid itself is unchanged (codes=u4 tcq=16 tcq_code=mad tcq_rows=128/256
+    #     block=1x* scale=f32 transform=fwht128 tcq_gain=1.12), see medgemma2-q4-i8t.recipe's header for
+    #     why each one is the spelling the plugin reads.
+    #   - Still needs the PADDED checkpoint: libquant refuses a rotated weight whose columns are not
+    #     whole 128-blocks (libquant/lq_registry.cpp:34) and the plugin refuses the 704- and 2112-wide
+    #     down projections by name (arch/gemma4/gemma4.cpp:859-868, :923-930).
+    #
+    # What this recipe is NOT: it is not the calibration bootstrap.  gemma4's Gram tap declares the
+    # routed gate/up tap only on a layer whose gate/up is NOT quantised -- "calibration serves the bf16
+    # model, where b_hx is written, so a quantised graph simply carries no gate/up tap"
+    # (arch/gemma4/gemma4.cpp:1835-1840) -- so to RECORD the experts' Hessians you serve a bf16
+    # container instead: rad-convert with no --recipe at all copies every weight as the checkpoint
+    # ships it (core/format/recipe.h:6-7; docs/MOE-W4.md:231-235 does exactly this for Flash-Next, and
+    # docs/MOE-W4.md:221-230 explains why a bootstrap container is a legitimate second moment).  That
+    # container is ~51 GiB and is served with weights-disk-tier: true.  The down-expert tap has no such
+    # condition (:1841-1844), so this recipe's container still records the experts' intermediate Grams.
+
+    # --- the routed experts: 4-bit rotated computed trellis, uncalibrated (round to nearest) ---------
+    blk.*.ffn_gate_up_exps.*.weight      gptq codes=u4 tcq=16 tcq_code=mad tcq_rows=128 block=1x* scale=f32 transform=fwht128 tcq_gain=1.12 damp=0.01 tcq_order=1
+    blk.*.ffn_down_exps.*.weight         gptq codes=u4 tcq=16 tcq_code=mad tcq_rows=256 block=1x* scale=f32 transform=fwht128 tcq_gain=1.12 damp=0.01 tcq_order=1
+
+    # --- the trunk: rotated int8 by round-to-nearest with a scale search ------------------------------
+    blk.*.attn_qkv.weight                rtn codes=i8 group=128 scale=bf16 transform=fwht128 clamp=sym rule=search
+    blk.*.attn_q.weight                  rtn codes=i8 group=128 scale=bf16 transform=fwht128 clamp=sym rule=search
+    blk.*.attn_k.weight                  rtn codes=i8 group=128 scale=bf16 transform=fwht128 clamp=sym rule=search
+    blk.*.attn_output.weight             rtn codes=i8 group=128 scale=bf16 transform=fwht128 clamp=sym rule=search
+    blk.*.ffn_gate_up.weight             rtn codes=i8 group=128 scale=bf16 transform=fwht128 clamp=sym rule=search
+    blk.*.ffn_down.weight                rtn codes=i8 group=128 scale=bf16 transform=fwht128 clamp=sym rule=search
+  pad_gemma4.py: |
+    #!/usr/bin/env python3
+    """pad_gemma4.py — pad a Gemma 4 / MedGemma 2 26B-A4B HF checkpoint to the widths radiance's
+    gemma4 plugin needs in order to serve its routed experts and its dense arm as rotated weights, and
+    prove that the pad changed nothing but zeros.
+
+    WHY A PAD AT ALL (radiance v2.5.0 source; every citation is that tag's file:line)
+      A rotated weight (libquant `transform=fwht128`, so every rotated-i8 / computed-trellis form) is
+      read in whole 128-column scale blocks (RAD_SCALE_GROUP = 128, arch/common/rad_linear.h:38) and
+      the grouped expert GEMM contracts the experts' K the same way:
+        experts.down_proj  [128, 2816, 704]  K = 704  = 5.5 x 128  -> refused by name, gemma4.cpp:859-868
+        mlp.down_proj      [2816, 2112]      K = 2112 = 16.5 x 128 -> refused by name, gemma4.cpp:923-930
+        experts.gate_up_proj [128, 1408, 2816] K = 2816 = 22 x 128 -> fine UNPADDED (N = 1408 = 11 x 128
+                                                       is whole 64-row tiles too, gemma4.cpp:852-857)
+        (libquant separately refuses ANY fwhtN weight whose columns are not whole N-blocks:
+         libquant/lq_registry.cpp:34 `if (g->fwht && w->cols % g->fwht) return RAD_E_SHAPE`)
+      The prescribed fix is a padded checkpoint — zero rows of gate and up (gelu-tanh(0) * 0 = 0), zero
+      columns of down — which leaves the computed function exactly unchanged (gemma4.cpp:77-81,
+      :128-131, and both refusal messages say it). Widths: experts 704 -> 768, dense arm 2112 -> 2176.
+      The shipped int8-everywhere recipe states the trunk half of that requirement
+      (data/recipes/gemma4-26b-a4b-iq8r-v4-i8e.recipe:3 "Requires a checkpoint with the trunk padded to
+      2176", :5 passing `gemma-4-26B-A4B-it-pad2176`), and its own experts' down projection stays bf16
+      precisely because upstream did not pad it (:12-13, :31).
+
+    THIS SCRIPT IS A WRAPPER — radiance already ships the pad
+      tools/pad_tp.py does exactly this job: `--moe-ffn` pads gemma4's stacked 3-D expert tensors,
+      splitting the fused gate|up axis into its two blocks and zero-padding each
+      (tools/pad_tp.py:155-162, via the segment padder at :134-141), `--ff` pads the dense arm
+      (:153-154), it rewrites text_config.moe_intermediate_size / intermediate_size (:228-229), records
+      provenance in the padded config.json as `_tp_padding` (:231-233), streams ONE tensor at a time
+      through its own minimal safetensors reader (:33-59: header + np.memmap + np.frombuffer, so no
+      `safetensors` package and no state_dict — that matters on bigly's 15 GiB), and `--sparse` writes
+      only the padded tensors into new shards named to sort first and reflinks/hardlinks the rest
+      (:105-109, :212-223; the shadowing works because core/format/checkpoint.cpp keeps the FIRST
+      tensor of a name when it lists shards by name order). bf16 is carried as raw uint16 — no
+      arithmetic happens in the pad.
+      tools/pad_verify.py is NOT sufficient for gemma4: it checks attention, dense-mlp and GDN tensors
+      (:69-83) and has NO case for `experts.gate_up_proj` / `experts.down_proj`, so a padded expert
+      tensor falls through to its "CHANGED but should be untouched" branch (:84-89) and it exits 1.
+      `verify` below closes that gap (element-exact, 3-D aware, both expert tensors and the dense arm)
+      and adds a numeric forward-equivalence test of one real expert.
+
+    usage
+        pad_gemma4.py pad       SRC DST [--pad-moe 768] [--pad-ff 2176] [--sparse] [--pad-tp PATH] [--dry-run]
+        pad_gemma4.py verify    SRC PADDED            # exactness of every tensor + one-expert forward
+        pad_gemma4.py inventory SRC [--widths 4,5,6]  # headers only: per-role bytes, per-variant size
+
+    `--pad-tp PATH` (or $PAD_TP) points at radiance's tools/pad_tp.py; in the container that is
+    /opt/radiance/tools/pad_tp.py if the image ships tools/, else a copy of the file from the tag.
+    """
+
+    import argparse
+    import json
+    import os
+    import re
+    import struct
+    import sys
+
+    import numpy as np
+
+    MOE_GU = re.compile(r"experts\.gate_up_proj$")
+    MOE_DN = re.compile(r"experts\.down_proj$")
+    DENSE_GU = re.compile(r"mlp\.(gate|up)_proj\.weight$")
+    DENSE_DN = re.compile(r"mlp\.down_proj\.weight$")
+    DT = {"BF16": (np.uint16, 2), "F16": (np.float16, 2), "F32": (np.float32, 4),
+          "I64": (np.int64, 8), "I32": (np.int32, 4), "U8": (np.uint8, 1), "I8": (np.int8, 1),
+          "U16": (np.uint16, 2), "I16": (np.int16, 2), "U32": (np.uint32, 4), "BOOL": (np.bool_, 1),
+          "F8_E4M3": (np.uint8, 1), "F8_E5M2": (np.uint8, 1)}
+    GIB = 1024 ** 3
+
+
+    # --------------------------------------------------------------------------- config helpers
+    def text_cfg(cfg):
+        return cfg.get("text_config", cfg)
+
+
+    def dims(cfg):
+        """-> dict of the gemma4 text dims the plugin reads (gemma4.cpp:633-736)."""
+        t = text_cfg(cfg)
+        return dict(ffe=t.get("moe_intermediate_size", 0), ff=t.get("intermediate_size", 0),
+                    hidden=t.get("hidden_size", 0), n_expert=t.get("num_experts", 0),
+                    top_k=t.get("top_k_experts", 0), n_layer=t.get("num_hidden_layers", 0),
+                    vocab=t.get("vocab_size", 0), nh=t.get("num_attention_heads", 0),
+                    nkv=t.get("num_key_value_heads", 0), hd=t.get("head_dim", 0),
+                    nkv_f=t.get("num_global_key_value_heads", 0), hd_f=t.get("global_head_dim", 0),
+                    layer_types=t.get("layer_types", []))
+
+
+    # --------------------------------------------------------------------------- safetensors, headers/one tensor
+    _HDRLEN = {}
+
+
+    def hdr_len(path):
+        if path not in _HDRLEN:
+            with open(path, "rb") as f:
+                _HDRLEN[path] = 8 + struct.unpack("<Q", f.read(8))[0]
+        return _HDRLEN[path]
+
+
+    def read_header(path):
+        with open(path, "rb") as f:
+            n = struct.unpack("<Q", f.read(8))[0]
+            h = json.loads(f.read(n))
+        h.pop("__metadata__", None)
+        return h
+
+
+    def shard_files(d):
+        ip = os.path.join(d, "model.safetensors.index.json")
+        if os.path.exists(ip):
+            return sorted(set(json.load(open(ip))["weight_map"].values()))
+        return sorted(f for f in os.listdir(d) if f.endswith(".safetensors"))
+
+
+    def headers(d):
+        """-> {name: (shard header, shard path)}; reads EVERY SHARD HEADER and no tensor data."""
+        out = {}
+        for fn in shard_files(d):
+            p = os.path.join(d, fn)
+            for k in read_header(p):
+                out.setdefault(k, (None, p))            # header object filled lazily below
+        # keep one header dict per file, shared by its tensors
+        byfile = {os.path.basename(p): read_header(p) for _, p in out.values()}
+        return {k: (byfile[os.path.basename(p)], p) for k, (h, p) in out.items()}
+
+
+    def tensor(hdr, path, name):
+        """-> one tensor as an ndarray (bf16 arrives as raw uint16), through a memmap view."""
+        m = hdr[name]
+        a, b = m["data_offsets"]
+        dt, _ = DT[m["dtype"]]
+        data = np.memmap(path, dtype=np.uint8, mode="r", offset=hdr_len(path))
+        return np.frombuffer(data[a:b], dtype=dt).reshape(m["shape"])
+
+
+    def f32_of(x):
+        """uint16-held bf16 -> float32 without rounding (the stored low 16 bits are zero)."""
+        if x.dtype == np.uint16:
+            return ((x.astype(np.uint32) << 16).view(np.float32)).astype(np.float32)
+        return x.astype(np.float32)
+
+
+    def gelu_tanh(x):
+        """transformers' gelu_pytorch_tanh, what both gemma4 arms use (gemma4.cpp:18, :22)."""
+        return 0.5 * x * (1.0 + np.tanh(np.sqrt(2.0 / np.pi) * (x + 0.044715 * x ** 3)))
+
+
+    # --------------------------------------------------------------------------- pad
+    def find_pad_tp(explicit):
+        for c in (explicit, os.environ.get("PAD_TP"), "/opt/radiance/tools/pad_tp.py",
+                  "/usr/local/lib/radiance/tools/pad_tp.py",
+                  os.path.join(os.path.dirname(os.path.abspath(__file__)), "pad_tp.py")):
+            if c and os.path.exists(c):
+                return c
+        sys.exit("pad_gemma4.py: cannot find radiance's tools/pad_tp.py. Give --pad-tp PATH or set "
+                 "PAD_TP (it is a tool in the source tag, not on PATH in the runtime image).")
+
+
+    def cmd_pad(a):
+        cfg = json.load(open(os.path.join(a.src, "config.json")))
+        d = dims(cfg)
+        if not d["ffe"]:
+            sys.exit("pad_gemma4.py: no text_config.moe_intermediate_size — not a gemma4 MoE checkpoint")
+        print(f"{a.src}: moe_intermediate {d['ffe']}, dense intermediate {d['ff']}, "
+              f"hidden {d['hidden']}, {d['n_expert']} experts top-{d['top_k']}, {d['n_layer']} layers")
+        for nm, want, have in (("--pad-moe", a.pad_moe, d["ffe"]), ("--pad-ff", a.pad_ff, d["ff"])):
+            if want % 128:
+                sys.exit(f"pad_gemma4.py: {nm} {want} is not a multiple of 128 (RAD_SCALE_GROUP)")
+            if want < have:
+                sys.exit(f"pad_gemma4.py: {nm} {want} is smaller than the checkpoint's {have}")
+
+        # Prove the header shapes agree with the config before moving 50 GB.
+        h = headers(a.src)
+        shown = 0
+        for name in sorted(h):
+            hh, p = h[name]
+            if MOE_GU.search(name):
+                s = hh[name]["shape"]
+                if len(s) != 3 or s[1] != 2 * d["ffe"] or s[0] != d["n_expert"]:
+                    sys.exit(f"pad_gemma4.py: {name} is {s}, expected [{d['n_expert']}, "
+                             f"{2 * d['ffe']}, hidden] (tools/pad_tp.py:160-161 asserts 2 * "
+                             f"moe_intermediate_size the same way)")
+                print(f"  {name}: {s} {hh[name]['dtype']} -> [{s[0]}, {2 * a.pad_moe}, {s[2]}]")
+                shown += 1
+            elif DENSE_DN.search(name) and a.pad_ff != d["ff"]:
+                s = hh[name]["shape"]
+                if s[1] != d["ff"]:
+                    sys.exit(f"pad_gemma4.py: {name} is {s}, disagrees with intermediate_size {d['ff']}")
+                print(f"  {name}: {s} -> ({s[0]}, {a.pad_ff})")
+                shown += 1
+        if not shown:
+            sys.exit("pad_gemma4.py: found no experts.gate_up_proj / mlp.down_proj tensor to pad")
+
+        argv = [find_pad_tp(a.pad_tp), a.src, a.dst]
+        if a.pad_moe != d["ffe"]:
+            argv += ["--moe-ffn", str(a.pad_moe)]
+        if a.pad_ff != d["ff"]:
+            argv += ["--ff", str(a.pad_ff)]
+        if a.sparse:
+            argv += ["--sparse"]
+        print("running:", " ".join(argv), flush=True)
+        if a.dry_run:
+            print("(--dry-run: nothing written)")
+            return
+        import runpy
+        old, sys.argv = sys.argv, argv
+        try:
+            runpy.run_path(argv[0], run_name="__main__")     # one tensor live at a time
+        finally:
+            sys.argv = old
+        print(f"next:  pad_gemma4.py verify {a.src} {a.dst} --pad-tp {argv[0]}")
+
+
+    # --------------------------------------------------------------------------- verify
+    def check_moe_gu(x, y, pad):
+        """[E, 2*ffe, H] -> [E, 2*pad, H]: the fused axis is [gate real | gate zeros][up real | up
+        zeros] — each HALF of length ffe grows to a half of length `pad` (tools/pad_tp.py:134-141 and
+        :155-162)."""
+        if x.ndim != 3 or y.ndim != 3 or y.shape[0] != x.shape[0] or y.shape[2] != x.shape[2]:
+            return False
+        half_s, half_p = x.shape[1] // 2, y.shape[1] // 2
+        if x.shape[1] != 2 * half_s or y.shape[1] != 2 * half_p or half_p != pad:
+            return False
+        for q in (0, 1):                                   # the gate block, then the up block
+            xs = x[:, q * half_s:(q + 1) * half_s, :]
+            ys = y[:, q * half_p:q * half_p + half_s, :]             # the real rows come first
+            zr = y[:, q * half_p + half_s:(q + 1) * half_p, :]       # then the new, zero ones
+            if zr.any() or not np.array_equal(ys, xs):
+                return False
+        return True
+
+
+    def check_moe_dn(x, y, pad):
+        """[E, H, ffe] -> [E, H, pad] with zero COLUMNS on the last (input/K) axis."""
+        if x.ndim != 3 or y.ndim != 3 or y.shape[:2] != x.shape[:2] or y.shape[2] != pad:
+            return False
+        return bool(np.array_equal(y[:, :, :x.shape[2]], x) and not y[:, :, x.shape[2]:].any())
+
+
+    def check_pad_rows(x, y, pad):
+        return (y.shape[0] == pad and y.shape[1] == x.shape[1]
+                and np.array_equal(y[:x.shape[0]], x) and not y[x.shape[0]:].any())
+
+
+    def check_pad_cols(x, y, pad):
+        return (y.shape[1] == pad and y.shape[0] == x.shape[0]
+                and np.array_equal(y[:, :x.shape[1]], x) and not y[:, x.shape[1]:].any())
+
+
+    def expert_forward(gu, dn, split, x):
+        """One expert's arm: x [T,H] @ gate|up -> gelu_tanh(gate)*up -> @ down^T. bf16 in, f32 out."""
+        gu = f32_of(gu).astype(np.float64)
+        dn = f32_of(dn).astype(np.float64)
+        xx = f32_of(x).astype(np.float64)
+        act = xx @ gu.T
+        out = gelu_tanh(act[:, :split]) * act[:, split:]
+        return out @ dn.T
+
+
+    def cmd_verify(a):
+        cfg_s = json.load(open(os.path.join(a.src, "config.json")))
+        cfg_p = json.load(open(os.path.join(a.dst, "config.json")))
+        ds, dp = dims(cfg_s), dims(cfg_p)
+        tp = cfg_p.get("_tp_padding")
+        if not tp:
+            sys.exit("pad_gemma4.py: the padded config.json carries no _tp_padding, so tools/pad_tp.py "
+                     "did not write it")
+        print(f"moe_intermediate {ds['ffe']} -> {dp['ffe']}, intermediate {ds['ff']} -> {dp['ff']}, "
+              f"_tp_padding{{zero_weights}}={tp['zero_weights']}, dummies={tp['dummies']}, "
+              f"sparse={tp.get('sparse')}")
+        if dp["ffe"] % 128 or dp["ff"] % 128:
+            sys.exit("the padded widths are not multiples of 128")
+
+        S, P = headers(a.src), headers(a.dst)
+        bad = 0
+        missing = sorted(set(S) - set(P)); extra = sorted(set(P) - set(S))
+        if missing:
+            print("MISSING in padded:", missing[:5]); bad += 1
+        if extra:
+            print("EXTRA tensors in padded:", extra[:5]); bad += 1
+
+        n_pad = n_same = 0
+        zero_bytes = 0
+        fwd = []
+        gu_name = dn_name = None
+        for name in sorted(S):
+            if name not in P:
+                continue
+            hs, ps = S[name]; hp, pp = P[name]
+            if hs[name]["dtype"] != hp[name]["dtype"]:
+                print("dtype changed:", name); bad += 1; continue
+            x = tensor(hs, ps, name); y = tensor(hp, pp, name)
+            ok = None
+            if MOE_GU.search(name):
+                ok = check_moe_gu(x, y, dp["ffe"]); gu_name = gu_name or (name, hs, ps, hp, pp)
+            elif MOE_DN.search(name):
+                ok = check_moe_dn(x, y, dp["ffe"]); dn_name = dn_name or (name, hs, ps, hp, pp)
+            elif DENSE_GU.search(name) and dp["ff"] != ds["ff"]:
+                ok = check_pad_rows(x, y, dp["ff"])
+            elif DENSE_DN.search(name) and dp["ff"] != ds["ff"]:
+                ok = check_pad_cols(x, y, dp["ff"])
+            if ok is None:                                    # must be byte-identical
+                same = x.shape == y.shape and np.array_equal(x, y)
+                n_same += 1
+                if not same:
+                    print("CHANGED but nothing here should change:", name, x.shape, "->", y.shape)
+                    bad += 1
+            else:
+                n_pad += 1
+                zero_bytes += y.nbytes - x.nbytes
+                if not ok:
+                    print("PAD MISMATCH:", name, x.shape, "->", y.shape)
+                    bad += 1
+            del x, y
+
+        # The numeric half: one real expert, padded vs unpadded, on random input.  Skipped once the
+        # element checks have already failed, because the tensors are then not the shapes it expects.
+        if gu_name and dn_name and not bad and not os.environ.get("PAD_GEMMA4_NO_FWD"):
+            e = int(a.expert)
+            _, hgu, pgu, hpgu, ppgu = gu_name
+            _, hdn, pdn, hpdn, ppdn = dn_name
+            n_exp = int(tensor(hgu, pgu, gu_name[0]).shape[0])
+            if e >= n_exp:
+                print(f"note: --expert {e} is past this checkpoint's {n_exp} experts; using {n_exp - 1}")
+                e = n_exp - 1
+            sgu = tensor(hgu, pgu, gu_name[0])[e]
+            sdn = tensor(hdn, pdn, dn_name[0])[e]
+            pgu_t = tensor(hpgu, ppgu, gu_name[0])[e]
+            pdn_t = tensor(hpdn, ppdn, dn_name[0])[e]
+            T, H = 8, sgu.shape[1]
+            rng = np.random.default_rng(20261205)
+            x = ((rng.standard_normal((T, H)) * 0.5).astype(np.float32).view(np.uint32) >> 16) \
+                .astype(np.uint16)                       # bf16 keeps the TOP 16 bits of a float32
+            ref = expert_forward(sgu, sdn, ds["ffe"], x)
+            got = expert_forward(pgu_t, pdn_t, dp["ffe"], x)
+            d = np.max(np.abs(ref - got))
+            rel = d / max(1e-12, float(np.max(np.abs(ref))))
+            fwd.append((gu_name[0], e, float(d), float(rel)))
+            print(f"forward of expert {e} of {gu_name[0]}: max |padded - unpadded| = {d:.3e} "
+                  f"(relative {rel:.3e}) over {T} x {H} random inputs")
+            if not (rel < 1e-9):
+                print("  the pad changed the function: FAIL"); bad += 1
+            # the padded intermediate really is zero where the new columns are
+            actpad = f32_of(x).astype(np.float64) @ f32_of(pgu_t).astype(np.float64).T
+            a2 = gelu_tanh(actpad[:, :dp["ffe"]]) * actpad[:, dp["ffe"]: ]
+            if not np.allclose(a2[:, ds["ffe"]:], 0.0, atol=0.0):
+                print("  the padded expert's new hidden units are not zero: FAIL"); bad += 1
+        print(f"verified: {n_same} tensors byte-identical, {n_pad} padded exactly "
+              f"(+{zero_bytes / GIB:.2f} GiB of zeros), {len(fwd)} forward check(s), {bad} problem(s)")
+        sys.exit(1 if bad else 0)
+
+
+    # --------------------------------------------------------------------------- inventory / sizing
+    def role(name):
+        if MOE_GU.search(name):     return "expert_gate_up"
+        if MOE_DN.search(name):     return "expert_down"
+        if DENSE_GU.search(name):   return "dense_gate_up"
+        if DENSE_DN.search(name):   return "dense_down"
+        if re.search(r"_norm\.weight$|layer_scalar$", name): return "norm"
+        if re.search(r"self_attn\.", name): return "attn"
+        if re.search(r"\brouter\.", name):  return "router"
+        if re.search(r"layernorm|\.norm\.|layer_scalar|_norm\.weight", name): return "norm"
+        if re.search(r"embed_tokens", name): return "embedding"
+        if re.search(r"vision|visual|embed_vision", name): return "vision"
+        return "other"
+
+
+    def enc_bytes(n, k, bits, table=65544, row_scale=4, colf=True):
+        """A rotated computed-trellis weight's stored bytes: the codes at their width, one f32 scale a
+        row (grid_encoding: 'scale' [1 x whole], lq_grid.cpp:771-790), the shared per-128-column factors
+        ('scale.col', one f32 a 128 of K), and the 2^16-entry int8 state table plus its 'trellis.mad' A/B
+        pair (65,536 + 8 bytes) — see arch/common/rad_block_moe_q.h:584 (format 11's planes
+        'codes,trellis,trellis.mad' + 'scale,scale.col') and arch/gemma4/gemma4.cpp:1517-1519."""
+        b = (n * k * bits + 7) // 8 + n * row_scale
+        if colf:
+            b += (k // 128) * 4
+        return b + (table if bits else 0)
+
+
+    def i8_bytes(n, k):
+        """Rotated int8 with a bf16 scale per (row, 128 of K): 1 byte a code, 2 a scale block
+        (arch/gemma4/gemma4.cpp:515-522, EXP_I8 / W8hForm::I8)."""
+        return n * k + n * (k // 128) * 2
+
+
+    def cmd_inventory(a):
+        cfg = json.load(open(os.path.join(a.src, "config.json")))
+        d = dims(cfg)
+        widths = [int(w) for w in a.widths.split(",")]
+        h = headers(a.src)
+        per_role = {}          # role -> [params, bytes as shipped, padded params, padded bf16 bytes]
+        shapes = {}
+        counts = {}
+        for name, (hh, p) in h.items():
+            m = hh[name]
+            s = m["shape"]
+            params = int(np.prod(s))
+            esz = DT[m["dtype"]][1]
+            r = role(name)
+            acc = per_role.setdefault(r, [0, 0, 0, 0])
+            acc[0] += params; acc[1] += params * esz
+            counts[r] = counts.get(r, 0) + 1
+            shapes.setdefault(r, s)
+        pffe = a.pad_moe; pff = a.pad_ff
+        for r in list(per_role):
+            per_role[r][2] = per_role[r][0]; per_role[r][3] = per_role[r][1]
+        gu = shapes.get("expert_gate_up"); dn = shapes.get("expert_down")
+        if gu:                                              # [E, 2*ffe, H] stacked
+            cnt = per_role["expert_gate_up"][0] // int(np.prod(gu))
+            pp = cnt * gu[0] * (2 * pffe) * gu[2]
+            per_role["expert_gate_up"][2] = pp
+            per_role["expert_gate_up"][3] = pp * 2
+        if dn:                                              # [E, H, ffe] stacked
+            cnt = per_role["expert_down"][0] // int(np.prod(dn))
+            pp = cnt * dn[0] * dn[1] * pffe
+            per_role["expert_down"][2] = pp
+            per_role["expert_down"][3] = pp * 2
+        if "dense_gate_up" in per_role and "dense_gate_up" in shapes:
+            s = shapes["dense_gate_up"]; cnt = per_role["dense_gate_up"][0] // int(np.prod(s))
+            per_role["dense_gate_up"][2] = cnt * pff * s[1]; per_role["dense_gate_up"][3] = cnt * pff * s[1] * 2
+        if "dense_down" in per_role and "dense_down" in shapes:
+            s = shapes["dense_down"]; cnt = per_role["dense_down"][0] // int(np.prod(s))
+            per_role["dense_down"][2] = cnt * s[0] * pff; per_role["dense_down"][3] = cnt * s[0] * pff * 2
+
+        G = 1024 ** 3
+        print(f"{a.src}: {len(h)} tensors, "
+              f"{sum(v[0] for v in per_role.values()) / 1e9:.3f} B params as shipped "
+              f"({sum(v[1] for v in per_role.values()) / G:.2f} GiB bf16)")
+        print(f"{'role':16} {'count':>6} {'params':>13} {'padded params':>15} {'bf16 GiB':>9}  shapes")
+        for r in sorted(per_role):
+            print(f"{r:16} {counts[r]:>6} {per_role[r][0] / 1e9:>13.3f} {per_role[r][2] / 1e9:>15.3f} "
+                  f"{per_role[r][1] / G:>9.3f}  {shapes.get(r)}")
+
+        # ---- the container each variant would hold: experts trellis at the PADDED widths, trunk
+        # rotated i8 (the Q*-* recipes here) or bf16, everything else bf16 as the checkpoint ships it.
+        def expert_variant(bits):
+            e = 0
+            for r, pad_shape in (("expert_gate_up", (d["n_layer"] * d["n_expert"], 2 * pffe, d["hidden"])),
+                                 ("expert_down", (d["n_layer"] * d["n_expert"], d["hidden"], pffe))):
+                e += enc_bytes(pad_shape[1], pad_shape[2], bits) * pad_shape[0]
+            return e
+
+        def trunk_i8():
+            rows = []                                        # (N, K) per layer kind, from the header
+            for name, (hh, p) in h.items():
+                r = role(name)
+                s = hh[name]["shape"]
+                if r in ("attn", "dense_gate_up", "dense_down") and len(s) == 2:
+                    n, k = s[0], s[1]
+                    if r == "dense_gate_up":
+                        n = 2 * pff; k = d["hidden"]
+                    elif r == "dense_down":
+                        n, k = d["hidden"], pff
+                    elif name.endswith("v_proj.weight"):
+                        continue                             # folded into the sliding layers' qkv view
+                    rows.append((n, k))
+            return sum(i8_bytes(n, k) for n, k in rows)
+
+        trk_bf16 = sum(v[3] for r, v in per_role.items() if r in ("attn", "dense_gate_up", "dense_down"))
+        other = sum(v[3] for r, v in per_role.items() if r in ("router", "norm", "embedding", "vision",
+                                                               "other"))
+        ti8 = trunk_i8()
+        print(f"\nnon-expert bf16 (padded dense arm): trunk {trk_bf16 / G:.3f} GiB, "
+              f"embedding+router+norms+vision {other / G:.3f} GiB; trunk at rotated i8: {ti8 / G:.3f} GiB")
+        print(f"{'variant':22} {'experts GiB':>12} {'trunk':>7} {'total GiB':>10}  "
+              f"{'effective BPW (unpadded params)':>28}")
+        unpadded = (d["n_layer"] * d["n_expert"] * (2 * d["ffe"] * d["hidden"] + d["hidden"] * d["ffe"]))
+        for bits in widths:
+            e = expert_variant(bits)
+            for tname, t in (("i8t", ti8), ("bf16t", trk_bf16)):
+                tot = e + t + other
+                print(f"{'Q' + str(bits) + '-' + tname:22} {e / G:>12.2f} {t / G:>7.2f} "
+                      f"{tot / G:>10.2f}  {e * 8 / unpadded:>28.3f}")
+        print("\nSizes are derived from the checkpoint's own header shapes plus the plane layout of the")
+        print("encoding each rule names (enc_bytes above); they are not measurements. Verify with")
+        print("`rad-convert --plan-only --sources PLAN.jsonl` (tools/rad_convert.cpp:639,643) and with")
+        print("`rad-info -v` on the artifact.")
+
+
+    # --------------------------------------------------------------------------- main
+    def main():
+        ap = argparse.ArgumentParser(prog="pad_gemma4.py", description=__doc__,
+                                     formatter_class=argparse.RawDescriptionHelpFormatter)
+        sub = ap.add_subparsers(dest="cmd", required=True)
+        p = sub.add_parser("pad"); p.add_argument("src"); p.add_argument("dst")
+        p.add_argument("--pad-moe", type=int, default=768, help="new moe_intermediate_size")
+        p.add_argument("--pad-ff", type=int, default=2176, help="new intermediate_size (0 = leave)")
+        p.add_argument("--sparse", action="store_true", help="pass tools/pad_tp.py --sparse")
+        p.add_argument("--pad-tp"); p.add_argument("--dry-run", action="store_true")
+        v = sub.add_parser("verify"); v.add_argument("src"); v.add_argument("dst")
+        v.add_argument("--pad-tp"); v.add_argument("--expert", type=int, default=7,
+                                                   help="which expert to run the forward check on")
+        i = sub.add_parser("inventory"); i.add_argument("src")
+        i.add_argument("--widths", default="4,5,6")
+        i.add_argument("--pad-moe", type=int, default=768); i.add_argument("--pad-ff", type=int, default=2176)
+        a = ap.parse_args()
+        (cmd_pad if a.cmd == "pad" else cmd_verify if a.cmd == "verify" else cmd_inventory)(a)
+
+
+    if __name__ == "__main__":
+        main()
+  pad_tp.py: |
+    # Copied verbatim from StillDeadcode/radiance v2.5.0 tools/pad_tp.py (Apache-2.0).
+    #!/usr/bin/env python3
+    """pad_tp.py — pad a Llama/Qwen-style HF safetensors checkpoint to a geometry that divides by a
+    tensor-parallel world size, with zero weights, so the padded model computes exactly what the
+    original does.
+
+        pad_tp.py SRC DST [--heads 36] [--kv-heads 9] [--ff 8448] [--gdn-k 18 --gdn-v 54] [--moe-ffn 768] [--sparse]
+
+    What is padded and why it is exact (fp32-accumulated, zero terms add nothing):
+      attention   k_proj / v_proj gain zero rows (new kv heads); q_proj gains zero rows so every kv
+                  group has the new ratio gqa' = heads'/kv_heads' -- a group that existed keeps its real
+                  q heads first, then zero q heads; a new group is all zero. o_proj gains zero columns
+                  in the same head order. A zero q head attends uniformly, but its o_proj column is
+                  zero, so it contributes 0; a zero kv head stores zeros, read only by zero q heads.
+      mlp         gate_proj / up_proj gain zero rows, down_proj zero columns: silu(0)*0 = 0.
+      gdn         (Qwen3-Next, --gdn-k/--gdn-v) in_proj_qkvz / in_proj_ba gain zero rows per the
+                  fused layout, conv1d zero channels, A_log / dt_bias zero heads, out_proj zero columns.
+      MoE (gemma-4, --moe-ffn) experts.gate_up_proj [E, 2*ffe, hidden]: the fused gate|up axis is split
+                  into the two blocks and each gains zero rows (gelu(0)*0 = 0); experts.down_proj
+                  [E, hidden, ffe] gains zero columns on the input axis. Rewrites
+                  text_config.moe_intermediate_size when the key exists.
+    Everything with n_embd as its only width (norms, embeddings, lm_head) is untouched. config.json is
+    rewritten with the new counts and an explicit head_dim. Dummies go LAST, as tcclaviger's vLLM tp_padding
+    does, so rank w-1 carries them.
+
+    bf16 is handled as raw u16 (no arithmetic happens here), so numpy alone suffices.
+    """
+    import argparse, json, os, re, shutil, struct, subprocess, sys
+    import numpy as np
+
+    DT = {"BF16": (np.uint16, 2), "F16": (np.float16, 2), "F32": (np.float32, 4), "I64": (np.int64, 8),
+          "I32": (np.int32, 4), "U8": (np.uint8, 1), "BOOL": (np.bool_, 1), "F8_E4M3": (np.uint8, 1)}
+
+    def st_read(path):
+        """-> (header dict with tensor meta, raw bytes mmap). Tiny safetensors reader."""
+        with open(path, "rb") as f:
+            n = struct.unpack("<Q", f.read(8))[0]
+            hdr = json.loads(f.read(n))
+        data = np.memmap(path, dtype=np.uint8, mode="r", offset=8 + n)
+        return hdr, data
+
+    def st_tensor(hdr, data, name):
+        m = hdr[name]; a, b = m["data_offsets"]; dt, _ = DT[m["dtype"]]
+        return np.frombuffer(data[a:b], dtype=dt).reshape(m["shape"])
+
+    def st_write_stream(path, meta, items):
+        """items: iterable of (name, dtype_str, fn) where fn() returns the ndarray. ONE tensor is live at
+        a time (the 12:42 version held a whole 4.7 GB shard and was memcg-OOM-killed beside the daily):
+        the header needs every shape and byte count first, so the pass is made twice -- shapes are
+        cheap to compute from the source header, so items carry a `shape_of()` too."""
+        hdr = {}; off = 0; order = []
+        for name, dts, shape, nbytes, fn in items:
+            hdr[name] = {"dtype": dts, "shape": list(shape), "data_offsets": [off, off + nbytes]}
+            off += nbytes; order.append((name, fn))
+        if meta: hdr["__metadata__"] = meta
+        h = json.dumps(hdr, separators=(",", ":")).encode(); h += b" " * ((8 - len(h) % 8) % 8)
+        with open(path, "wb") as f:
+            f.write(struct.pack("<Q", len(h))); f.write(h)
+            for name, fn in order:
+                arr = np.ascontiguousarray(fn()); f.write(arr.tobytes()); del arr
+
+    def head_map(n_head, n_kv, n_head2, n_kv2):
+        """For every NEW q-head slot, the OLD q head index or -1 (zero). Group g' (< n_kv) keeps its real
+        heads first, then zeros; group g' >= n_kv is all zero."""
+        gqa, gqa2 = n_head // n_kv, n_head2 // n_kv2
+        assert n_head % n_kv == 0 and n_head2 % n_kv2 == 0 and gqa2 >= gqa and n_kv2 >= n_kv, "ratio/kv must not shrink"
+        out = []
+        for g in range(n_kv2):
+            for j in range(gqa2):
+                out.append(g * gqa + j if (g < n_kv and j < gqa) else -1)
+        return out
+
+    def take_rows(w, idx, hd):
+        """rows of w grouped by hd per head: new row block i = old block idx[i], or zeros."""
+        out = np.zeros((len(idx) * hd,) + w.shape[1:], dtype=w.dtype)
+        for i, o in enumerate(idx):
+            if o >= 0: out[i * hd:(i + 1) * hd] = w[o * hd:(o + 1) * hd]
+        return out
+
+    def take_cols(w, idx, hd):
+        out = np.zeros(w.shape[:1] + (len(idx) * hd,) + w.shape[2:], dtype=w.dtype)
+        for i, o in enumerate(idx):
+            if o >= 0: out[:, i * hd:(i + 1) * hd] = w[:, o * hd:(o + 1) * hd]
+        return out
+
+    def pad_rows(w, n2):
+        out = np.zeros((n2,) + w.shape[1:], dtype=w.dtype); out[:w.shape[0]] = w; return out
+
+    def pad_cols(w, n2, axis=1):
+        """pad axis with zeros at the end (2-D: columns; 3-D expert down_proj: axis 2, the input/K axis)."""
+        pad = [(0, 0)] * w.ndim; pad[axis] = (0, n2 - w.shape[axis])
+        return np.pad(w, pad)
+
+    def main():
+        ap = argparse.ArgumentParser()
+        ap.add_argument("src"); ap.add_argument("dst")
+        ap.add_argument("--heads", type=int, default=0, help="new num_attention_heads (0 = unchanged; experts-only pads leave attention as-is)")
+        ap.add_argument("--kv-heads", type=int, default=0, help="new num_key_value_heads (0 = unchanged)")
+        ap.add_argument("--ff", type=int, default=0, help="new intermediate_size for DENSE mlp (0 = unchanged; MoE experts are never padded)")
+        ap.add_argument("--moe-ffn", type=int, default=0,
+                        help="new moe_intermediate_size for MoE experts (0 = unchanged): experts.gate_up_proj's fused gate|up axis is "
+                             "split into the two blocks and each gains zero rows (N -> N'), experts.down_proj gains zero columns on the "
+                             "input axis. Exact: the new intermediate components are gelu(0)*0 = 0 and down's zero columns read 0. "
+                             "Rewrites config text_config.moe_intermediate_size when the key exists")
+        ap.add_argument("--gdn-k", type=int, default=0); ap.add_argument("--gdn-v", type=int, default=0)
+        ap.add_argument("--sparse", action="store_true",
+                        help="write ONLY the padded tensors, into new shards named to sort first; reflink every original "
+                             "shard into dst unchanged. Radiance lists shards from the index, sorted by name, and keeps the "
+                             "first tensor of a name (core/format/checkpoint.cpp emplace), so the padded copy shadows the "
+                             "original. Costs the padded bytes only -- the 336 GB QFN source is not copied.")
+        a = ap.parse_args()
+        cfg_all = json.load(open(os.path.join(a.src, "config.json")))
+        cfg = cfg_all["text_config"] if "text_config" in cfg_all else cfg_all      # Qwen3.8-Flash-Next nests it
+        n_head, n_kv = cfg["num_attention_heads"], cfg.get("num_key_value_heads", cfg["num_attention_heads"])
+        n_embd = cfg["hidden_size"]; hd = cfg.get("head_dim") or n_embd // n_head
+        n_ff = cfg.get("intermediate_size", 0); n_ff2 = a.ff or n_ff      # MoE-only models (QFN) have none
+        n_ffe = cfg.get("moe_intermediate_size", 0); n_ffe2 = a.moe_ffn or n_ffe   # MoE expert width (gemma4)
+        n_head2 = a.heads or n_head; n_kv2 = a.kv_heads or n_kv
+        qmap = head_map(n_head, n_kv, n_head2, n_kv2)
+        kmap = list(range(n_kv)) + [-1] * (n_kv2 - n_kv)
+        gk, gv = cfg.get("linear_num_key_heads"), cfg.get("linear_num_value_heads")
+        gkd, gvd = cfg.get("linear_key_head_dim"), cfg.get("linear_value_head_dim")
+        gk2, gv2 = a.gdn_k or gk, a.gdn_v or gv
+        print(f"attention {n_head}/{n_kv} (gqa {n_head//n_kv}) @ {hd} -> {n_head2}/{n_kv2} (gqa {n_head2//n_kv2}); "
+              f"dense ff {n_ff} -> {n_ff2}" + (f"; gdn K {gk}->{gk2} V {gv}->{gv2}" if gk else "")
+              + (f"; moe ff {n_ffe} -> {n_ffe2}" if n_ffe else ""), flush=True)
+        os.makedirs(a.dst, exist_ok=True)
+        idx_path = os.path.join(a.src, "model.safetensors.index.json")
+        files = sorted(set(json.load(open(idx_path))["weight_map"].values())) if os.path.exists(idx_path) else ["model.safetensors"]
+        # Shard names come from the checkpoint's own index: each must be a bare file name in it.
+        for fn in files:
+            if not isinstance(fn, str) or not fn or fn != os.path.basename(fn) or fn in (".", ".."):
+                sys.exit(f"{idx_path}: shard name {fn!r} is not a file name in the checkpoint directory")
+
+        def parts(w_, sizes, news, axis=0):
+            """pad each consecutive segment of `sizes` along `axis` to `news` (zeros after the real rows)."""
+            o = 0; outs = []
+            for sz, s2 in zip(sizes, news):
+                seg = np.take(w_, range(o, o + sz), axis=axis); o += sz
+                pad = [(0, 0)] * w_.ndim; pad[axis] = (0, s2 - sz); outs.append(np.pad(seg, pad))
+            assert o == w_.shape[axis], f"segments {sizes} do not cover axis {axis} of shape {w_.shape}"
+            return np.concatenate(outs, axis=axis)
+
+        def plan(name, shape):
+            """-> (kind, transform) for a tensor, by name and SOURCE shape. None = untouched."""
+            if n_head2 != n_head and re.search(r"self_attn\.q_proj\.(weight|bias)$", name):
+                # Qwen3-Next gated attention fuses q and its gate: rows = n_head * 2 * hd, per head [q | gate].
+                # A plain q_proj has n_head * hd rows. Either way one head is one block of rows.
+                blk = shape[0] // n_head
+                assert blk in (hd, 2 * hd), f"{name}: {shape[0]} rows is neither {n_head}*{hd} nor {n_head}*{2*hd}"
+                return "q", lambda w: take_rows(w, qmap, blk)
+            if n_kv2 != n_kv and re.search(r"self_attn\.[kv]_proj\.(weight|bias)$", name):   return "kv", lambda w: take_rows(w, kmap, hd)
+            if n_head2 != n_head and re.search(r"self_attn\.o_proj\.weight$", name):        return "o",  lambda w: take_cols(w, qmap, hd)
+            if n_ff2 != n_ff and re.search(r"mlp\.(gate|up)_proj\.weight$", name): return "ff", lambda w: pad_rows(w, n_ff2)
+            if n_ff2 != n_ff and re.search(r"mlp\.down_proj\.weight$", name):      return "ff", lambda w: pad_cols(w, n_ff2)
+            if n_ffe2 != n_ffe and re.search(r"experts\.gate_up_proj$", name):
+                # 3-D stacked [E, 2*ffe, hidden]: fused gate|up rows, [0,ffe)=gate [ffe,2*ffe)=up. Split into the
+                # two blocks and zero-pad each (gate rows then up rows; gelu(0)*0 = 0). Qwen-style 2-D names
+                # (mlp.*_proj) never match this.
+                half = shape[1] // 2
+                assert 2 * half == shape[1] and half == n_ffe, \
+                    f"{name}: fused axis {shape[1]} != 2 * moe_intermediate_size {2 * n_ffe}"
+                return "moe_gu", lambda w: parts(w, [half, half], [n_ffe2, n_ffe2], axis=1)
+            if n_ffe2 != n_ffe and re.search(r"experts\.down_proj$", name):
+                # 3-D stacked [E, hidden, ffe]: zero columns on the input/K axis (last axis).
+                return "moe_d", lambda w: pad_cols(w, n_ffe2, axis=2)
+            if gk and re.search(r"linear_attn\.", name) and (gk2 != gk or gv2 != gv):
+                # Qwen3-Next GDN, both spellings. Fused: in_proj_qkvz rows [q gk*gkd][k gk*gkd][v gv*gvd][z gv*gvd],
+                # in_proj_ba [b gv][a gv]. Separate (Qwen3.8-Flash-Next): in_proj_qkv [q][k][v], in_proj_z [z],
+                # in_proj_a / in_proj_b [gv] each. conv1d channels = q,k,v. A_log / dt_bias per v head.
+                # out_proj columns = gv*gvd. norm is per gvd and untouched.
+                qkv_s, qkv_n = [gk*gkd, gk*gkd, gv*gvd], [gk2*gkd, gk2*gkd, gv2*gvd]
+                if re.search(r"in_proj_qkvz\.weight$", name): return "gdn", lambda w: parts(w, qkv_s + [gv*gvd], qkv_n + [gv2*gvd])
+                if re.search(r"in_proj_qkv\.weight$", name):  return "gdn", lambda w: parts(w, qkv_s, qkv_n)
+                if re.search(r"in_proj_z\.weight$", name):    return "gdn", lambda w: pad_rows(w, gv2 * gvd)
+                if re.search(r"in_proj_ba\.weight$", name):   return "gdn", lambda w: parts(w, [gv, gv], [gv2, gv2])
+                if re.search(r"in_proj_[ab]\.weight$", name): return "gdn", lambda w: pad_rows(w, gv2)
+                if re.search(r"conv1d\.(weight|bias)$", name): return "gdn", lambda w: parts(w, qkv_s, qkv_n)
+                if re.search(r"(A_log|dt_bias)$", name):       return "gdn", lambda w: pad_rows(w, gv2)
+                if re.search(r"out_proj\.weight$", name):      return "gdn", lambda w: pad_cols(w, gv2 * gvd)
+            return None, None
+
+        weight_map = {}; total = 0; touched = {}; sparse_items = []; sparse_bytes = 0
+        for fn in files:
+            hdr, data = st_read(os.path.join(a.src, fn)); meta = hdr.pop("__metadata__", None); items = []
+            for name in hdr:
+                dts = hdr[name]["dtype"]; esz = DT[dts][1]; src_shape = tuple(hdr[name]["shape"])
+                kind, tf = plan(name, src_shape)
+                if kind:
+                    shape = tf(np.zeros(src_shape, dtype=np.uint8)).shape      # from the source shape alone; cheap
+                    touched[kind] = touched.get(kind, 0) + 1
+                else:
+                    shape = src_shape
+                nbytes = int(np.prod(shape)) * esz; total += nbytes
+                item = (name, dts, shape, nbytes, (lambda h=hdr, d=data, n=name, t=tf: t(st_tensor(h, d, n)) if t else st_tensor(h, d, n)))
+                if a.sparse:
+                    if kind: sparse_items.append(item); sparse_bytes += nbytes
+                    weight_map[name] = fn                 # overridden below for padded names
+                else:
+                    items.append(item); weight_map[name] = fn
+            if a.sparse:
+                dstf = os.path.join(a.dst, fn)
+                if not os.path.exists(dstf):
+                    r = subprocess.run(["cp", "--reflink=always", os.path.join(a.src, fn), dstf],
+                                       stderr=subprocess.DEVNULL).returncode
+                    if r:
+                        try: os.link(os.path.join(a.src, fn), dstf)      # not btrfs/xfs: hard link, still no copy
+                        except OSError:
+                            shutil.copy2(os.path.join(a.src, fn), dstf)  # cross-FS: plain copy (reflink/hardlink impossible)
+                            print(f"  copied {fn} (reflink/hardlink unavailable)", flush=True)
+            else:
+                st_write_stream(os.path.join(a.dst, fn), meta, items); print(f"  wrote {fn} ({len(items)} tensors)", flush=True)
+        if a.sparse:
+            # new shards, ~2 GB each, named to sort before every original ("model-00000-…" < "model-00001-…")
+            CH = 2 << 30; chunks = [[]]; acc = 0
+            for it in sparse_items:
+                if acc + it[3] > CH and chunks[-1]: chunks.append([]); acc = 0
+                chunks[-1].append(it); acc += it[3]
+            for k, ch in enumerate(chunks):
+                fn = f"model-00000-of-{len(files):05d}-tp3pad-{k:03d}.safetensors"
+                st_write_stream(os.path.join(a.dst, fn), {"tp3pad": "zero-padded heads; shadows the originals by name order"}, ch)
+                for it in ch: weight_map[it[0]] = fn
+                print(f"  wrote {fn} ({len(ch)} tensors, {sum(i[3] for i in ch)/1e9:.2f} GB)", flush=True)
+            print(f"sparse: {len(sparse_items)} padded tensors, {sparse_bytes/1e9:.2f} GB new; {len(files)} shards reflinked", flush=True)
+        if len(files) > 1 or a.sparse:
+            json.dump({"metadata": {"total_size": total}, "weight_map": weight_map},
+                      open(os.path.join(a.dst, "model.safetensors.index.json"), "w"), indent=2)
+        cfg["num_attention_heads"], cfg["num_key_value_heads"], cfg["head_dim"] = n_head2, n_kv2, hd
+        if n_ff: cfg["intermediate_size"] = n_ff2
+        if n_ffe: cfg["moe_intermediate_size"] = n_ffe2
+        if gk: cfg["linear_num_key_heads"], cfg["linear_num_value_heads"] = gk2, gv2
+        cfg_all["_tp_padding"] = {"from": {"heads": n_head, "kv_heads": n_kv, "ff": n_ff, "gdn_k": gk, "gdn_v": gv, "moe_ff": n_ffe},
+                                  "to": {"heads": n_head2, "kv_heads": n_kv2, "ff": n_ff2, "gdn_k": gk2, "gdn_v": gv2, "moe_ff": n_ffe2},
+                                  "zero_weights": True, "dummies": "last", "sparse": bool(a.sparse)}
+        json.dump(cfg_all, open(os.path.join(a.dst, "config.json"), "w"), indent=2)
+        for f in os.listdir(a.src):
+            if (f.endswith(".json") and f not in ("config.json", "model.safetensors.index.json")) or f.endswith((".txt", ".model", ".jinja", ".md")):
+                shutil.copy2(os.path.join(a.src, f), os.path.join(a.dst, f))
+        print(f"padded tensors by kind: {touched}; total {total/1e9:.2f} GB -> {a.dst}", flush=True)
+
+    if __name__ == "__main__":
+        main()
+  sizes.py: |
+    #!/usr/bin/env python3
+    """sizes.py — what each medgemma2 variant's .rad would hold, computed from the tensor shapes the
+    plugin declares (no converter needed).  Same helpers pad_gemma4.py's `inventory` uses, applied to
+    the gemma4-26B-A4B geometry the checkpoint's own header was read at (verified against
+    google/gemma-4-26B-A4B-it, which medgemma-2-26B-A4B shares its text_config with).
+
+        python3 sizes.py
+
+    Everything printed here is DERIVED from shapes + the encoding's plane layout, not measured: the
+    authoritative numbers are `rad-convert --plan-only --sources PLAN.jsonl` before a run and
+    `rad-info -v` after one.
+    """
+
+    G = 1024 ** 3
+    H = 2816                 # hidden_size
+    FFE, FFE_P = 704, 768    # moe_intermediate_size, padded (arch/gemma4/gemma4.cpp:859-868)
+    FF, FF_P = 2112, 2176    # intermediate_size, padded          (gemma4.cpp:923-930)
+    NE, NL, TOPK = 128, 30, 8
+    VOCAB = 262144
+    N_SLIDING, N_FULL = 25, 5
+    HD_S, NKV_S = 256, 8     # sliding: 16 q heads, 8 kv heads x 256
+    HD_F, NKV_F = 512, 2     # full:    16 q heads, 2 kv heads x 512, K = V (attention_k_eq_v)
+    WINDOW = 1024
+    TABLE = 65544            # a computed trellis' 2^16 int8 state table + its 'trellis.mad' A/B pair
+
+
+    def enc_bits(n, k, bits):
+        """A rotated computed trellis' stored bytes for an [n, k] weight: codes at their width, one f32
+        scale a row, one f32 per 128-column block shared by all rows, and the state table
+        (libquant/lq_grid.cpp:770-790 grid_encoding; arch/common/rad_block_moe_q.h:584 format 11's
+        planes 'codes,trellis,trellis.mad' + 'scale,scale.col')."""
+        return (n * k * bits + 7) // 8 + n * 4 + (k // 128) * 4 + TABLE
+
+
+    def i8_bits(n, k):
+        """Rotated int8 with a bf16 scale per (row, 128 of K) — EXP_I8 / W8hForm::I8
+        (arch/gemma4/gemma4.cpp:515-522, arch/common/rad_linear.h:1144-1150)."""
+        return n * k + n * (k // 128) * 2
+
+
+    # ---------------------------------------------------------------- experts
+    expert_gate_up_padded_params = NL * NE * (2 * FFE_P) * H
+    expert_down_padded_params = NL * NE * H * FFE_P
+    expert_unpadded_params = NL * NE * (2 * FFE * H + H * FFE)
+    gu_bytes = {b: enc_bits(2 * FFE_P, H, b) * NL * NE for b in (4, 5, 6)}
+    dn_bytes = {b: enc_bits(H, FFE_P, b) * NL * NE for b in (4, 5, 6)}
+
+    # ---------------------------------------------------------------- the trunk (padded dense arm)
+    trunk_sliding = [(4096 + 2048 + 2048, H), (H, 4096), (2 * FF_P, H), (H, FF_P)]
+    trunk_full = [(8192, H), (1024, H), (H, 8192), (2 * FF_P, H), (H, FF_P)]
+    trunk_i8 = sum(i8_bits(n, k) for n, k in trunk_sliding) * N_SLIDING + \
+        sum(i8_bits(n, k) for n, k in trunk_full) * N_FULL
+    trunk_bf16 = (sum(n * k for n, k in trunk_sliding) * N_SLIDING
+                  + sum(n * k for n, k in trunk_full) * N_FULL) * 2
+    emb_bf16 = VOCAB * H * 2                       # tied: one table, gemma4.cpp:1057-1060
+    router_bf16 = NL * (NE * H + H + NE) * 2       # router.proj / router.scale / per_expert_scale
+    norms_bf16 = NL * (6 * H + 1) * 2 + H * 2      # the seven sandwich norms + layer_scalar + final norm
+    # the vision tower, read from the checkpoint's own header (gemma4_vision, hidden 1152, ffn 4304,
+    # 27 layers, 16 heads x 72, patch 16, position_embedding_size 10240)
+    vision_bf16 = 2 * (110 * 1152 + 27 * 1152 * 4304 + 54 * 4304 * 1152 + 54 * 72 + 108 * 1152 * 1152
+                       + 1152 * 768 + 2 * 10240 * 1152 + 2816 * 1152)
+    other_bf16 = emb_bf16 + router_bf16 + norms_bf16 + vision_bf16
+
+    print("gemma4-26B-A4B / medgemma-2-26B-A4B, checkpoint as shipped (bf16):")
+    print(f"  routed experts            {expert_unpadded_params / 1e9:8.3f} B params as shipped, "
+          f"{(expert_gate_up_padded_params + expert_down_padded_params) / 1e9:8.3f} B padded "
+          f"(+{(expert_gate_up_padded_params + expert_down_padded_params) / expert_unpadded_params - 1:.1%})")
+    print(f"  trunk (dense arm padded)  {(sum(n * k for n, k in trunk_sliding) * N_SLIDING + sum(n * k for n, k in trunk_full) * N_FULL) / 1e9:8.3f} B params"
+          f"   bf16 {trunk_bf16 / G:6.2f} GiB   rotated i8 {trunk_i8 / G:6.2f} GiB")
+    print(f"  tied embedding            {emb_bf16 / G:8.3f} GiB bf16 (never quantised: gemma4.cpp:137-139)")
+    print(f"  vision tower              {vision_bf16 / G:8.3f} GiB bf16 (no rule matches it)")
+    print(f"  router + norms + scalars  {(router_bf16 + norms_bf16) / G:8.3f} GiB bf16")
+    print(f"  total bf16 checkpoint     {(expert_unpadded_params * 2 + trunk_bf16 + other_bf16) / G:8.2f} "
+          f"GiB (published: 48.07 GiB across two shards)")
+
+    print("\nvariant sizes (weights only, no container header, no drafter, no KV):")
+    print(f"{'variant':14} {'experts GiB':>12} {'eff BPW':>8} {'trunk GiB':>10} {'rest GiB':>9} "
+          f"{'TOTAL GiB':>10}  {'free on a 32 GiB card':>22}")
+    for b in (4, 5, 6):
+        ex = gu_bytes[b] + dn_bytes[b]
+        for tn, t in (("i8t", trunk_i8), ("bf16t", trunk_bf16)):
+            tot = ex + t + other_bf16
+            print(f"{'Q' + str(b) + '-' + tn:14} {ex / G:12.2f} "
+                  f"{(gu_bytes[b] + dn_bytes[b]) * 8 / expert_unpadded_params:8.3f} "
+                  f"{t / G:10.2f} {other_bf16 / G:9.2f} {tot / G:10.2f}  {(32 - tot / G):22.2f}")
+
+    print("\nKV cache, per 128K-token session (the plugin's own group geometry):")
+    for dt, sz in (("i8", 1), ("bf16", 2)):
+        swa = N_SLIDING * NKV_S * HD_S * 2 * sz          # bytes a token, whole context
+        full = N_FULL * NKV_F * HD_F * 1 * sz            # K = V on the full layers: one tensor stored
+        per_tok = swa + full
+        seq_full = min(full * 131072, 1e18) + swa * WINDOW
+        print(f"  {dt:5} sliding {swa / 1024:8.1f} KiB/token (capped at the {WINDOW}-token window = "
+              f"{swa * WINDOW / 2 ** 20:6.1f} MiB/seq), full {full / 1024:6.2f} KiB/token "
+              f"-> 128K context {seq_full / G:5.2f} GiB/session; C4/128K {4 * seq_full / G:5.2f} GiB")
+    print("\n  (i8 is the floor: the cache group is declared at rad_kv_cache_dtype(ctx, RAD_BF16), so bf16")
+    print("   or i8 (arch/gemma4/gemma4.cpp:776-789); the i4r/i6r caches have kernels at one geometry")
+    print("   only and are refused by name for a plugin that does not ask for them, which gemma4 does")
+    print("   not (arch/common/rad_arch.h:1082-1096).)")
+---
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: medgemma2-pad
+  namespace: default
+spec:
+  ttlSecondsAfterFinished: 86400
+  backoffLimit: 1
+  template:
+    spec:
+      restartPolicy: Never
+      enableServiceLinks: false
+      automountServiceAccountToken: false
+      nodeSelector: { kubernetes.io/hostname: bigly, home-k8s/vendor: amd }
+      tolerations:
+        - { key: dedicated, operator: Equal, value: amd, effect: NoSchedule }
+      containers:
+        - name: pad
+          image: python:3.12-slim
+          command: ["/bin/bash", "-c"]
+          args:
+            - |
+              set -euo pipefail
+              until [ -f /work/.verified-medgemma-2-26b-a4b-it-7b3cfd24a9016d61812993108993b225c840f38e ]; do echo waiting for bf16; sleep 60; done
+              B=/work/medgemma-2-26b-a4b-it P=/work/medgemma-2-26b-a4b-it-pad
+              if [ -f /work/.padded-768-2176 ]; then echo already padded; exit 0; fi
+              pip install -q numpy
+              cd /tools
+              python3 pad_gemma4.py inventory $B
+              rm -rf $P
+              python3 pad_gemma4.py pad $B $P --pad-moe 768 --pad-ff 2176 --pad-tp /tools/pad_tp.py --sparse
+              python3 pad_gemma4.py verify $B $P --pad-tp /tools/pad_tp.py
+              mkdir -p /work/plans /work/out && chmod 777 /work/plans /work/out
+              touch /work/.padded-768-2176 && du -sh $P && df -h /work
+          resources:
+            requests: { cpu: "1", memory: 2Gi }
+            limits: { cpu: "3", memory: 5Gi }
+          volumeMounts:
+            - { name: work, mountPath: /work }
+            - { name: tools, mountPath: /tools, readOnly: true }
+      volumes:
+        - name: work
+          persistentVolumeClaim: { claimName: medgemma2-workspace }
+        - name: tools
+          configMap: { name: medgemma2-quant-tools }
+---
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: medgemma2-plan
+  namespace: default
+spec:
+  ttlSecondsAfterFinished: 86400
+  backoffLimit: 0
+  template:
+    spec:
+      restartPolicy: Never
+      enableServiceLinks: false
+      automountServiceAccountToken: false
+      nodeSelector: { kubernetes.io/hostname: bigly, home-k8s/vendor: amd }
+      tolerations:
+        - { key: dedicated, operator: Equal, value: amd, effect: NoSchedule }
+      containers:
+        - name: plan
+          image: docker.io/stilldeadcode/radiance:2.5.0@sha256:8d34f9aeff9848da8b3bb7a0f5bccc69293bb238c43f9aca82286343834ce30d
+          command: ["/bin/sh", "-c"]
+          args:
+            - |
+              set -eu
+              until [ -f /work/.padded-768-2176 ]; do echo waiting for pad; sleep 60; done
+              echo "== rad-convert --help (head)"; rad-convert --help 2>&1 | head -60 || true
+              echo "== quantizers"; rad-convert --list-quantizers 2>&1 | head -40 || true
+              echo "== rad-info --plugins"; rad-info --plugins 2>&1 | head -40 || true
+              mkdir -p /tmp/calib-empty
+              for V in q4-i8t q5-i8t q6-i8t; do
+                echo "== plan $V"
+                CALIB=/tmp/calib-empty rad-convert /work/medgemma-2-26b-a4b-it-pad --recipe /tools/medgemma2-$V.recipe \
+                  --plan-only --sources /work/plans/plan-$V.jsonl --max-ctx 131072 2>&1 | tail -40
+              done
+              ls -l /work/plans
+          env:
+            - { name: HOME, value: /tmp }
+            - { name: OMP_NUM_THREADS, value: "3" }
+          resources:
+            requests: { cpu: "1", memory: 2Gi }
+            limits: { cpu: "3", memory: 6Gi }
+          volumeMounts:
+            - { name: work, mountPath: /work }
+            - { name: tools, mountPath: /tools, readOnly: true }
+            - { name: tmp, mountPath: /tmp }
+      volumes:
+        - name: work
+          persistentVolumeClaim: { claimName: medgemma2-workspace }
+        - name: tools
+          configMap: { name: medgemma2-quant-tools }
+        - name: tmp
+          emptyDir: { sizeLimit: 1Gi }
