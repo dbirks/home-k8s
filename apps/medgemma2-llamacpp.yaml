@@ -114,7 +114,7 @@ spec:
             - -fa
             - "on"                              # = --flash-attn on (short form; same flag the MiniCPM5 pod spells long)
             - --ctx-size
-            - "524288"                          # 4 slots x 128K with --parallel 4. OOM at start -> 262144, then 131072.
+            - "262144"                          # 4 x 64K. Q4_K_M fit 4 x 128K f16 (524288); Q6_K f16 KV at 524288 OOMs (2.4 GiB KV alloc) - fit limit noted 2026-12-05
             - --parallel
             - "4"
             # - -ctk                              # UNCOMMENT for the q8_0 KV variant (frees ~half the KV):
