@@ -1,0 +1,185 @@
+# PARKED BY DESIGN (issue #184): native Radiance 2.5.0 TP1 server for the MedGemma 2 26B-A4B .rad files this repo
+# converts (apps/medgemma2-quant.yaml). The other arm of the same A/B is the GGUF baseline
+# apps/medgemma2-llamacpp.yaml. replicas: 0 — nothing runs until an eval window opens.
+#
+# PURPOSE: serve the Q4/Q5/Q6-i8t containers on the gemma4 (Gemma 4 MoE) arch plugin, so their accuracy, KV behaviour
+# and concurrency can be compared against the upstream GGUFs on identical prompts. Workspace PVC (claim declared in
+# apps/medgemma2-models.yaml, mounted READ-ONLY here at /work — the conversion Jobs write /work/out, this server only reads it):
+#   /work/medgemma-2-26b-a4b-it/  BF16 source   /work/gguf-ggml/ + /work/gguf-unsloth/  baselines
+#   /work/out/medgemma2-q4-i8t.rad  etc.       /work/*.rad  padded checkpoints
+#
+# SWITCH MODEL: env RAD (rendered into the config by the init container — Radiance only reads --config, it has no
+# model-path env var). Served model name / config key: `medgemma2-rad`.
+#   default      /work/out/medgemma2-q4-i8t.rad   (derived 16.2 GiB)
+#   alternative  /work/out/medgemma2-q5-i8t.rad   (derived 19.1 GiB)
+#   alternative  /work/out/medgemma2-q6-i8t.rad   (derived 22.0 GiB)
+# (sizes from apps/medgemma2-quant.yaml's derived table — NOT measured; confirm with `rad-info` before trusting them.)
+#
+# CARD / SHARED-NODE RULE: bigly has 2x R9700 and BOTH are busy — Qwen3.8-27B on Radiance
+# (apps/qwen38-27b-radiance.yaml) on one card, Qwen-Image on Radiance (apps/qwen-image-radiance.yaml) on the other.
+# To run THIS pod: set apps/qwen-image-radiance.yaml to `replicas: 0`, wait for the card to release, then set this to
+# `replicas: 1`, and restore qwen-image-radiance afterwards. TP1 only: there is no P2P on this board (no ReBAR, 256 MB
+# BAR0, Z170 host bridge not p2pdma-listed), so TP2 routes all-reduce through host RAM and loses to one card
+# (~85 vs ~122 t/s aggregate at C4 — skill .agents/skills/qwen38-27b-radiance). Whichever card HAMi hands out is fine.
+#
+# EVAL (kit lives OUTSIDE the repo, on the orchestrator host, deliberately not committed):
+#   cd ~/.cache/pi-orch/home-k8s/scratch/mg-evalkit
+#   uv run --with requests python scripts/run_eval.py \
+#     --base http://medgemma2-radiance.default.svc.cluster.local:8000/v1 --model medgemma2-rad \
+#     --set sets/medqa_test_300.jsonl --concurrency 4 --max-tokens 512 --out runs/rad-q4__medqa.jsonl
+#   (repeat per set; paired A/B via scripts/compare.py, logprob agreement vs the GGUF baseline via scripts/kl.py.)
+#
+# KV (derived from the arch plugin's group geometry, mg-radiance-gemma: 25 sliding layers 8 KV heads x256 K+V window
+# 1024; 5 global layers 2 KV heads x512, K only — attention_k_eq_v): i8 ≈ 0.72 GiB per 128K session, bf16 ≈ 1.45 GiB,
+# so C4/128K is ~2.9 GiB at i8 and ~5.8 GiB at bf16. Both fit beside a Q4 container, so we start at the honest
+# default bf16 KV and A/B i8. i6r/i4r/fp8 are rejected for this arch — do not try them.
+#
+# POD FACTS: image 2.5.0 (digest verified 2026-12-05 against Docker Hub tag `.digest` AND the registry
+# Docker-Content-Digest header for the index; the amd64 manifest is separately sha256:25cdef93...). FROM scratch +
+# static busybox: debug with `kubectl exec <pod> -c radiance -- busybox sh`; `radiance --config F --check` validates a
+# config without opening the model or the cards. amd.com/gpu: 1 = one whole physical card (HAMi AMD splitCount 1),
+# schedulerName hami-scheduler, renderD/kfd 0666 so non-root needs no render group. No API key (cluster-internal;
+# do NOT add server.api-key). Config keys below are only the ones apps/qwen38-27b-radiance.yaml /
+# apps/qwen-image-radiance.yaml prove the pinned image accepts, plus the arch facts recorded in the skills.
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: medgemma2-radiance
+  namespace: default
+data:
+  radiance.yaml.tmpl: |
+    server:
+      host: 0.0.0.0
+      port: 8000
+    memory:
+      gpu-headroom-mib: 512        # 128 is what the two live engines settled on; start looser for a first unknown load
+      queue-reserve: 2             # one model, never parks (same reasoning as the live engines)
+      host-headroom-mib: 512       # pins are budgeted against the pod cgroup minus this (the 4096 default refused loads)
+    models:
+      medgemma2-rad:               # config key = the id clients send as "model"
+        model: __RAD__
+        tp: 1                      # the pod is handed exactly one card; TP2 is a measured loss on this board
+        placement: all_vram        # `vram` is refused by 2.4.1; re-check 2.5.0 with `radiance --config F --check`
+        weights-disk-tier: false   # stream nothing: no host headroom, and the point of the run is VRAM-resident decode
+        max-model-len: 131072      # match the GGUF baseline's 128K per-slot window
+        max-num-seqs: 4            # C4 eval target; drop to 2 if the startup KV ledger will not cover 4 x 128K
+        max-num-batched-tokens: 2048
+        kv-cache-dtype: bf16       # honest default for a quality A/B; set i8 to halve KV (bf16/i8 are the only two this arch accepts)
+        # UNVERIFIED key for THIS arch: state-cache-dtype: f32  (the live Qwen engine sets it for its DeltaNet state;
+        # the gemma4 plugin has none. Add it only if `radiance --config F --check` accepts and wants it.)
+        num-speculative-tokens: 0  # no drafter is bundled in our converted .rad files
+        prefix-cache-mib: 0        # ZDR: no prompt-derived data on disk (GPU prefix reuse stays on, that is `no-prefix-cache`)
+        vision-tower-placement: ram  # frees VRAM for KV; the host-pin cost of THIS .rad is UNMEASURED (879 MiB was Qwen3.8-27B's). Comment out if host pins get tight.
+        # checkpoint-interval: 2048  # LEFT OFF for ZDR review: unconfirmed whether a checkpoint can carry prompt-derived state
+        # reasoning-effort: medium   # UNVERIFIED for this checkpoint's template; set only if the model card declares efforts
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: medgemma2-radiance
+  namespace: default
+  labels: { app.kubernetes.io/name: medgemma2-radiance }
+spec:
+  replicas: 0            # PARKED. Free qwen-image-radiance's card first, then scale to 1.
+  strategy: { type: Recreate }
+  selector:
+    matchLabels: { app.kubernetes.io/name: medgemma2-radiance }
+  template:
+    metadata:
+      labels: { app.kubernetes.io/name: medgemma2-radiance }
+    spec:
+      schedulerName: hami-scheduler
+      enableServiceLinks: false
+      automountServiceAccountToken: false
+      shareProcessNamespace: true  # pause is PID 1 (upstream runs --init so SIGTERM reaches the engine)
+      terminationGracePeriodSeconds: 60
+      nodeSelector: { kubernetes.io/hostname: bigly, home-k8s/vendor: amd }
+      tolerations:
+        - { key: dedicated, operator: Equal, value: amd, effect: NoSchedule }
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1000
+        runAsGroup: 1000
+        seccompProfile: { type: RuntimeDefault }
+      initContainers:
+        # 1. wait for the .rad (the conversion Jobs write /work/out; there is no .verified marker for those).
+        # 2. render $RAD into the config — Radiance takes the model path only from --config.
+        - name: wait-and-render
+          image: python:3.12-slim          # unpinned, same convention as the download/verify Jobs
+          command: ["python3", "-c"]
+          args:
+            - |
+              import os, time
+              rad = os.environ["RAD"]
+              while not os.path.exists(rad):
+                  print("waiting for", rad, "(run the medgemma2-quant convert Job)", flush=True); time.sleep(20)
+              print(os.path.getsize(rad), "bytes", rad, flush=True)
+              t = open("/config/radiance.yaml.tmpl").read().replace("__RAD__", rad)
+              open("/run/radiance.yaml", "w").write(t)
+          env:
+            - { name: RAD, value: /work/out/medgemma2-q4-i8t.rad }
+          securityContext: { allowPrivilegeEscalation: false, capabilities: { drop: ["ALL"] }, readOnlyRootFilesystem: true }
+          resources:
+            requests: { cpu: 10m, memory: 16Mi }
+            limits: { memory: 64Mi }
+          volumeMounts:
+            - { name: work, mountPath: /work, readOnly: true }
+            - { name: config, mountPath: /config, readOnly: true }
+            - { name: run, mountPath: /run }
+      containers:
+        - name: radiance
+          image: docker.io/stilldeadcode/radiance:2.5.0@sha256:8d34f9aeff9848da8b3bb7a0f5bccc69293bb238c43f9aca82286343834ce30d
+          args: ["--config", "/run/radiance.yaml"]
+          ports:
+            - { name: http, containerPort: 8000 }
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities: { drop: ["ALL"] }
+            readOnlyRootFilesystem: true
+          env:
+            - { name: HOME, value: /tmp }
+            - { name: RAD, value: /work/out/medgemma2-q4-i8t.rad }
+            # alternatives: /work/out/medgemma2-q5-i8t.rad, /work/out/medgemma2-q6-i8t.rad
+          startupProbe:            # 16-22 GiB cold load; ~60 s measured for a 22.6 GiB .rad on the x16 card. Allow 10 min.
+            httpGet: { path: /health, port: http }
+            periodSeconds: 10
+            failureThreshold: 60
+          readinessProbe:
+            httpGet: { path: /health, port: http }
+            periodSeconds: 10
+            timeoutSeconds: 5
+          livenessProbe:           # conservative: a 128K prefill must not look like a hang
+            httpGet: { path: /health, port: http }
+            periodSeconds: 30
+            timeoutSeconds: 10
+            failureThreshold: 6
+          resources:
+            requests: { amd.com/gpu: "1", cpu: "1", memory: 5Gi }
+            limits: { amd.com/gpu: "1", cpu: "2", memory: 9Gi }   # the envelope that survived the 22.6 GiB Qwen load (~4 GiB loader buffers + ~3.2 GiB pins)
+          volumeMounts:
+            - { name: work, mountPath: /work, readOnly: true }   # weights only; scratch is /tmp — nothing here writes to the workspace
+            - { name: config, mountPath: /config, readOnly: true }
+            - { name: run, mountPath: /run }
+            - { name: tmp, mountPath: /tmp }
+      volumes:
+        - name: work
+          persistentVolumeClaim: { claimName: medgemma2-workspace }   # declared in apps/medgemma2-models.yaml, NOT here
+        - name: config
+          configMap: { name: medgemma2-radiance }
+        - name: run
+          emptyDir: { sizeLimit: 16Mi }
+        - name: tmp
+          emptyDir: { sizeLimit: 1Gi }
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: medgemma2-radiance
+  namespace: default
+  labels: { app.kubernetes.io/name: medgemma2-radiance }
+spec:
+  type: ClusterIP
+  selector: { app.kubernetes.io/name: medgemma2-radiance }
+  ports:
+    - { name: http, port: 8000, targetPort: http }

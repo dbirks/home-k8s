@@ -1,0 +1,184 @@
+# PARKED BY DESIGN (issue #184): GGUF baseline server for MedGemma 2 26B-A4B on ONE of bigly's Radeon AI PRO R9700s,
+# on the upstream ggml-org / unsloth GGUFs. This is the llama.cpp arm of the quant A/B; the Radiance arm is
+# apps/medgemma2-radiance.yaml. replicas: 0 until an eval window opens — flux will not start it.
+#
+# PURPOSE: measure the reference-quality baseline (accuracy + concurrency) of MedGemma 2 26B-A4B in GGUF, so the
+# native Radiance Q4/Q5/Q6 .rad files (apps/medgemma2-quant.yaml) have something honest to be compared against.
+# Weights PVC + download Jobs: apps/medgemma2-models.yaml (claim `medgemma2-workspace`, mounted here read-only at /work).
+#
+# SWITCH MODEL: the path comes from env GGUF (expanded by the /bin/sh wrapper below; override = edit the env, not args).
+#   default      /work/gguf-ggml/medgemma-2-26B-A4B-it-Q4_K_M.gguf          (medical-imatrix Q4_K_M)
+#   alternative  /work/gguf-ggml/medgemma-2-26B-A4B-it-Q6_K.gguf            (same repo, quality arm)
+#   alternative  /work/gguf-unsloth/medgemma-2-26B-A4B-it-UD-Q5_K_XL.gguf   (unsloth dynamic quant)
+# The vision projector is fixed: --mmproj /work/gguf-ggml/mmproj-medgemma-2-26B-A4B-it-Q8_0.gguf.
+#
+# CARD / SHARED-NODE RULE: bigly has 2x R9700 and BOTH are busy — card one runs Qwen3.8-27B on Radiance
+# (apps/qwen38-27b-radiance.yaml), card two runs Qwen-Image on Radiance (apps/qwen-image-radiance.yaml).
+# To run THIS pod: set apps/qwen-image-radiance.yaml to `replicas: 0`, wait for the card to release, then set this to
+# `replicas: 1`. Afterwards restore qwen-image-radiance to `replicas: 1`. Do not run two MedGemma pods at once:
+# `medgemma2-workspace` is ReadWriteOnce on bigly's local-path, so the second pod sticks in Pending anyway.
+# HAMi hands out whichever card frees (amd.com/gpu: 1 = one whole physical card, splitCount 1); GPU2 is chipset gen3
+# x4, so a cold load there is slower — irrelevant once the weights are VRAM-resident.
+#
+# EVAL (the kit lives OUTSIDE the repo, on the orchestrator host, deliberately not committed):
+#   cd ~/.cache/pi-orch/home-k8s/scratch/mg-evalkit
+#   uv run --with requests python scripts/run_eval.py \
+#     --base http://medgemma2-llamacpp.default.svc.cluster.local:8000/v1 --model medgemma2-gguf \
+#     --set sets/medqa_test_300.jsonl --concurrency 4 --max-tokens 512 --out runs/gguf-q4__medqa.jsonl
+#   (repeat per set: medmcqa_val_300 / pubmedqa_labeled_250 / vqarad_test_200; paired A/B with scripts/compare.py.)
+#
+# SIZING (derived from apps/medgemma2-models.yaml set + the MiniCPM5 llama.cpp trial on this same card; NOT measured
+# for this model): Q4_K_M of a 26B-A4B ≈ 15-17 GiB of the 32 GiB card. `--ctx-size 524288 --parallel 4` = four
+# independent 128K slots. **If the server OOMs at startup, drop --ctx-size to 262144 (4 x 64K)** and, if it still
+# refuses, to 131072. KV is f16 (the default — kept because this is the quality baseline; for a VRAM-fitting
+# variant add `-ctk q8_0 -ctv q8_0`, which cost MiniCPM5 nothing measurable in quality on this box).
+# SWA: Gemma-style sliding layers use llama.cpp's DEFAULT compact SWA cache — do NOT pass --swa-full (it would blow
+# the windowed layers up to full-context sizing for zero quality gain at these context lengths).
+# ZDR: --cache-ram 0 keeps llama.cpp's host prompt-cache off entirely (no prompt-derived bytes in RAM-cached files,
+# and bigly's 16 GB host cannot afford it anyway; the flag is proven on this box by apps/minicpm5-15b-llamacpp.yaml.hold).
+#
+# POD FACTS (shared with the Radiance pods, see .agents/skills/qwen38-27b-radiance): amd.com/gpu: 1 = one whole card,
+# schedulerName hami-scheduler (the amd node admits GPU pods only through it), renderD/kfd are 0666 so non-root needs
+# no render group, Talos applies RuntimeDefault seccomp itself. No API key (cluster-internal, same decision as the
+# other engines). Image = llama.cpp b12888 (2026-12-01) ROCm 7.2.1 server build (targets gfx1201); same digest as
+# apps/minicpm5-15b-llamacpp.yaml.hold. The image's own entrypoint is /app/llama-server and it ships
+# LLAMA_ARG_HOST=0.0.0.0 / LLAMA_ARG_PORT=8080; we override the entrypoint with a shell wrapper so env GGUF expands,
+# and pass host/port explicitly (args beat those env vars).
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: medgemma2-llamacpp
+  namespace: default
+  labels: { app.kubernetes.io/name: medgemma2-llamacpp }
+spec:
+  replicas: 0            # PARKED. Free qwen-image-radiance's card first, then scale to 1.
+  strategy: { type: Recreate }
+  selector:
+    matchLabels: { app.kubernetes.io/name: medgemma2-llamacpp }
+  template:
+    metadata:
+      labels: { app.kubernetes.io/name: medgemma2-llamacpp }
+    spec:
+      schedulerName: hami-scheduler
+      enableServiceLinks: false
+      automountServiceAccountToken: false
+      terminationGracePeriodSeconds: 30
+      nodeSelector: { kubernetes.io/hostname: bigly, home-k8s/vendor: amd }
+      tolerations:
+        - { key: dedicated, operator: Equal, value: amd, effect: NoSchedule }
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1000
+        runAsGroup: 1000
+        seccompProfile: { type: RuntimeDefault }
+      initContainers:
+        # Weights must be on disk before a GPU slot is held, and the GGUF download Job must not overlap a load
+        # (bigly has 16 GB host, no swap; the marker is written by apps/medgemma2-models.yaml's dl.sh).
+        - name: wait-weights
+          image: python:3.12-slim          # unpinned, same as every download/verify Job in this repo (no GPU, CPU-only)
+          command: ["python3", "-c"]
+          args:
+            - |
+              import os, time
+              d, mm = os.environ["GGUF"], os.environ["MMPROJ"]
+              while not (os.path.exists(d) and os.path.exists(mm)
+                         and os.path.exists("/work/.verified-gguf-ggml-45b0d6b03715c0b5616e54c66ea91f3aa46830ee")):
+                  print("waiting for weights", d, flush=True); time.sleep(15)
+              print("weights present", flush=True)
+          env:
+            - { name: GGUF, value: /work/gguf-ggml/medgemma-2-26B-A4B-it-Q4_K_M.gguf }
+            - { name: MMPROJ, value: /work/gguf-ggml/mmproj-medgemma-2-26B-A4B-it-Q8_0.gguf }
+          securityContext: { allowPrivilegeEscalation: false, capabilities: { drop: ["ALL"] }, readOnlyRootFilesystem: true }
+          resources:
+            requests: { cpu: 10m, memory: 16Mi }
+            limits: { memory: 64Mi }
+          volumeMounts:
+            - { name: work, mountPath: /work, readOnly: true }
+      containers:
+        - name: llama
+          # llama.cpp b12888 (2026-12-01), ROCm 7.2.1 server build, pinned by digest (same image as the MiniCPM5 trial).
+          image: ghcr.io/ggml-org/llama.cpp:server-rocm-b12888@sha256:065824e1f5f3f8f259d00f58fcac84c4361cdee1453a6a89d198464e8b2fcc97
+          command: ["/bin/sh", "-c", "exec /app/llama-server --model \"$GGUF\" \"$@\""]
+          args:
+            - --mmproj
+            - /work/gguf-ggml/mmproj-medgemma-2-26B-A4B-it-Q8_0.gguf
+            - --alias
+            - medgemma2-gguf
+            - --host
+            - 0.0.0.0
+            - --port
+            - "8000"
+            - -ngl
+            - "999"
+            - -fa
+            - "on"                              # = --flash-attn on (short form; same flag the MiniCPM5 pod spells long)
+            - --ctx-size
+            - "524288"                          # 4 slots x 128K with --parallel 4. OOM at start -> 262144, then 131072.
+            - --parallel
+            - "4"
+            # - -ctk                              # UNCOMMENT for the q8_0 KV variant (frees ~half the KV):
+            # - q8_0
+            # - -ctv
+            # - q8_0
+            - --batch-size
+            - "2048"                            # ubatch 512 -> 2048 nearly halved short-prompt TTFT on this card (2026-12-03)
+            - --ubatch-size
+            - "2048"
+            - --load-mode
+            - dio                               # O_DIRECT: weights never enter the page cache (the 2026-12-03 reboot fix)
+            - --cache-ram
+            - "0"                               # ZDR + 16 GB host: host prompt-cache off (2 GiB limit; even 8 GiB OOMKilled there)
+            - --jinja
+            - --threads
+            - "2"
+            - --metrics
+            - --no-webui
+          ports:
+            - { name: http, containerPort: 8000 }
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities: { drop: ["ALL"] }
+            readOnlyRootFilesystem: true
+          env:
+            - { name: HOME, value: /tmp }
+            - { name: GGUF, value: /work/gguf-ggml/medgemma-2-26B-A4B-it-Q4_K_M.gguf }
+            # alternatives: /work/gguf-ggml/medgemma-2-26B-A4B-it-Q6_K.gguf
+            #             /work/gguf-unsloth/medgemma-2-26B-A4B-it-UD-Q5_K_XL.gguf
+            - { name: MMPROJ, value: /work/gguf-ggml/mmproj-medgemma-2-26B-A4B-it-Q8_0.gguf }
+          startupProbe:            # ~16 GiB cold load at 2.2-2.6 GB/s on the x16 card, ~80 s on the x4 card: allow 10 min
+            httpGet: { path: /health, port: http }
+            periodSeconds: 10
+            failureThreshold: 60
+          readinessProbe:
+            httpGet: { path: /health, port: http }
+            periodSeconds: 10
+            timeoutSeconds: 5
+          livenessProbe:           # conservative: a 128K prefill must not look like a hang (61 s TTFT measured at 100K on MiniCPM5)
+            httpGet: { path: /health, port: http }
+            periodSeconds: 30
+            timeoutSeconds: 10
+            failureThreshold: 6
+          resources:
+            requests: { amd.com/gpu: "1", cpu: "1", memory: 2Gi }
+            limits: { amd.com/gpu: "1", cpu: "2", memory: 6Gi }   # proven envelope for llama.cpp on this box (MiniCPM5)
+          volumeMounts:
+            - { name: work, mountPath: /work, readOnly: true }
+            - { name: tmp, mountPath: /tmp }
+      volumes:
+        - name: work
+          persistentVolumeClaim: { claimName: medgemma2-workspace, readOnly: true }   # declared in apps/medgemma2-models.yaml
+        - name: tmp
+          emptyDir: { sizeLimit: 2Gi }
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: medgemma2-llamacpp
+  namespace: default
+  labels: { app.kubernetes.io/name: medgemma2-llamacpp }
+spec:
+  type: ClusterIP
+  selector: { app.kubernetes.io/name: medgemma2-llamacpp }
+  ports:
+    - { name: http, port: 8000, targetPort: http }
