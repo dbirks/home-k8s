@@ -52,7 +52,7 @@ metadata:
   namespace: default
   labels: { app.kubernetes.io/name: medgemma2-llamacpp }
 spec:
-  replicas: 1            # 2026-12-05: GGUF baselines on the card qwen-image-radiance freed (#184)
+  replicas: 0            # 2026-12-05: GGUF baselines done (Q4_K_M, UD-Q5_K_XL, Q6_K x 4 sets); card handed to calibration
   strategy: { type: Recreate }
   selector:
     matchLabels: { app.kubernetes.io/name: medgemma2-llamacpp }

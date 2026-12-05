@@ -1,0 +1,438 @@
+# MedGemma 2 26B-A4B: the GPTQ calibration run (Radiance Gram taps) on BOTH of bigly's R9700s.
+# Issue #184. The padded checkpoint and the all-bf16 container it converts (steps 1-2) live in
+# apps/medgemma2-quant.yaml / apps/medgemma2-convert.yaml; the serve side is
+# apps/medgemma2-radiance.yaml; the eval kit that owns the corpus is outside the repo
+# (~/.cache/pi-orch/home-k8s/scratch/mg-evalkit, deliberately uncommitted).
+#
+# Read the Job's own header below for the four source questions (TP2 support, the corpus format,
+# the slice sizes, the merge) - every claim there carries a file:line from the v2.5.0 tree at
+# ~/.cache/pi-orch/home-k8s/scratch/mg-radiance-gemma/src/radiance-2.5.0.
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: medgemma2-calib-tools
+  namespace: default
+data:
+  # Rebuilds the eval kit's calibration corpus from public data, proves its sha256, and writes the
+  # JSONL form --calib-corpus reads. Extracted from the kit's scripts/build_sets.py (build_calib and
+  # its inputs only). The text itself is public (CC-BY-SA + MIT) but is NOT committed here: the
+  # 109 pubids below are identifiers, not content.
+  calib_corpus.py: |
+    #!/usr/bin/env python3
+    """Rebuild the MedGemma 2 calibration corpus (issue #184) byte-identically to the eval kit's
+    sets/calib.txt, verify its sha256, and write the JSONL form `radiance --calib-corpus` reads.
+
+    Extracted from the eval kit's scripts/build_sets.py: PINNED (only the two datasets this needs),
+    the seed, and build_calib + its helpers VERBATIM. The four eval sets are not rebuilt: build_calib
+    never reads them, it reads only the KL-window pubid exclusion they produced, which is frozen in
+    KL_CONSUMED below (109 pubids, seed 12345). If that freeze were wrong in any way that changes the
+    corpus, the sha256 check at the end fails and this exits non-zero.
+
+    Public data only: Salesforce/wikitext (CC-BY-SA-3.0/GFDL) + qiaojin/PubMedQA pqa_artificial (MIT).
+    No patient data. No HF token. Telemetry off.
+
+        python3 calib_corpus.py --out /corpus --expect-sha256 d6f4...f2e1 --jsonl /corpus/calib.jsonl
+    """
+    from __future__ import annotations
+    import argparse, hashlib, itertools, json, os, re, sys, unicodedata
+    from pathlib import Path
+
+    SEED = 12345                 # build_sets.py --seed; it is what froze KL_CONSUMED, not used here
+    ART_CAP = 8000               # build_sets.py --art-cap
+    WIKI_CAP = 15000             # build_calib(wiki_cap=)
+    TARGET_TOKENS = 200_000      # build_calib(target_tokens=); a char/4 estimate, not tokenizer-exact
+    PINNED = {
+        "qiaojin/PubMedQA": "9001f2853fb87cab8d220904e0de81ac6973b318",
+        "Salesforce/wikitext": "b08601e04326c79dfdd32d625aee71d232d685c3",
+    }
+    # The pqa_artificial pubids the eval kit's kl_windows.jsonl consumed (build_bio_windows' `consumed`
+    # return, build_sets.py:260-296, called from main() at :430 over the rng state the four eval builds
+    # left). build_calib excludes them so calibration stays disjoint from the KL reference windows.
+    KL_CONSUMED = set("""
+    10729388 10733769 10738582 10751296 12751685 12752836 12756358 12760367 12766647 12766901 12767501 12778023 12778449 15364618 15561003 15561266 15566818 15576070 15579213 15583113 16371606 16387745 16387807 16387809 16394685 16399296 16530525 16554388 16554391 16556668 17276438 17283572 17287240 17292422 17293266 17296428 18547972 18548529 18563389 18569948 18570011 18570934 18571585 19258922 19539913 19542178 19545432 19552804 19556380 19556728 19560702 19564269 19566955 19568603 22767418 22775473 22777799 22786786 22801072 22802010 22803432 24587192 24602119 24608032 24612625 24613612 24614663 24750552 24753128 24756473 24758347 24760110 24766791 25073593 25077799 25085642 25086070 25086075 25091469 25422913 25424363 25427583 25433691 25443141 25443702 25446583 25452390 26525812 26527378 26535381 26553442 26553843 26554451 26859615 26860892 26861252 26865894 26868273 26872061 26872788 26878122 27495386 27497600 27498274 27506724 27519527 7488446 7492021 8353880
+    """.split())
+
+
+    def norm_ws(s):                                # build_sets.py:64-66
+        s = unicodedata.normalize("NFKC", s or "")
+        return re.sub(r"\s+", " ", s).strip()
+
+
+    def context_text(r, limit=12000):              # build_sets.py:48-61
+        ctx = r.get("context") or {}
+        if isinstance(ctx, str):
+            msgs = [ctx]
+        elif isinstance(ctx, dict):
+            msgs = ctx.get("contexts") or ctx.get("abstracts") or []
+        else:
+            msgs = list(ctx)
+        body = norm_ws(" ".join(norm_ws(m) for m in msgs if isinstance(m, str)))
+        if not body and r.get("long_answer"):
+            body = norm_ws(r["long_answer"])
+        return body[:limit]
+
+
+    def estimate_tokens(text):                     # build_sets.py:77-79
+        return max(1, round(len(text) / 4))
+
+
+    def load_rows(name, config, split, cap=0):     # build_sets.py:82-96, streaming, no image cast
+        from datasets import load_dataset
+        ds = load_dataset(name, *([config] if config else []), split=split, streaming=True,
+                          revision=PINNED[name])
+        return list(ds if not cap else itertools.islice(ds, cap))
+
+
+    def build_calib(out, art_rows, target_tokens=TARGET_TOKENS, wiki_cap=WIKI_CAP):
+        """build_sets.py:297-349 verbatim, with bio_pubids_used = KL_CONSUMED."""
+        bio_target = int(target_tokens * 0.30)
+        gen_target = target_tokens - bio_target
+
+        gen_rows = load_rows("Salesforce/wikitext", "wikitext-103-raw-v1", "train", cap=wiki_cap)
+        docs, acc = [], 0
+        for r in gen_rows:
+            para = norm_ws("\n".join(r.get("text") or []))
+            if len(para) < 400:
+                continue
+            para = para[:4000]
+            docs.append(para)
+            acc += estimate_tokens(para)
+            if acc >= gen_target * 1.25:
+                break
+
+        used = set(KL_CONSUMED)
+        bio, bio_pubids, bacc = [], set(), 0
+        for r in sorted(art_rows, key=lambda x: str(x["pubid"])):
+            pid = str(r["pubid"])
+            if pid in used:
+                continue
+            body = context_text(r, limit=4000)
+            if len(body) < 400:
+                continue
+            bio.append(body)
+            bio_pubids.add(pid)
+            bacc += estimate_tokens(body)
+            if bacc >= bio_target * 1.25:
+                break
+
+        doc_text = "\n\n".join(bio + docs)
+        over = estimate_tokens(doc_text) - target_tokens
+        while over > target_tokens * 0.05 and docs:
+            over -= estimate_tokens(docs.pop())
+        doc_text = "\n\n".join(bio + docs)
+        calib = out / "calib.txt"
+        calib.write_text(doc_text + "\n", encoding="utf-8")
+        return {"chars": len(doc_text), "general_docs": len(docs), "biomedical_docs": len(bio),
+                "bio_pubids": len(bio_pubids)}
+
+
+    def main():
+        ap = argparse.ArgumentParser()
+        ap.add_argument("--out", default="/corpus")
+        ap.add_argument("--expect-sha256", required=True)
+        ap.add_argument("--jsonl", default="", help="where to write the Radiance JSONL corpus")
+        a = ap.parse_args()
+        os.environ.setdefault("HF_HUB_DISABLE_TELEMETRY", "1")
+        out = Path(a.out); out.mkdir(parents=True, exist_ok=True)
+
+        art = load_rows("qiaojin/PubMedQA", "pqa_artificial", "train", cap=ART_CAP)
+        stats = build_calib(out, art)
+
+        data = (out / "calib.txt").read_bytes()
+        got = hashlib.sha256(data).hexdigest()
+        print(f"calib.txt: {len(data)} bytes, {stats['biomedical_docs']} biomedical + "
+              f"{stats['general_docs']} general docs, {stats['chars']} chars, sha256 {got}")
+        if got != a.expect_sha256:
+            print(f"FATAL: sha256 {got} != expected {a.expect_sha256}", file=sys.stderr)
+            _bye(3)
+        print("sha256 OK: identical to the eval kit's sets/calib.txt")
+
+        if a.jsonl:
+            # Radiance takes JSONL, one {"prompt": string} a line (core/config.cpp:1378-1381;
+            # core/kld.cpp:316-323 refuses any other shape). norm_ws() collapsed every doc's
+            # whitespace, so no doc holds a newline and splitting on the "\n\n" joiner is lossless -
+            # asserted by rejoining.
+            text = data.decode("utf-8").rstrip("\n")
+            prompts = text.split("\n\n")
+            assert "\n\n".join(prompts) == text, "the doc split is not lossless"
+            assert all("\n" not in p for p in prompts), "a doc holds a newline"
+            with open(a.jsonl, "w", encoding="utf-8") as fh:
+                for p in prompts:
+                    fh.write(json.dumps({"prompt": p}, ensure_ascii=False) + "\n")
+            print(f"wrote {len(prompts)} documents, {os.path.getsize(a.jsonl)} bytes -> {a.jsonl}")
+
+        _bye(0)
+
+
+    def _bye(code):
+        # huggingface_hub leaves worker threads that never join, which kept this process alive for
+        # minutes after the corpus was written and proven. A Job init container that does not exit
+        # holds the pod, so leave hard once the checks have passed.
+        sys.stdout.flush(); sys.stderr.flush()
+        os._exit(code)
+
+
+    if __name__ == "__main__":
+        main()
+  calib.yaml: |
+    # Radiance 2.5.0 config for the MedGemma 2 26B-A4B CALIBRATION run (issue #184,
+    # apps/medgemma2-calib.yaml). A --calib-corpus run replaces the server
+    # (core/config.cpp:1378-1381), so nothing ever listens on this port. Every key below is one
+    # apps/medgemma2-radiance.yaml / apps/qwen38-27b-radiance.yaml prove this image accepts, and
+    # nothing else. `radiance --config F --check` runs first in the Job and names any key this build
+    # refuses; --tp / --p2p / --tp-wire are passed on the command line instead (core/config.cpp:594,
+    # :611, :595).
+    server:
+      host: 0.0.0.0
+      port: 8000
+    memory:
+      gpu-headroom-mib: 512        # the live engines settled on 96-128 for a 22.6 GiB TP1 load; a first TP2 load starts looser
+      host-headroom-mib: 512       # the 4096 default refused loads inside a pod limit on this 15 GiB box
+      queue-reserve: 2
+    # cards / p2p / tp-wire are deliberately NOT here. `cards` is a fleet key with no CLI twin to check against, and the
+    # pod is handed exactly two cards, so the default (every visible card) is both; p2p and tp-wire go on the command
+    # line below, where the source's own option table proves them (core/config.cpp:611 --p2p, :595 --tp-wire).
+    models:
+      medgemma2-bf16-calib:
+        model: /work/out/medgemma2-bf16.rad
+        tp: 2                      # 51.97 GiB of bf16 weights over two 32 GiB cards (rad-info on the built container); the Job also passes --tp 2, the same value
+        placement: all_vram        # `vram` is refused
+        weights-disk-tier: false   # stream nothing: bigly has no host headroom
+        max-model-len: 4096        # the container was converted --max-ctx 8192; the corpus's longest doc is 3385 chars
+        max-num-seqs: 2            # a prefill-only run: keep the KV ledger small (a windowed group costs ~100 MiB/seq at bf16)
+        max-num-batched-tokens: 2048
+        kv-cache-dtype: bf16       # this arch accepts bf16 or i8 only; bf16 is the honest recording run
+        num-speculative-tokens: 0  # a calibration run drafts nothing (core/engine_bringup.cpp:1245-1252)
+        prefix-cache-mib: 0        # ZDR; calib mode forces the prefix cache off anyway (:1253-1254)
+        # mm-max-patches is deliberately absent: a --calib-corpus run zeroes it (:1251), which is what
+        # keeps the bf16 vision tower off the card (arch/gemma4/gemma4.cpp:1074) — about 1 GiB a rank.
+---
+# MedGemma 2 26B-A4B GPTQ calibration on bigly's two R9700s (issue #184, step 4 of
+# ~/.cache/pi-orch/home-k8s/scratch/mg-recipes/plan.md). SUSPENDED BY DESIGN: the orchestrator
+# unsuspends it once BOTH cards are free (park apps/qwen38-27b-radiance.yaml and
+# apps/inkling2-mini-radiance.yaml / apps/qwen-image-radiance.yaml, one card each).
+#
+# WHAT IT DOES
+#   1. init: rebuilds the eval kit's calibration corpus from public data and PROVES it by sha256
+#      (d6f42ab829d7a7ba9e0a5823e501b61061bed0f7e070d402af64310601f0f2e1), in JSONL form, on tmpfs.
+#   2. serves the all-bf16 container /work/out/medgemma2-bf16.rad (55,810,732,032 bytes on disk,
+#      51.97 GiB of weight data, 8473 tensors - rad-info as printed by the finished
+#      medgemma2-convert-bf16 Job) at --tp 2, and runs the corpus through prefill once per layer
+#      slice, writing each slice's Grams to /work/calib/<lo>-<hi>.
+#   3. merges the slices into /work/calib/all by symlink and prints the file count + total bytes.
+#     That directory is what the conversions read: CALIB=/work/calib/all rad-convert ... (step 5).
+#     Expected: 245 files (rank 0: 6 a sliding layer, 7 a full one; rank 1: 2 a layer), 4,876,647,840
+#     bytes = 4.54 GiB. /work had 105.1 GB free when the bf16 container was written (measured), so
+#     the Grams are not a disk question; the Q4/Q5/Q6 outputs are.
+#
+# WHY TP2 AND NOT PLAN.md's TP1 SLICES: the 51.97 GiB bf16 container does not fit one 32 GiB card.
+#   gemma4's tap is TP-aware by construction: the residual-stream taps (attn_qkv / attn_q+attn_k /
+#   ffn_gate_up / ffn_gate_up_exps) are whole on every rank, so rank 0 writes them; the column-split
+#   taps (attn_output, ffn_down) see only this rank's K/2 input columns, so EVERY rank writes
+#   `gram.r<rank>.blk.N.<stem>.part.bin`, which libquant places on the diagonal in rank order
+#   (arch/gemma4/gemma4.cpp:2458-2466, :2496-2498; libquant/lq_hess.h:53-63; libquant/lq_hess.cpp:297-341).
+#   rad-convert's GPTQ reader consumes that: with no whole file it reads the parts, requires them to
+#   cover K exactly and be domain 0 (lq_hess.cpp:300-331, :345-360). Upstream proves the whole loop at
+#   --tp 2 end to end - the tap, rad-convert with a GPTQ recipe, and the KL gain - on a tiny Gemma 4
+#   shaped like the 31B, including a negative control where swapping the ranks' parts costs most of
+#   the benefit (tests/engine_e2e_test.cpp:1267-1332). No arch-level TP refusal applies to gemma4:
+#   the `--tp 1 only` message is qwen35's int8 trunk (arch/qwen35_fp8/qwen35_fp8.cpp:1181) and the
+#   expert-slicing refusal is the quantised-expert block's (arch/common/rad_block_moe_q.h:1601-1606),
+#   which a bf16 container never enters.
+#   Two caveats, both from the source, both acceptable here:
+#     - the experts' pooled DOWN Gram is written by rank 0 only (:2500-2503), and experts are split
+#       by count under TP (n_local = 128/2, expert_base = rank*n_local, :736-737), so that arm is fit
+#       on the rows routed to rank 0's 64 experts (lq_hess.cpp:345-350 anticipates exactly this). The
+#       plan already expects the down arm to be the weaker one (docs/MOE-W4.md:287-297).
+#     - the parts leave the cross-rank products at zero by design (lq_hess.h:58-63).
+#
+# SLICES (question 3). Each tapped input is one f32 K x K PERSIST buffer per recorded layer, on
+# EVERY rank (arch/common/rad_linear.h:2151-2167), sized from this container's own rad-info
+# geometry (n_embd 2816, n_head 16, head_dim 256 sliding / 512 full, n_ff 2176, experts of 768, 30
+# layers = 25 sliding + 5 full at (l+1)%6==0):
+#     tap_in 30.23 + tap_gu 30.23 + tap_egu 30.23 + tap_edn 2.25 + tap_o (2048: 16.00 sl, 4096:
+#     64.00 full) + tap_dn (1088: 4.51)  =  113.45 MiB a sliding layer, 161.45 MiB a full layer.
+#   All 30 layers at once: 3643 MiB = 3.56 GiB A RANK (the plan's 6.3 GiB was the TP1 figure: the o
+#   and down taps halve, the residual-stream ones do not). The card has 32,624 MiB (measured: the
+#   hami.io/node-amd-register annotation on bigly, read 2026-12-05) minus ~25.5 GiB of per-rank
+#   weights (derived: experts/attn/dense/embedding split 2 ways, router+norms replicated, the vision
+#   tower not loaded) = ~6.3 GiB of room, out of which KV + the step's activations + the ROCm
+#   context + gpu-headroom-mib take ~1.3-1.9 GiB (DERIVED, NOT MEASURED). 15-layer slices cost
+#   1.76-1.80 GiB a rank and leave ~3-4 GiB, which is the fewest runs that clear the 3 GiB bar;
+#   if the load refuses, set CALIB_SLICES="0:6 6:12 12:18 18:24 24:30" (0.71 GiB a rank) and rerun -
+#   a refusal happens at declare, before the corpus is prefilled, so it costs minutes.
+#   Each run is all-or-nothing: the files appear only after the WHOLE corpus has passed through
+#   prefill once, because --calib-corpus tells the plugin the corpus's own token count
+#   (core/engine_bringup.cpp:1114, abi/rad_builder.h:263-270) and RADIANCE_CALIB_TOKENS is only the
+#   environment fallback behind it (arch/common/rad_arch.h:160-168; arch/gemma4/gemma4.cpp:1808).
+#   That is why this file does not set RADIANCE_CALIB_TOKENS: a value below the corpus size would
+#   only ever bite on the fallback path and would truncate the statistics.
+#
+# THE CORPUS (question 2). --calib-corpus takes JSONL, one object with a "prompt" STRING per line;
+#   any other line is a hard format error (core/config.cpp:1378-1381; core/kld.cpp:316-319), and
+#   "source" / "score_from" are optional extras (:325-326). Each line is one document, tokenised as
+#   a rendered template tokenises it (control tokens parsed, nothing prepended, :320-322), prefilled
+#   exactly once with the prefix cache forced off (core/engine_bringup.cpp:1243-1254); a document
+#   the KV pool cannot hold is refused before anything runs (core/engine_kld.cpp:262-271) and any
+#   preemption fails the run rather than double-counting a token (:294-300).
+#   The text is NOT in git: the init container rebuilds it from the pinned public datasets
+#   (wikitext-103-raw-v1 train, first 15000 rows; PubMedQA pqa_artificial train, first 8000 rows)
+#   and its sha256 must match the eval kit's sets/calib.txt or the pod exits non-zero. The corpus
+#   lives on tmpfs (emptyDir medium: Memory), never on the PVC. What the PVC gets is the Grams:
+#   second moments of public text, which is the same class of artifact plan.md §4 already records -
+#   flag it to the owner if #184's ZDR reading says otherwise, since it is prompt-derived data on disk.
+#
+# HOW TO RUN (after both cards are free; Flux reconciles this file, so the Job goes back SUSPENDED
+#   after every sync - unsuspend with):
+#     kubectl --context admin@home -n default patch job medgemma2-calib --type=merge -p '{"spec":{"suspend":false}}'
+#   Watch:  kubectl --context admin@home -n default logs -f job/medgemma2-calib
+#   Resume: each slice leaves /work/calib/<lo>-<hi>/.done, so a re-run skips finished slices.
+#   After it: park nothing else; restore the two engines this pod displaced.
+#
+# VERIFIED: the corpus script's sha256 (the exact text embedded in the ConfigMap below), py_compile,
+#   sh -n on both container scripts, the YAML, and `kubectl apply --dry-run=server`.
+# NOT VERIFIED (nothing has run on a card yet): that the TP2 load fits, the real free-VRAM ledger,
+#   the corpus's tokeniser-exact token count, the run's wall time, that the container's metadata
+#   carries top_k_experts (if not, declare refuses by name, arch/gemma4/gemma4.cpp:730-733), and the
+#   expert-down Gram caveat above. This Job cannot make the model better by itself: no Grams -> the
+#   GPTQ recipes silently degrade to round-to-nearest, which is why it asserts file counts.
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: medgemma2-calib
+  namespace: default
+  labels: { app.kubernetes.io/name: medgemma2-calib }
+spec:
+  suspend: true                  # the orchestrator unsuspends once both cards are free
+  ttlSecondsAfterFinished: 604800
+  backoffLimit: 0
+  activeDeadlineSeconds: 28800    # 2 slices x (a ~52 GiB TP2 load + a ~200K-token prefill pass); double it for 6-layer slices
+  template:
+    spec:
+      restartPolicy: Never
+      schedulerName: hami-scheduler
+      enableServiceLinks: false
+      automountServiceAccountToken: false
+      nodeSelector: { kubernetes.io/hostname: bigly, home-k8s/vendor: amd }
+      tolerations:
+        - { key: dedicated, operator: Equal, value: amd, effect: NoSchedule }
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1000
+        runAsGroup: 1000
+        seccompProfile: { type: RuntimeDefault }
+      initContainers:
+        # Rebuild the corpus from public data, prove the sha256, and write Radiance's JSONL form.
+        # No /work here: nothing prompt-derived touches the PVC from this container.
+        - name: corpus
+          image: python:3.12-slim
+          command: ["/bin/sh", "-c"]
+          args:
+            - |
+              set -eu
+              export HOME=/tmp TMPDIR=/tmp XDG_CACHE_HOME=/tmp HF_HOME=/tmp/hf \
+                     HF_HUB_DISABLE_TELEMETRY=1 PIP_NO_CACHE_DIR=1 PIP_DISABLE_PIP_VERSION_CHECK=1 \
+                     PIP_BREAK_SYSTEM_PACKAGES=1
+              mkdir -p /tmp/py
+              python -m pip install --quiet --target /tmp/py "datasets==5.2.0"
+              PYTHONPATH=/tmp/py python /tools/calib_corpus.py --out /corpus \
+                --expect-sha256 "$CALIB_SHA256" --jsonl /corpus/calib.jsonl
+              ls -l /corpus
+              wc -l /corpus/calib.jsonl
+          env:
+            - { name: CALIB_SHA256, value: d6f42ab829d7a7ba9e0a5823e501b61061bed0f7e070d402af64310601f0f2e1 }
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities: { drop: ["ALL"] }
+            readOnlyRootFilesystem: true
+          resources:
+            requests: { cpu: 100m, memory: 512Mi }
+            limits: { cpu: "3", memory: 2Gi }   # measured peak RSS 452 MiB with datasets 5.2.0 (workstation, 2026-12-05)
+          volumeMounts:
+            - { name: corpus, mountPath: /corpus }
+            - { name: tools, mountPath: /tools, readOnly: true }
+            - { name: tmp, mountPath: /tmp }
+      containers:
+        - name: calib
+          image: docker.io/stilldeadcode/radiance:2.5.0@sha256:8d34f9aeff9848da8b3bb7a0f5bccc69293bb238c43f9aca82286343834ce30d
+          command: ["/bin/sh", "-c"]
+          args:
+            - |
+              set -eu
+              until [ -f /work/out/.done-bf16 ]; do echo "waiting for the bf16 container"; sleep 60; done
+              ls -l /work/out/medgemma2-bf16.rad
+              test -s /corpus/calib.jsonl
+              # A .tmp Gram means a tap died mid-dump; readers ignore it, and converting against a
+              # half-written directory would be silent. Refuse instead (arch/common/rad_arch.h:203-206).
+              if find /work/calib -name '*.tmp' 2>/dev/null | grep -q .; then
+                echo "FATAL: /work/calib holds a .tmp gram from a dead tap; delete it and rerun that slice"; exit 1
+              fi
+              radiance --config /tools/calib.yaml --check
+              mkdir -p /work/calib
+              for R in ${CALIB_SLICES}; do
+                L=${R%:*}; H=${R#*:}; D=/work/calib/$L-$H
+                if [ -f "$D/.done" ]; then echo "slice $R already recorded, skipping"; continue; fi
+                mkdir -p "$D"
+                date -u; df -h /work
+                # --tp 2 + --p2p off (no P2P on this board: 256 MB BAR0, Z170 not p2pdma-listed, so the all-reduce
+                # rides pinned host RAM) + --tp-wire exact (a lossy wire would perturb what the Grams integrate).
+                radiance --config /tools/calib.yaml --tp 2 --p2p off --tp-wire exact \
+                         --calib-corpus /corpus/calib.jsonl \
+                         --calib-dir "$D" --calib-layers "$R" > /tmp/calib-$L-$H.log 2>&1 \
+                  || { tail -80 /tmp/calib-$L-$H.log; exit 1; }
+                grep -E "calib: [0-9]+ documents|wrote the Hessians|no peer-to-peer|headroom|free" \
+                  /tmp/calib-$L-$H.log | tail -25
+                # gemma4 writes rank 0 six files a sliding layer and seven a full one (attn_q+attn_k
+                # replace attn_qkv on the full layers), plus two per rank of column-split parts
+                # (arch/gemma4/gemma4.cpp:2471-2503). Assert it, so a silent partial tap cannot pass.
+                E0=0; E1=0; l=$L
+                while [ "$l" -lt "$H" ]; do
+                  if [ $(( ($l + 1) % 6 )) -eq 0 ]; then E0=$((E0+7)); else E0=$((E0+6)); fi
+                  E1=$((E1+2)); l=$((l+1))
+                done
+                N0=$(find "$D" -name 'gram.r0.*.bin' | wc -l); N1=$(find "$D" -name 'gram.r1.*.bin' | wc -l)
+                echo "slice $R: rank 0 wrote $N0 file(s) (expected $E0), rank 1 wrote $N1 (expected $E1)"
+                [ "$N0" -eq "$E0" ] && [ "$N1" -eq "$E1" ] || { ls -l "$D" | head -30; exit 1; }
+                touch "$D/.done"; date -u
+              done
+              # Merge the slices by symlink into one directory: calib= names a directory and the
+              # reader looks weights up by file name, so a merged view is one argument and needs no
+              # re-recording (plan.md §4; libquant/lq_hess.cpp:26, :345-360).
+              mkdir -p /work/calib/all
+              for D in /work/calib/[0-9]*-[0-9]*; do
+                for f in "$D"/gram.*.bin; do ln -sf "$f" /work/calib/all/; done
+              done
+              N=$(find /work/calib/all -maxdepth 1 -name 'gram.*.bin' | wc -l)
+              # busybox ash adds are 32-bit; the merged total is ~4.6e9, so sum it in awk
+              B=$(for f in /work/calib/all/gram.*.bin; do stat -c %s "$f"; done | awk '{s+=$1} END {printf "%.0f (%.2f GiB)", s, s/1073741824}')
+              echo "merged /work/calib/all: $N file(s), $B"
+              [ "$N" -eq 245 ] || echo "NOTE: 245 files were expected for a 30-layer recording (25 sliding x8 + 5 full x9); got $N"
+              ls -l /work/calib/all | head -6
+              M=$(find /work/calib/all -maxdepth 1 -name 'gram.*.bin.tmp' | wc -l); [ "$M" -eq 0 ] || { echo "FATAL: $M staged .tmp file(s)"; exit 1; }
+              echo "next: CALIB=/work/calib/all rad-convert /work/medgemma-2-26b-a4b-it-pad --recipe <the medgemma2-q*-i8t recipe> -o <out> --gpus 0 --gpu-workers 1 --max-ctx 131072 -v"
+              df -h /work
+          env:
+            - { name: HOME, value: /tmp }
+            - { name: OMP_NUM_THREADS, value: "2" }
+            - { name: CALIB_SLICES, value: "0:15 15:30" }   # see the header: 6-layer bands if the load refuses
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities: { drop: ["ALL"] }
+          resources:
+            requests: { amd.com/gpu: "2", cpu: "1", memory: 6Gi }
+            limits: { amd.com/gpu: "2", cpu: "3", memory: 10Gi }   # bigly has ~15 GiB allocatable, no swap; a 2-rank load of a 52 GiB container is the risk here
+          volumeMounts:
+            - { name: work, mountPath: /work }
+            - { name: tools, mountPath: /tools, readOnly: true }
+            - { name: corpus, mountPath: /corpus, readOnly: true }
+            - { name: tmp, mountPath: /tmp }
+      volumes:
+        - name: work
+          persistentVolumeClaim: { claimName: medgemma2-workspace }
+        - name: tools
+          configMap: { name: medgemma2-calib-tools }
+        - name: corpus
+          emptyDir: { medium: Memory, sizeLimit: 64Mi }   # tmpfs: 0.85 MiB of corpus, nothing prompt-derived on disk
+        - name: tmp
+          emptyDir: { sizeLimit: 4Gi }                     # pip site-packages (~300 MB), the HF cache, and per-slice logs
