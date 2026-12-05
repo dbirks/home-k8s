@@ -40,6 +40,9 @@
 #   host RSS, decode tax from page faults.
 #   7a -> refused at startup: "--language-model-only does not support ['Qwen4ExpForConditionalGeneration']" (this image
 #   only allows DeepseekV4/Gemma4/Cosmos3/...). 7b: file-backed PLE only.
+#   7b -> pool 510,592 (+6.5K), node MemAvailable 1.8 -> 20.7 GiB, pod anon 5.3 GiB + 19.6 GB page cache. BUT decode
+#   55-119 tok/s (vs 179) with ~6M major faults: the default 8 GiB resident-set trimmer keeps evicting table pages.
+#   7c: SGLANG_QWEN4_PLE_FILE_RSS_BUDGET_GB=0 (let the whole 19.1 GiB stay in page cache).
 ---
 apiVersion: apps/v1
 kind: Deployment
@@ -129,6 +132,7 @@ spec:
             - { name: NVIDIA_VISIBLE_DEVICES, value: "all" }
             - { name: NVIDIA_DISABLE_REQUIRE, value: "1" }     # image CUDA may be newer than driver 580's 13.0 (minor-version compat)
             - { name: CUDA_DISABLE_CONTROL, value: "true" }    # HAMi allocator passthrough; the only GPU tenant on the laptop
+            - { name: SGLANG_QWEN4_PLE_FILE_RSS_BUDGET_GB, value: "0" }  # 7c: no trimmer; the 8 GiB default re-faulted the table (decode 179 -> 50-119 tok/s)
           ports:
             - { name: http, containerPort: 8000 }
           startupProbe:
