@@ -13,8 +13,8 @@
 # on fhir.epic.com and put FHIR_CLIENT_ID (and optional FHIR_CLIENT_SECRET) in personal-medical-agent-secrets
 # (optional until then). The in-app Settings page walks through it.
 #
-# One replica + Recreate: the app holds an owner lock on its data dir. Pinned to talos-210-73x (always-on node;
-# local-path PVCs bind to the first node that runs the pod). Image tracks :main by digest
+# One replica + Recreate: the app holds an owner lock on its data dir. Pinned to talos-8me-tcy (talos-210-73x has
+# ~99% of memory requested by the GPU engine; local-path PVCs bind to the first node). Image tracks :main by digest
 # (personal-medical-agent-image-automation.yaml).
 apiVersion: v1
 kind: PersistentVolumeClaim
@@ -58,7 +58,7 @@ spec:
     spec:
       enableServiceLinks: false
       automountServiceAccountToken: false
-      nodeSelector: {kubernetes.io/hostname: talos-210-73x}
+      nodeSelector: {kubernetes.io/hostname: talos-8me-tcy}
       securityContext:
         runAsNonRoot: true
         runAsUser: 10001
