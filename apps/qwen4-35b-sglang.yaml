@@ -68,7 +68,7 @@ metadata:
   namespace: default
   labels: { app.kubernetes.io/name: qwen4-35b-sglang }
 spec:
-  replicas: 1                                    # 2026-12-05: run 6b live (vLLM A/B and run 8 done)
+  replicas: 0                                    # 2026-12-05 18:55Z: run 9 drove the laptop to host OOM (node NotReady) - stopped to recover
   strategy: { type: Recreate }
   selector:
     matchLabels: { app.kubernetes.io/name: qwen4-35b-sglang }
