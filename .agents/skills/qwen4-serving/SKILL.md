@@ -23,7 +23,13 @@ The manifest header logs every run with numbers; issue 181 has the full write-up
 - GPU: main weights **23.37 GB** with `--ple-offload-embedding`. MTP head **+3.51 GB** (BF16). DFlash2 draft **+1.28 GB**.
 - Host: the FP8 PLE is pinned in host RAM (~20 GB, shows as SHARED on the node). Pod ~25.5 GiB of a 27 GiB limit;
   the laptop is left with ~1.8 GiB available. Nothing else fits on that node while this runs.
-  If host RAM gets tighter: `--ple-offload-backend file` (mmap from NVMe with a resident cap), weights only.
+  `--ple-offload-backend file` (HMM mmap from NVMe) DOES boot on the 5090 and frees ~19 GiB of host RAM, but on this
+  Thunderbolt eGPU it cut decode to 46-137 tok/s (run 7b/7c, 2026-12-05) even with the file fully in page cache and
+  `SGLANG_QWEN4_PLE_FILE_RSS_BUDGET_GB=0`: GPU HMM faults over TB are the cost. Keep the PLE pinned here.
+- `--language-model-only` (skip the vision tower) is refused for `Qwen4ExpForConditionalGeneration` in the qwen4 image.
+- KV floor: measured 5,357 B/token = NVFP4 K+V 2,880 + FP8 QSA indexer 1,280 (fixed for any KV dtype) + padding.
+  No engine stores less (Basalt/llama.cpp/Radiance 10-12 KiB). A bigger pool only comes from smaller GPU weights
+  (every public quant is experts-only, 23.4 GB; FP8 attention/GDN saves ~1.2 GB).
 - KV per token (10 full-attention layers): FP4 ~5 KB (the SGLang default for Qwen4 on Blackwell), FP8 ~9.8 KB
   (~12.7 KB with the DFlash draft KV), BF16 ~19 KB.
 - Recurrent (GDN) state: ~32 MB per slot. With the radix cache a running request holds **5 slots**
