@@ -87,7 +87,7 @@ spec:
                   print("waiting for weights", d, flush=True); time.sleep(15)
               print("weights present", flush=True)
           env:
-            - { name: GGUF, value: /work/gguf-ggml/medgemma-2-26B-A4B-it-Q4_K_M.gguf }
+            - { name: GGUF, value: /work/gguf-ggml/medgemma-2-26B-A4B-it-Q6_K.gguf }   # 2026-12-05: Q4_K_M done (MedQA 86.3, MedMCQA 72.3, PubMedQA 78.4, VQA-RAD 77.5); now Q6_K
             - { name: MMPROJ, value: /work/gguf-ggml/mmproj-medgemma-2-26B-A4B-it-Q8_0.gguf }
           securityContext: { allowPrivilegeEscalation: false, capabilities: { drop: ["ALL"] }, readOnlyRootFilesystem: true }
           resources:
@@ -142,7 +142,7 @@ spec:
             readOnlyRootFilesystem: true
           env:
             - { name: HOME, value: /tmp }
-            - { name: GGUF, value: /work/gguf-ggml/medgemma-2-26B-A4B-it-Q4_K_M.gguf }
+            - { name: GGUF, value: /work/gguf-ggml/medgemma-2-26B-A4B-it-Q6_K.gguf }
             # alternatives: /work/gguf-ggml/medgemma-2-26B-A4B-it-Q6_K.gguf
             #             /work/gguf-unsloth/medgemma-2-26B-A4B-it-UD-Q5_K_XL.gguf
             - { name: MMPROJ, value: /work/gguf-ggml/mmproj-medgemma-2-26B-A4B-it-Q8_0.gguf }
