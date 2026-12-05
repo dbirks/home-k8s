@@ -81,7 +81,7 @@ metadata:
   namespace: default
   labels: { app.kubernetes.io/name: medgemma2-radiance }
 spec:
-  replicas: 1            # 2026-12-05: smoke + eval of the RTN bootstrap (medgemma2-q4-rtn.rad) before calibration
+  replicas: 0            # 2026-12-05: RTN Q4 evaluated (MedQA 84.3, MedMCQA 71.0, PubMedQA 78.8, VQA-RAD 81.5); both cards to calibration
   strategy: { type: Recreate }
   selector:
     matchLabels: { app.kubernetes.io/name: medgemma2-radiance }

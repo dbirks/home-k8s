@@ -304,7 +304,7 @@ metadata:
   namespace: default
   labels: { app.kubernetes.io/name: medgemma2-calib }
 spec:
-  suspend: true                  # the orchestrator unsuspends once both cards are free
+  suspend: false                 # 2026-12-05: both cards free (llama.cpp + radiance at 0)
   ttlSecondsAfterFinished: 604800
   backoffLimit: 0
   activeDeadlineSeconds: 28800    # 2 slices x (a ~52 GiB TP2 load + a ~200K-token prefill pass); double it for 6-layer slices
