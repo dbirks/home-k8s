@@ -91,9 +91,11 @@ spec:
             # RUN A (504de822, fp8 KV): pool 409,729 tokens, weights 22.36 GiB, KV 5.22 GiB, boot ~3 min after pull.
             #   C1 159 / C2 135 / C4 128 / C8 107 tok/s per stream, C8 738 agg (SGLang 6b: 179 / 830). Smoke OK
             #   (thinking, no-think, parallel tool calls). RUN B below = nvfp4 main KV + cake.
+            # RUN B (nvfp4 + cake): REFUSED at engine init - "NotImplementedError: QSA NVFP4 is not supported on
+            #   DeviceCapability(major=12, minor=0)". So vLLM's best pool on the 5090 is FP8 = 409,729 tokens.
+            # RUN C: fp8 KV again + MTP-3 (the vLLM recipe's headline config), to see whether speed beats SGLang.
             - --kv-cache-dtype
-            - nvfp4                              # RUN B; RUN A was fp8
-            - --attention-config.flashinfer_paged_backend=cake   # [A L99] NVFP4 path
+            - fp8
             # [P] MEASURED on a 5090 (other config): FP8 main KV beat NVFP4 main KV
                                                  #   (59,941 vs 56,880 tokens at 29,636 vs 30,044 MiB peak).
                                                  #   The task asked for nvfp4 — flip it and record both arms:
@@ -137,8 +139,8 @@ spec:
                                                  #   cleanest way to hand vLLM the SAME pool as SGLang for the A/B
             # --- optional MTP variant (commented per brief): costs ~3.5 GiB on GPU,
             #     i.e. ~0.7-0.9 GiB of pool, and buys the 248-476 tok/s single-stream win.
-            # - --speculative-config
-            # - "{\"method\":\"mtp\",\"num_speculative_tokens\":3,\"index_share_for_mtp_iteration\":true}"   # [R L65-69][vllm/config/speculative.py L527]
+            - --speculative-config                 # RUN C
+            - "{\"method\":\"mtp\",\"num_speculative_tokens\":3,\"index_share_for_mtp_iteration\":true}"   # [R L65-69][vllm/config/speculative.py L527]
             - --enable-auto-tool-choice          # [R L56]
             - --tool-call-parser
             - qwen4                              # [R L57][P][registered: vllm/tool_parsers/__init__.py L225-226]
