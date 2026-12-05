@@ -73,6 +73,9 @@
 # RUN 10: run 6b flags and checkpoint on SGLang main (dev-cu13 = nightly-dev-cu13-20261205-bba82113, CUDA 13.0.3).
 #   Main carries the RadixArk preset plus merged SM120 PRs (#53621, #37952, #51709); v1.0.0 alone lacks the qwen4 parser.
 #   Compare pool, C1 and C8 against 6b (504,064 / 179 / 830). Revert = the qwen4 digest in the image comment.
+#   10 -> NOT VIABLE: main refuses `--reasoning-parser qwen4` (and the tool parser; its own RadixArk preset names them),
+#   and without them fails in AutoConfig: "model type `qwen4_moe` ... Transformers does not recognize" (the image's
+#   transformers lacks Qwen4; only the qwen4 image bundles it). SGLang v1.0.0 is older still. Back to 6b on the qwen4 image.
 ---
 apiVersion: apps/v1
 kind: Deployment
@@ -81,7 +84,7 @@ metadata:
   namespace: default
   labels: { app.kubernetes.io/name: qwen4-35b-sglang }
 spec:
-  replicas: 1                                    # 2026-12-05: run 10 = 6b flags on SGLang dev-cu13 (A/B)
+  replicas: 1                                    # 2026-12-05: run 6b live (vLLM A/B, runs 8, 9/9b, 10 done)
   strategy: { type: Recreate }
   selector:
     matchLabels: { app.kubernetes.io/name: qwen4-35b-sglang }
@@ -104,7 +107,7 @@ spec:
             - { name: models, mountPath: /models, readOnly: true }
       containers:
         - name: main
-          image: docker.io/lmsysorg/sglang:dev-cu13@sha256:34d2afcb7cf2d2984c0a45551e9c58464c83b1f2447a15c1a56f64f1944c0b95   # RUN 10 A/B; 6b = sglang:qwen4@sha256:a574b8c4d271459718a64f9dacd5ba373fcd4e75ee99770abeab4203557eccbd
+          image: docker.io/lmsysorg/sglang:qwen4@sha256:a574b8c4d271459718a64f9dacd5ba373fcd4e75ee99770abeab4203557eccbd
           command: ["sglang", "serve"]
           args:
             - --model-path
@@ -140,12 +143,10 @@ spec:
             - "2048"
             - --cuda-graph-backend-prefill
             - disabled
-            # RUN 10 A/B only: main has no qwen4 reasoning/tool parser yet (its preset names them; they live on the
-            # unpublished qwen4 branch). Restore both flags with the qwen4 image.
-            # - --reasoning-parser
-            # - qwen4
-            # - --tool-call-parser
-            # - qwen4
+            - --reasoning-parser
+            - qwen4
+            - --tool-call-parser
+            - qwen4
             - --enable-metrics
             - --enable-cache-report
             - --host
