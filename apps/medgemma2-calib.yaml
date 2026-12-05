@@ -377,9 +377,15 @@ spec:
                 date -u; df -h /work
                 # --tp 2 + --p2p off (no P2P on this board: 256 MB BAR0, Z170 not p2pdma-listed, so the all-reduce
                 # rides pinned host RAM) + --tp-wire exact (a lossy wire would perturb what the Grams integrate).
-                radiance --config /tools/calib.yaml --tp 2 --p2p off --tp-wire exact \
-                         --calib-corpus /corpus/calib.jsonl \
-                         --calib-dir "$D" --calib-layers "$R" > /tmp/calib-$L-$H.log 2>&1 \
+                # Radiance 2.5.0 refuses command-line settings next to --config ("radiance takes its settings from a
+                # YAML file"); its own error prints these as model keys, so render one config per slice.
+                C=/tmp/calib-$L-$H.yaml
+                { cat /tools/calib.yaml
+                  printf '    p2p: "off"\n    tp-wire: exact\n    calib-corpus: /corpus/calib.jsonl\n'
+                  printf '    calib-dir: %s\n    calib-layers: "%s"\n' "$D" "$R"; } > $C
+                tail -6 $C
+                radiance --config $C --check
+                radiance --config $C > /tmp/calib-$L-$H.log 2>&1 \
                   || { tail -80 /tmp/calib-$L-$H.log; exit 1; }
                 grep -E "calib: [0-9]+ documents|wrote the Hessians|no peer-to-peer|headroom|free" \
                   /tmp/calib-$L-$H.log | tail -25
