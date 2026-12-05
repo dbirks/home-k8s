@@ -71,6 +71,11 @@ The manifest header logs every run with numbers; issue 181 has the full write-up
   identical in both checkpoints (138 FP8 tensors, 19.07 GiB), so the extra is not the PLE; 6b also loads as `quant=modelopt_mixed`, so suspect the FP8 dense-layer handling.
   Lesson: on talos-8me-tcy, set the pod memory limit a few GiB below node RAM so a bad config kills the pod, not the node;
   watch `talosctl memory` (MemAvailable) through warmup. Revisit on a bigger-RAM host or a leaner loader.
+- **SGLang v1.0.0 / main `dev-cu13`** (run 10, 2026-12-05): not usable for Qwen4 yet. Main's own RadixArk preset names
+  `--reasoning-parser qwen4` / `--tool-call-parser qwen4`, but main refuses both (they live on the unpublished `qwen4`
+  branch), and even without them the load dies in AutoConfig: `model type qwen4_moe ... Transformers does not recognize`.
+  v1.0.0 is older still. Only `lmsysorg/sglang:qwen4` bundles Qwen4. Before trying a newer SGLang image, check for
+  those three things (`parser_names.py`, `transformers` qwen4_moe) with a cheap pre-pull Job instead of a full boot.
 
 Failures worth not repeating: FP4 target KV with DFlash2 is refused (`needs the same
 --speculative-draft-kv-cache-dtype`), and FP4 draft KV fails CUDA-graph capture (draft README). DFlash2 at mem 0.95
