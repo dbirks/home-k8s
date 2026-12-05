@@ -30,7 +30,7 @@ metadata:
   namespace: default
   labels: { app.kubernetes.io/name: qwen4-35b-vllm }
 spec:
-  replicas: 1                                    # lab A/B run (SGLang at 0 meanwhile)
+  replicas: 0                                    # A/B done 2026-12-05 (results in apps/qwen4-35b-sglang.yaml header); SGLang wins on pool
   strategy: { type: Recreate }                   # one 5090; never surge a second copy
   selector:
     matchLabels: { app.kubernetes.io/name: qwen4-35b-vllm }

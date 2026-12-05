@@ -46,6 +46,12 @@
 #   7c -> still 46-137 tok/s even with the file fully in page cache (cat'd, 17.5 GB cached); major faults keep rising
 #   ~150K per run: the cost is the GPU's HMM faults over Thunderbolt, not disk. File-backed PLE fails the >=150 tok/s bar
 #   on this eGPU. REVERTED to pinned (= run 6b config). Lesson: on a TB eGPU keep the PLE pinned.
+# vLLM A/B (2026-12-05, apps/qwen4-35b-vllm.yaml, nightly f8d3513 on driver 580, text-only, engram disk_offload PLE):
+#   A fp8 KV: pool 409,729, C1 159 / C8 738 agg (this 6b: 504,064, 179 / 830). B nvfp4 KV: refused, "QSA NVFP4 is not
+#   supported on DeviceCapability(12,0)". C fp8 + MTP-3: pool 171,619 (max-model-len 131072), real prompts code/prose/
+#   think 287/230/247 tok/s, C8 663 agg. SGLang 6b stays the big-pool pick.
+# RUN 8: 6b flags on kenwaylabs/Qwen4-35B-A3B-NVFP4-FP8-Attn @ a9b053dc (compressed-tensors: block-FP8 attention/GDN/
+#   shared experts + NVFP4 experts, FP8 PLE). Goal: ~1.2 GB smaller GPU weights -> bigger pool at mem 0.90.
 ---
 apiVersion: apps/v1
 kind: Deployment
@@ -54,7 +60,7 @@ metadata:
   namespace: default
   labels: { app.kubernetes.io/name: qwen4-35b-sglang }
 spec:
-  replicas: 0                                    # 2026-12-05: parked for the vLLM A/B (apps/qwen4-35b-vllm.yaml); back to 1 after
+  replicas: 1                                    # 2026-12-05: run 8 (vLLM A/B done, apps/qwen4-35b-vllm.yaml at 0)
   strategy: { type: Recreate }
   selector:
     matchLabels: { app.kubernetes.io/name: qwen4-35b-sglang }
@@ -81,7 +87,7 @@ spec:
           command: ["sglang", "serve"]
           args:
             - --model-path
-            - /models/qwen4-35b-a3b-nvfp4
+            - /models/qwen4-35b-a3b-kenway-fp8attn    # RUN 8; 6b = /models/qwen4-35b-a3b-nvfp4
             - --served-model-name
             - qwen4-35b-a3b
             - --trust-remote-code
