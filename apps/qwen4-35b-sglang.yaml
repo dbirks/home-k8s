@@ -52,6 +52,9 @@
 #   think 287/230/247 tok/s, C8 663 agg. SGLang 6b stays the big-pool pick.
 # RUN 8: 6b flags on kenwaylabs/Qwen4-35B-A3B-NVFP4-FP8-Attn @ a9b053dc (compressed-tensors: block-FP8 attention/GDN/
 #   shared experts + NVFP4 experts, FP8 PLE). Goal: ~1.2 GB smaller GPU weights -> bigger pool at mem 0.90.
+#   -> refused while loading: qwen3_5.py:588 _get_split_sizes_for_param "cannot unpack non-iterable NoneType" (this qwen4
+#   image cannot split a compressed-tensors FP8 GDN in_proj; "non-quantized schemes ... UnquantizedLinearMethod" first).
+#   Back to the RadixArk checkpoint = run 6b. vLLM could load it but tops out ~510K at 159 tok/s, not better than 6b.
 ---
 apiVersion: apps/v1
 kind: Deployment
@@ -60,7 +63,7 @@ metadata:
   namespace: default
   labels: { app.kubernetes.io/name: qwen4-35b-sglang }
 spec:
-  replicas: 1                                    # 2026-12-05: run 8 (vLLM A/B done, apps/qwen4-35b-vllm.yaml at 0)
+  replicas: 1                                    # 2026-12-05: run 6b live (vLLM A/B and run 8 done)
   strategy: { type: Recreate }
   selector:
     matchLabels: { app.kubernetes.io/name: qwen4-35b-sglang }
@@ -87,7 +90,7 @@ spec:
           command: ["sglang", "serve"]
           args:
             - --model-path
-            - /models/qwen4-35b-a3b-kenway-fp8attn    # RUN 8; 6b = /models/qwen4-35b-a3b-nvfp4
+            - /models/qwen4-35b-a3b-nvfp4             # run 6b (run 8 kenway FP8-attn refused, see header)
             - --served-model-name
             - qwen4-35b-a3b
             - --trust-remote-code
