@@ -37,7 +37,9 @@
 #   an identical resend misses once, appended turns hit.
 # RUN 7 (2026-12-05, research wave in #181): same as 6b plus --language-model-only (skip vision tower) and
 #   --ple-offload-backend file (HMM mmap from laptop NVMe; frees the ~20 GB pinned host RAM). Measure pool delta,
-#   host RSS, decode tax from page faults. Text-only: image inputs are rejected while this is set.
+#   host RSS, decode tax from page faults.
+#   7a -> refused at startup: "--language-model-only does not support ['Qwen4ExpForConditionalGeneration']" (this image
+#   only allows DeepseekV4/Gemma4/Cosmos3/...). 7b: file-backed PLE only.
 ---
 apiVersion: apps/v1
 kind: Deployment
@@ -92,7 +94,6 @@ spec:
             - file                              # RUN 7: mmap'd sparse file on laptop NVMe via HMM (5090 + open 580 reports pageable access) instead of ~20 GB pinned host RAM
             - --ple-offload-dir
             - /ple-cache
-            - --language-model-only             # RUN 7: never build the vision tower (~0.8 GB BF16) -> KV pool
             # RUN 6: no speculative decoding, default FP4 KV, biggest pool (baseline for MTP / DFlash2)
             - --mem-fraction-static
             - "0.90"                            # 6b: 0.93 gave 648,128 tokens but OOMed mid-prefill on a ~135K prompt
