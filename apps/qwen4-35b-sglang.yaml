@@ -60,6 +60,12 @@
 #   SGLang #55612 (6 lines, tp=1: copy a block-scale tensor whose shape already matches). Applied without a custom image:
 #   init container `patch-sglang` (same image) copies srt/layers/vocab_parallel_embedding.py, inserts the 6 lines after
 #   asserting the anchor occurs exactly once, and the main container mounts that one file over the original (subPath).
+#   9 -> patch applied, weights 21.54 GB (6b 23.37), pool 827,264 FP4 tokens (+64%). Then during warmup the LAPTOP ran out
+#   of host RAM (MemAvailable ~100 MB, 20 GB pinned PLE stuck in a dead process, Talos OOM controller looping, node
+#   NotReady 25 min, rebooted with the user's OK 19:15Z). 6b leaves ~1.8 GiB free, so run 9 needed < 2 GB more host RAM -
+#   most likely host-side per-token buffers for the bigger pool.
+# RUN 9b: same, but --max-total-tokens 640000 (+27% over 6b) and pod memory limit 26Gi so a cgroup OOM hits the pod,
+#   not the node. Watch node MemAvailable through warmup; grow the cap only if the headroom allows.
 ---
 apiVersion: apps/v1
 kind: Deployment
@@ -68,7 +74,7 @@ metadata:
   namespace: default
   labels: { app.kubernetes.io/name: qwen4-35b-sglang }
 spec:
-  replicas: 0                                    # 2026-12-05 18:55Z: run 9 drove the laptop to host OOM (node NotReady) - stopped to recover
+  replicas: 1                                    # 2026-12-05: run 9b (capped pool, 26Gi limit) after the run 9 host OOM
   strategy: { type: Recreate }
   selector:
     matchLabels: { app.kubernetes.io/name: qwen4-35b-sglang }
@@ -134,6 +140,8 @@ spec:
             - bfloat16
             - --ple-offload-embedding           # FP8 PLE table off the GPU; every routed expert stays on the GPU
             # RUN 6: no speculative decoding, default FP4 KV, biggest pool (baseline for MTP / DFlash2)
+            - --max-total-tokens
+            - "640000"                          # RUN 9b: cap below 827,264 to bound host-side per-token memory
             - --mem-fraction-static
             - "0.90"                            # 6b: 0.93 gave 648,128 tokens but OOMed mid-prefill on a ~135K prompt
             - --context-length
@@ -186,7 +194,7 @@ spec:
             timeoutSeconds: 10
           resources:
             # whole 5090 through HAMi. Host RAM: ~18.6 GiB PLE + runtime; the node has ~31 GiB and ~26 GiB free with MiniCPM5 parked
-            limits: { nvidia.com/gpu: "1", nvidia.com/gpumem-percentage: "100", cpu: "6", memory: 27Gi }
+            limits: { nvidia.com/gpu: "1", nvidia.com/gpumem-percentage: "100", cpu: "6", memory: 26Gi }   # 9b: 27 -> 26Gi so the pod, not the node, takes an OOM
             requests: { cpu: "2", memory: 22Gi }
           volumeMounts:
             - { name: models, mountPath: /models, readOnly: true }
