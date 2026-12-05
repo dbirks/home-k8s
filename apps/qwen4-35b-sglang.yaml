@@ -140,10 +140,12 @@ spec:
             - "2048"
             - --cuda-graph-backend-prefill
             - disabled
-            - --reasoning-parser
-            - qwen4
-            - --tool-call-parser
-            - qwen4
+            # RUN 10 A/B only: main has no qwen4 reasoning/tool parser yet (its preset names them; they live on the
+            # unpublished qwen4 branch). Restore both flags with the qwen4 image.
+            # - --reasoning-parser
+            # - qwen4
+            # - --tool-call-parser
+            # - qwen4
             - --enable-metrics
             - --enable-cache-report
             - --host
