@@ -60,6 +60,17 @@ The manifest header logs every run with numbers; issue 181 has the full write-up
 - **kenwaylabs/Qwen4-35B-A3B-NVFP4-FP8-Attn** (wider FP8 quant, staged at `/models/qwen4-35b-a3b-kenway-fp8attn`):
   the SGLang qwen4 image refuses it at load (`qwen3_5.py:588 _get_split_sizes_for_param`: cannot split a
   compressed-tensors FP8 GDN in_proj). So on this card run 6b (504K, 8 running) is the ceiling until a new qwen4 image.
+- **Dodogabrie/Qwen4-35B-A3B-NVFP4-FP8-dense** @ `39139615` (ModelOpt MIXED_PRECISION: attention, GDN projections,
+  shared experts and lm_head FP8 block; staged at `/models/qwen4-35b-a3b-dodo-fp8dense`): loads in the qwen4 image only
+  with SGLang PR 55612 (FP8 lm_head block-scale copy at tp=1). We applied it without a custom image: an init container
+  from the same image asserts a one-time anchor in `srt/layers/vocab_parallel_embedding.py`, writes a patched copy to an
+  emptyDir, and the main container mounts that single file over the original with `subPath` (see git history of the
+  manifest, run 9). Result: GPU weights 21.54 GB, pool **827,264** FP4 tokens (+64%). But it needs ~2+ GiB MORE host
+  RAM than 6b during weight load and FlashInfer autotune, and the laptop has no spare: run 9 (27Gi limit) took the NODE
+  down (host OOM, NotReady, needed a reboot); run 9b (cap 640K, 26Gi limit) was cgroup-OOMKilled in autotune. The PLE is
+  identical in both checkpoints (138 FP8 tensors, 19.07 GiB), so the extra is the modelopt_mixed path, not the PLE.
+  Lesson: on talos-8me-tcy, set the pod memory limit a few GiB below node RAM so a bad config kills the pod, not the node;
+  watch `talosctl memory` (MemAvailable) through warmup. Revisit on a bigger-RAM host or a leaner loader.
 
 Failures worth not repeating: FP4 target KV with DFlash2 is refused (`needs the same
 --speculative-draft-kv-cache-dtype`), and FP4 draft KV fails CUDA-graph capture (draft README). DFlash2 at mem 0.95
