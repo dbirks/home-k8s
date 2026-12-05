@@ -6,7 +6,7 @@
 #   - strata-k8s-serve: writes the run config from env and starts serve/server.py directly (no launcher, no TUI,
 #     no downloads), bound to 0.0.0.0 for the in-cluster Service.
 # Built by .github/workflows/build-strata.yaml.
-ARG STRATA_IMAGE=ghcr.io/niko1221/strata:0.2.19-cuda13@sha256:5cf423c2ad9d2f626da250ade74cb9b48087279bff636fca3c7c08eb4f786d26
+ARG STRATA_IMAGE=ghcr.io/niko1221/strata:0.2.27-cuda13@sha256:b6dd088e08ccf41c6332e5b7e07dbc2789e49813eedd9d7b748e1ee5cff3e42b
 FROM ${STRATA_IMAGE}
 
 COPY patch_inkling_thinking.py /opt/strata/patch_inkling_thinking.py
