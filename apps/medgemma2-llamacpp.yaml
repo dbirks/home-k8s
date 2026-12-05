@@ -99,7 +99,7 @@ spec:
         - name: llama
           # llama.cpp b12888 (2026-12-01), ROCm 7.2.1 server build, pinned by digest (same image as the MiniCPM5 trial).
           image: ghcr.io/ggml-org/llama.cpp:server-rocm-b12888@sha256:065824e1f5f3f8f259d00f58fcac84c4361cdee1453a6a89d198464e8b2fcc97
-          command: ["/bin/sh", "-c", "exec /app/llama-server --model \"$GGUF\" \"$@\""]
+          command: ["/bin/sh", "-c", "exec /app/llama-server --model \"$GGUF\" \"$@\"", "llama-server"]   # last item = $0 for sh -c
           args:
             - --mmproj
             - /work/gguf-ggml/mmproj-medgemma-2-26B-A4B-it-Q8_0.gguf
