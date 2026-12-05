@@ -66,6 +66,10 @@
 #   most likely host-side per-token buffers for the bigger pool.
 # RUN 9b: same, but --max-total-tokens 640000 (+27% over 6b) and pod memory limit 26Gi so a cgroup OOM hits the pod,
 #   not the node. Watch node MemAvailable through warmup; grow the cap only if the headroom allows.
+#   9b -> OOMKilled (137) by the 26Gi cgroup during FlashInfer autotune; node survived. Both checkpoints carry the SAME
+#   FP8 PLE (138 tensors, 19.07 GiB), so the extra host RAM is not the PLE: it comes from the modelopt_mixed load/warmup
+#   path. The laptop (31 GiB, ~1.8 GiB spare under 6b) cannot hold it. REVERTED to run 6b (2026-12-05). The Dodogabrie
+#   copy stays staged at /models/qwen4-35b-a3b-dodo-fp8dense for a bigger-RAM host or a leaner SGLang loader.
 ---
 apiVersion: apps/v1
 kind: Deployment
@@ -74,7 +78,7 @@ metadata:
   namespace: default
   labels: { app.kubernetes.io/name: qwen4-35b-sglang }
 spec:
-  replicas: 1                                    # 2026-12-05: run 9b (capped pool, 26Gi limit) after the run 9 host OOM
+  replicas: 1                                    # 2026-12-05: run 6b live (vLLM A/B, run 8, run 9/9b done)
   strategy: { type: Recreate }
   selector:
     matchLabels: { app.kubernetes.io/name: qwen4-35b-sglang }
@@ -89,42 +93,19 @@ spec:
       initContainers:
         - name: wait-weights
           image: python:3.12-slim
-          command: ["sh", "-c", "until [ -f /models/.verified-qwen4-35b-a3b-dodo-fp8dense-3913961551fadef7483c8f4ed4a5c7e713e16e1f ] && [ -f /models/.verified-qwen4-35b-a3b-nvfp4-7d83fac3c8f038eebf69d6373e332853fb5001a7 ] && [ -f /models/.verified-qwen4-35b-a3b-dflash2-cb9d9b21871526620506c9a6fb4d3f5ffff1bdc7 ]; do echo waiting for weights; sleep 15; done"]
+          command: ["sh", "-c", "until [ -f /models/.verified-qwen4-35b-a3b-nvfp4-7d83fac3c8f038eebf69d6373e332853fb5001a7 ] && [ -f /models/.verified-qwen4-35b-a3b-dflash2-cb9d9b21871526620506c9a6fb4d3f5ffff1bdc7 ]; do echo waiting for weights; sleep 15; done"]
           resources:
             requests: { cpu: 10m, memory: 16Mi }
             limits: { memory: 64Mi }
           volumeMounts:
             - { name: models, mountPath: /models, readOnly: true }
-        - name: patch-sglang                      # RUN 9: SGLang #55612 lm_head FP8 block-scale loader fix, tp=1
-          image: docker.io/lmsysorg/sglang:qwen4@sha256:a574b8c4d271459718a64f9dacd5ba373fcd4e75ee99770abeab4203557eccbd
-          command: ["python3", "-c"]
-          args:
-            - |
-              src = "/sgl-workspace/sglang/python/sglang/srt/layers/vocab_parallel_embedding.py"
-              t = open(src).read()
-              a = "            param.materialize(tuple(shape), dtype=loaded_weight.dtype)\n\n        # If parameter does not have output dim"
-              assert t.count(a) == 1, "anchor not found exactly once - image changed, drop the patch"
-              fix = ("            param.materialize(tuple(shape), dtype=loaded_weight.dtype)\n\n"
-                     "        # SGLang #55612: tp=1 and identical shape (e.g. an FP8 lm_head's block weight_scale_inv):\n"
-                     "        # copy directly. tp>1 would need the scales sharded.\n"
-                     "        if self.tp_size == 1 and param.data.shape == loaded_weight.shape:\n"
-                     "            param.data.copy_(loaded_weight)\n"
-                     "            return\n\n"
-                     "        # If parameter does not have output dim")
-              open("/patched/vocab_parallel_embedding.py", "w").write(t.replace(a, fix))
-              print("patched vocab_parallel_embedding.py (#55612)")
-          resources:
-            requests: { cpu: 10m, memory: 64Mi }
-            limits: { memory: 512Mi }
-          volumeMounts:
-            - { name: patched, mountPath: /patched }
       containers:
         - name: main
           image: docker.io/lmsysorg/sglang:qwen4@sha256:a574b8c4d271459718a64f9dacd5ba373fcd4e75ee99770abeab4203557eccbd
           command: ["sglang", "serve"]
           args:
             - --model-path
-            - /models/qwen4-35b-a3b-dodo-fp8dense     # RUN 9; 6b = /models/qwen4-35b-a3b-nvfp4
+            - /models/qwen4-35b-a3b-nvfp4             # run 6b (run 8 kenway FP8-attn refused, see header)
             - --served-model-name
             - qwen4-35b-a3b
             - --trust-remote-code
@@ -140,8 +121,6 @@ spec:
             - bfloat16
             - --ple-offload-embedding           # FP8 PLE table off the GPU; every routed expert stays on the GPU
             # RUN 6: no speculative decoding, default FP4 KV, biggest pool (baseline for MTP / DFlash2)
-            - --max-total-tokens
-            - "640000"                          # RUN 9b: cap below 827,264 to bound host-side per-token memory
             - --mem-fraction-static
             - "0.90"                            # 6b: 0.93 gave 648,128 tokens but OOMed mid-prefill on a ~135K prompt
             - --context-length
@@ -194,15 +173,11 @@ spec:
             timeoutSeconds: 10
           resources:
             # whole 5090 through HAMi. Host RAM: ~18.6 GiB PLE + runtime; the node has ~31 GiB and ~26 GiB free with MiniCPM5 parked
-            limits: { nvidia.com/gpu: "1", nvidia.com/gpumem-percentage: "100", cpu: "6", memory: 26Gi }   # 9b: 27 -> 26Gi so the pod, not the node, takes an OOM
+            limits: { nvidia.com/gpu: "1", nvidia.com/gpumem-percentage: "100", cpu: "6", memory: 27Gi }
             requests: { cpu: "2", memory: 22Gi }
           volumeMounts:
             - { name: models, mountPath: /models, readOnly: true }
             - { name: dshm, mountPath: /dev/shm }
-            - name: patched                       # RUN 9: the #55612-patched loader over the image's copy
-              mountPath: /sgl-workspace/sglang/python/sglang/srt/layers/vocab_parallel_embedding.py
-              subPath: vocab_parallel_embedding.py
-              readOnly: true
       volumes:
         - name: models
           persistentVolumeClaim:
@@ -210,8 +185,6 @@ spec:
             readOnly: true
         - name: dshm
           emptyDir: { medium: Memory, sizeLimit: 2Gi }
-        - name: patched
-          emptyDir: { sizeLimit: 16Mi }
 ---
 apiVersion: v1
 kind: Service
