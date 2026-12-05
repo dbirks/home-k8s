@@ -1,0 +1,224 @@
+# ============================================================================
+# LAB (#181, 2026-12-05): vLLM A/B for Qwen4-35B-A3B (RadixArk NVFP4) on the
+# laptop RTX 5090 (talos-8me-tcy), to be compared against apps/qwen4-35b-sglang.yaml
+# (RUN 6b: FP4 KV, 504,064-token pool, 8 running, C8 830 tok/s agg).
+#
+# Strict alternative to apps/qwen4-35b-sglang.yaml: exactly one of the two may be at replicas 1 (both take the whole 5090).
+# Drafted by a pi worker (q4-vllm-manifest), reviewed by the orchestrator.
+# Same PVC, same node label, same HAMi resources, same env style as the SGLang run.
+#
+# IMAGE (see report.md §1; every fact below verified from the registry, not inferred)
+#   vllm/vllm-openai@sha256:09d9f53e02bfa19a8148f4e136f4e7259d03daedef860bbaaddea25bd7e2b099
+#   = tag nightly-x86_64 (also = nightly-f8d35134050854e7f3fabae9d16a070d98132e05),
+#     amd64, pushed 2026-12-05T06:56:59Z, image created 06:24:50Z.
+#   Image config: VLLM_BUILD_COMMIT / org.opencontainers.image.revision =
+#     f8d35134050854e7f3fabae9d16a070d98132e05  -> contains #71659 (qwen4_moe,
+#     merged 12-04T17:23:16Z, 23 commits back) AND #71783 (SM120 small-M HC kernel,
+#     merged 12-04T22:55:50Z, 11 commits back) — verified by GitHub compare status=ahead.
+#   NOT the recipe's `qwen4` tag: that image (digest 5db74326d369…) was pushed
+#   12-04T02:02Z, ~15 h BEFORE #71659 merged, so it cannot load this checkpoint's
+#   Qwen4MoeForConditionalGeneration arch, and it has no SM120 HC fix.
+#   CUDA_VERSION=13.2.1, NVIDIA_REQUIRE_CUDA lists brand=nvidia,driver>=580,driver<581
+#   -> our 580.178.04 satisfies the container's own gate; TORCH_CUDA_ARCH_LIST includes
+#   12.0 (sm_120 SASS, no PTX-JIT needed); Entrypoint is ["vllm","serve"].
+#   Risks in the header comment at the bottom of this file.
+# ============================================================================
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: qwen4-35b-vllm
+  namespace: default
+  labels: { app.kubernetes.io/name: qwen4-35b-vllm }
+spec:
+  replicas: 1                                    # lab A/B run (SGLang at 0 meanwhile)
+  strategy: { type: Recreate }                   # one 5090; never surge a second copy
+  selector:
+    matchLabels: { app.kubernetes.io/name: qwen4-35b-vllm }
+  template:
+    metadata:
+      labels: { app.kubernetes.io/name: qwen4-35b-vllm }
+    spec:
+      runtimeClassName: nvidia
+      enableServiceLinks: false                  # AGENTS.md: a Service named "vllm" would collide with VLLM_PORT
+      nodeSelector: { home-k8s/egpu: rtx5090 }   # same as qwen4-35b-sglang.yaml
+      terminationGracePeriodSeconds: 60
+      initContainers:
+        - name: wait-weights
+          image: python:3.12-slim
+          # same marker files as the SGLang deployment (apps/qwen4-35b-models.yaml)
+          command: ["sh", "-c", "until [ -f /models/.verified-qwen4-35b-a3b-nvfp4-7d83fac3c8f038eebf69d6373e332853fb5001a7 ]; do echo waiting for weights; sleep 15; done"]
+          resources:
+            requests: { cpu: 10m, memory: 16Mi }
+            limits: { memory: 64Mi }
+          volumeMounts:
+            - { name: models, mountPath: /models, readOnly: true }
+      containers:
+        - name: main
+          image: vllm/vllm-openai@sha256:09d9f53e02bfa19a8148f4e136f4e7259d03daedef860bbaaddea25bd7e2b099
+          # Entrypoint is ["vllm","serve"]. NOTE: there is NO --model-path in this build
+          # (that is SGLang's spelling); vLLM takes the model as `--model` or as the
+          # positional `model_tag` (vllm/engine/arg_utils.py L971-972,
+          # vllm/entrypoints/common/cli_args.py L460-466, entrypoints/cli/serve.py L56-58).
+          # We use --model so nothing depends on argv order. No --revision: that flag is
+          # HF-repo-only; our model is a local directory (PR #71847 needs it, we don't).
+          args:
+            # --- provenance of every flag ---
+            # [R] recipe models/Qwen/Qwen4-35B-A3B.yaml @ f8d3513: base_args L48-50,
+            #     features.tool_calling L53-58, features.reasoning L59-63, text_only L79-82,
+            #     hardware_overrides.blackwell L165-172
+            # [P] PR #71847 (open, vllm-project/vllm) "Qwen4-35B-A3B NVFP4 on a single RTX 5090"
+            #     — the only published 32 GB 5090 run; nvfp4 variant extra_args + blackwell override
+            # [E] docs/features/engram.md @ f8d3513 ("Disk offload (Qwen4Exp)")
+            # [A] vllm/config/attention.py @ f8d3513 (IndexerKVDType L13, indexer_kv_dtype L108)
+            # [C] vllm/config/cache.py @ f8d3513 (CacheDType L44-68, mamba_cache_dtype L310-317,
+            #     mamba_block_size L307, kv_cache_memory_bytes L382, enable_extensible_kv_cache L391)
+            # [M] vllm/models/qwen4_exp/nvidia/model.py @ f8d3513 (L1103-1110 visual = StageMissingLayer,
+            #     L1252 load_weights skips "visual." prefix, L1005-1026 two MambaSpecs incl. PLE short_conv)
+            # [TASK] set by the orchestrator brief, not by a doc
+            - --model
+            - /models/qwen4-35b-a3b-nvfp4        # local dir on the PVC (RadixArk @ 7d83fac3, see apps/qwen4-35b-models.yaml)
+            - --served-model-name
+            - qwen4-35b-a3b                      # [TASK] same public name as the SGLang run (different Service)
+            - --trust-remote-code                # [R L49]
+            - --quantization
+            - modelopt_mixed                     # [P] config.json: quant_method=modelopt, quant_algo=MIXED_PRECISION;
+                                                 #   vllm/.../modelopt.py L2161-2197 get_name() == "modelopt_mixed"
+            - --dtype
+            - bfloat16                           # [P] non-expert linears + PLE decode are BF16/FP8 per the checkpoint
+            - --language-model-only              # [R L79-82] drops the vision tower (StageMissingLayer + weights skipped,
+                                                 #   [M L1103-1110, L1252]) — the SGLang RUN 7 flag that this image does allow
+            - --enable-prefix-caching            # [R L50] VRAM-resident only; no on-disk prompt cache (ZDR)
+            - --kv-cache-dtype
+            - fp8                                # [P] MEASURED on a 5090: FP8 main KV beat NVFP4 main KV
+                                                 #   (59,941 vs 56,880 tokens at 29,636 vs 30,044 MiB peak).
+                                                 #   The task asked for nvfp4 — flip it and record both arms:
+                                                 #     - --kv-cache-dtype
+                                                 #     - nvfp4                      # [R L160][C L65]
+                                                 #     - --attention-config.flashinfer_paged_backend=cake   # [A L99] NVFP4 path
+            - --attention-config.indexer_kv_dtype
+            - fp8                                # [R L162][A L108,13] QSA indexer cache stays FP8 (nvfp4 needs TP4)
+            # NOTE on quoting: K8s passes args verbatim (no shell), so JSON must NOT carry surrounding
+            # single quotes — argparse feeds the value straight to pydantic validate_json
+            # (vllm/engine/arg_utils.py L371-378), which rejects single-quoted JSON.
+            - --engram-config
+            - "{\"disk_offload\": true}"         # [E] PLE stays in the safetensors: 0 GiB GPU, 0 GiB PINNED host.
+                                                 #   Takes precedence over cpu_offload (default true). This is the
+                                                 #   host-RAM fix for a 31 GiB laptop; also the thing SGLang RUN 7
+                                                 #   only got halfway (its file backend rewrites a 19 GiB copy).
+            - --max-num-seqs
+            - "8"                                # [TASK] 8 concurrent decodes without spec decode (= 32 GDN
+                                                 #   state slots if MTP-3 is enabled); [P] ran 1
+            - --max-model-len
+            - "262144"                           # [TASK] = our SGLang RUN 6b context (native is 1,048,576)
+            - --max-num-batched-tokens
+            - "8192"                             # [ADAPTED from P] PR used 2048 at 1 seq; drop to 2048 if prefill
+                                                 #   scratch OOMs (our SGLang OOMed mid-135K-prefill at 0.93)
+            - --gpu-memory-utilization
+            - "0.92"                             # [P] "leave headroom for desktop GPU allocations"
+            - --mamba-cache-dtype
+            - bfloat16                           # [C L310-317] halves the ~60 MiB/req GDN state (default = the
+                                                 #   checkpoint's float32, config.json text_config.mamba_ssm_dtype);
+                                                 #   quality A/B required before keeping — see report.md §4
+            - --mamba-ssm-cache-dtype
+            - bfloat16                           # [C L314] ssm-state only; conv state follows the flag above
+            # - --mamba-block-size                # [C L307] needs prefix caching on; try 32/64 to shrink the
+            #   "64"                               #   Mamba-page-padded KV pool (report.md §3), measure, don't guess
+            # - --use-replayssm                    # [C L329] GDN decode writes its checkpoint on flush, not per step
+            # - --replayssm-buffer-len "16"        # [C L323] GDN uses B physical rows (<=32); state cost is flat in B
+            # - --enable-extensible-kv-cache       # [C L391] default ON on CUDA: sizes the pool AFTER graph capture.
+                                                 #   [P] fell back to estimate-based sizing in a rootless sandbox,
+                                                 #   so our pool may come out bigger than their 60K — check the log line
+            # - --kv-cache-memory-bytes 2147483648 # [C L382] pins the pool at exactly 2 GiB, ignoring util; the
+                                                 #   cleanest way to hand vLLM the SAME pool as SGLang for the A/B
+            # --- optional MTP variant (commented per brief): costs ~3.5 GiB on GPU,
+            #     i.e. ~0.7-0.9 GiB of pool, and buys the 248-476 tok/s single-stream win.
+            # - --speculative-config
+            # - "{\"method\":\"mtp\",\"num_speculative_tokens\":3,\"index_share_for_mtp_iteration\":true}"   # [R L65-69][vllm/config/speculative.py L527]
+            - --enable-auto-tool-choice          # [R L56]
+            - --tool-call-parser
+            - qwen4                              # [R L57][P][registered: vllm/tool_parsers/__init__.py L225-226]
+            - --reasoning-parser
+            - qwen4                              # [R L62][registered: vllm/reasoning/__init__.py L176-177]
+            - --kernel-config
+            - "{\"enable_flashinfer_autotune\": false}"   # [R L168] recipe's --disable-flashinfer-autotune: "speeds up
+                                                 #   startup; remove for the best prefill speed" (guide L236-237).
+                                                 #   Our SGLang boot lost ~8 min to autotune; JSON form is unambiguous
+                                                 #   (dotted --enable-flashinfer-autotune false also works).
+          env:
+            - { name: HF_HUB_OFFLINE, value: "1" }                       # weights come from the PVC only
+            - { name: TRANSFORMERS_OFFLINE, value: "1" }
+            - { name: VLLM_NO_USAGE_STATS, value: "1" }
+            - { name: DO_NOT_TRACK, value: "1" }
+            - { name: NVIDIA_VISIBLE_DEVICES, value: "all" }             # HAMi sidecar shares the card (AGENTS.md)
+            - { name: NVIDIA_DISABLE_REQUIRE, value: "1" }               # belt-and-braces over the CUDA 13.2 gate on driver 580.178
+            - { name: CUDA_DISABLE_CONTROL, value: "true" }              # HAMi allocator passthrough; sole tenant
+            - { name: HOME, value: "/vllm-cache" }                       # image runs as root; HOME drives VLLM_CACHE_ROOT/HF_HOME
+            - { name: VLLM_FLASHINFER_AUTOTUNE_CACHE_DIR, value: "/vllm-cache/autotune" }   # env-only, vllm/envs.py L246
+            - { name: VLLM_CACHE_ROOT, value: "/vllm-cache/vllm" }       # torch.compile/Triton artifacts (model-derived, never prompt-derived)
+            - { name: TRITON_CACHE_DIR, value: "/vllm-cache/triton" }
+          ports:
+            - { name: http, containerPort: 8000 }
+          startupProbe:                          # boot is long: 155 s weights + JIT/FlashInfer, cf. SGLang's 12.5 min
+            tcpSocket: { port: http }
+            periodSeconds: 10
+            timeoutSeconds: 5
+            failureThreshold: 180
+          livenessProbe:
+            tcpSocket: { port: http }
+            periodSeconds: 20
+            timeoutSeconds: 10
+            failureThreshold: 6
+          readinessProbe:
+            tcpSocket: { port: http }
+            periodSeconds: 10
+            timeoutSeconds: 10
+          resources:
+            # whole 5090 through HAMi — identical to the SGLang deployment, so the two
+            # are strict alternatives: exactly one of them may be at replicas 1
+            limits: { nvidia.com/gpu: "1", nvidia.com/gpumem-percentage: "100", cpu: "6", memory: 27Gi }
+            requests: { cpu: "2", memory: 12Gi }   # lower than SGLang's 22Gi on purpose: with
+                                                   # engram disk_offload nothing is pinned, and the
+                                                   # 19.1 GiB PLE lives in reclaimable page cache
+          volumeMounts:
+            - { name: models, mountPath: /models, readOnly: true }   # disk_offload preadvs from here
+            - { name: dshm, mountPath: /dev/shm }
+            - { name: vllm-cache, mountPath: /vllm-cache }
+            - { name: engram-cache, mountPath: /var/lib/engram }      # unused by disk_offload (no copy-out, per [E]);
+                                                                     # present so a swap to cpu_offload / a file-backed
+                                                                     # experiment has somewhere to write
+      volumes:
+        - name: models
+          persistentVolumeClaim:
+            claimName: qwen4-35b-models          # apps/qwen4-35b-models.yaml, local-path on the laptop NVMe
+            readOnly: true
+        - name: dshm
+          emptyDir: { medium: Memory, sizeLimit: 2Gi }
+        - name: vllm-cache
+          emptyDir: { sizeLimit: 8Gi }           # compile/autotune caches; lost per pod (make a PVC if boot time hurts)
+        - name: engram-cache
+          emptyDir: { sizeLimit: 24Gi }
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: qwen4-35b-vllm
+  namespace: default
+  labels: { app.kubernetes.io/name: qwen4-35b-vllm }
+spec:
+  type: ClusterIP
+  selector: { app.kubernetes.io/name: qwen4-35b-vllm }
+  ports:
+    - { name: http, port: 8000, targetPort: http }
+# ============================================================================
+# KNOWN RISKS (details + citations in report.md §5):
+#  * driver: NVIDIA_REQUIRE_CUDA in the image accepts 580.x, and CUDA 13.x minor-version
+#    compat covers a 13.2 app on a 13.0 driver — but nobody has reported cu132-on-580 for
+#    THIS image; a 550 user hit error 803. Watch for cudaErrorCallRequiresNewerDriver.
+#  * SM120 is not tuned yet: #71869 (open) leaves every BF16 linear on cuBLAS fallback on
+#    (12,0), and #62118 (open) is a qwen4_exp deadlock on an SM120 card. Expect single-stream
+#    to lose to SGLang until those land.
+#  * engram disk_offload refuses non-file-backed loads — do not add --safetensors-load-strategy
+#    eager, runai streamer, .bin, fastsafetensors or --load-format dummy ([E]).
+#  * 19.1 GiB of PLE page cache on a 31 GiB node is reclaimable under pressure; SGLang's
+#    equivalent (RUN 7b) decoded at 55-119 tok/s vs 179 warm because of re-faulting.
+# ============================================================================

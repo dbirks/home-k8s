@@ -54,7 +54,7 @@ metadata:
   namespace: default
   labels: { app.kubernetes.io/name: qwen4-35b-sglang }
 spec:
-  replicas: 1
+  replicas: 0                                    # 2026-12-05: parked for the vLLM A/B (apps/qwen4-35b-vllm.yaml); back to 1 after
   strategy: { type: Recreate }
   selector:
     matchLabels: { app.kubernetes.io/name: qwen4-35b-sglang }
