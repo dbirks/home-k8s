@@ -50,6 +50,17 @@ The manifest header logs every run with numbers; issue 181 has the full write-up
 | 5d | DFlash2 | FP8 | 0.90 | 99,648 / 3 | 435 / 371 / 214 | 69K prompt decode 367 tok/s |
 | 6b | none | FP4 | 0.90 | **504,064 / 8** | 179 / 179 / 181 | C8 830 tok/s agg, 15/15 incl 135K needles |
 
+### Other engines and checkpoints tried (2026-12-05)
+- **vLLM nightly** (`apps/qwen4-35b-vllm.yaml`, parked): `vllm/vllm-openai` nightly f8d3513 (CUDA 13.2.1) runs on driver
+  580 (its own NVIDIA_REQUIRE_CUDA accepts 580; set `NVIDIA_DISABLE_REQUIRE=1`). `--language-model-only` works there,
+  and `--engram-config {"disk_offload": true}` reads the PLE with CPU preadv (no pinned host RAM). Results:
+  fp8 KV pool 409,729, C1 159 / C8 738 agg; `--kv-cache-dtype nvfp4` is refused ("QSA NVFP4 is not supported on
+  DeviceCapability(12,0)"); fp8 + MTP-3 leaves a 2.26 GiB pool (171,619 tokens, max-model-len 131072) at
+  287/230/247 tok/s code/prose/think, C8 663. Boots in ~3 min, but the image is ~20 GB: a 4 h pull at home.
+- **kenwaylabs/Qwen4-35B-A3B-NVFP4-FP8-Attn** (wider FP8 quant, staged at `/models/qwen4-35b-a3b-kenway-fp8attn`):
+  the SGLang qwen4 image refuses it at load (`qwen3_5.py:588 _get_split_sizes_for_param`: cannot split a
+  compressed-tensors FP8 GDN in_proj). So on this card run 6b (504K, 8 running) is the ceiling until a new qwen4 image.
+
 Failures worth not repeating: FP4 target KV with DFlash2 is refused (`needs the same
 --speculative-draft-kv-cache-dtype`), and FP4 draft KV fails CUDA-graph capture (draft README). DFlash2 at mem 0.95
 or 0.93 OOMs in warmup; no-spec at 0.93 OOMs on a ~135K prefill. The cookbook note that DFlash2 is "not yet in the
