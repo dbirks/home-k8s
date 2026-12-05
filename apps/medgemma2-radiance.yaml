@@ -81,7 +81,7 @@ metadata:
   namespace: default
   labels: { app.kubernetes.io/name: medgemma2-radiance }
 spec:
-  replicas: 0            # PARKED. Free qwen-image-radiance's card first, then scale to 1.
+  replicas: 1            # 2026-12-05: smoke + eval of the RTN bootstrap (medgemma2-q4-rtn.rad) before calibration
   strategy: { type: Recreate }
   selector:
     matchLabels: { app.kubernetes.io/name: medgemma2-radiance }
@@ -118,7 +118,7 @@ spec:
               t = open("/config/radiance.yaml.tmpl").read().replace("__RAD__", rad)
               open("/run/radiance.yaml", "w").write(t)
           env:
-            - { name: RAD, value: /work/out/medgemma2-q4-i8t.rad }
+            - { name: RAD, value: /work/out/medgemma2-q4-rtn.rad }   # bootstrap; calibrated: medgemma2-q4-i8t.rad
           securityContext: { allowPrivilegeEscalation: false, capabilities: { drop: ["ALL"] }, readOnlyRootFilesystem: true }
           resources:
             requests: { cpu: 10m, memory: 16Mi }
@@ -139,7 +139,7 @@ spec:
             readOnlyRootFilesystem: true
           env:
             - { name: HOME, value: /tmp }
-            - { name: RAD, value: /work/out/medgemma2-q4-i8t.rad }
+            - { name: RAD, value: /work/out/medgemma2-q4-rtn.rad }
             # alternatives: /work/out/medgemma2-q5-i8t.rad, /work/out/medgemma2-q6-i8t.rad
           startupProbe:            # 16-22 GiB cold load; ~60 s measured for a 22.6 GiB .rad on the x16 card. Allow 10 min.
             httpGet: { path: /health, port: http }
