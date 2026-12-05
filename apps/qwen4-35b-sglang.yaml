@@ -43,6 +43,9 @@
 #   7b -> pool 510,592 (+6.5K), node MemAvailable 1.8 -> 20.7 GiB, pod anon 5.3 GiB + 19.6 GB page cache. BUT decode
 #   55-119 tok/s (vs 179) with ~6M major faults: the default 8 GiB resident-set trimmer keeps evicting table pages.
 #   7c: SGLANG_QWEN4_PLE_FILE_RSS_BUDGET_GB=0 (let the whole 19.1 GiB stay in page cache).
+#   7c -> still 46-137 tok/s even with the file fully in page cache (cat'd, 17.5 GB cached); major faults keep rising
+#   ~150K per run: the cost is the GPU's HMM faults over Thunderbolt, not disk. File-backed PLE fails the >=150 tok/s bar
+#   on this eGPU. REVERTED to pinned (= run 6b config). Lesson: on a TB eGPU keep the PLE pinned.
 ---
 apiVersion: apps/v1
 kind: Deployment
@@ -93,10 +96,6 @@ spec:
             - --mamba-ssm-dtype
             - bfloat16
             - --ple-offload-embedding           # FP8 PLE table off the GPU; every routed expert stays on the GPU
-            - --ple-offload-backend
-            - file                              # RUN 7: mmap'd sparse file on laptop NVMe via HMM (5090 + open 580 reports pageable access) instead of ~20 GB pinned host RAM
-            - --ple-offload-dir
-            - /ple-cache
             # RUN 6: no speculative decoding, default FP4 KV, biggest pool (baseline for MTP / DFlash2)
             - --mem-fraction-static
             - "0.90"                            # 6b: 0.93 gave 648,128 tokens but OOMed mid-prefill on a ~135K prompt
@@ -132,7 +131,6 @@ spec:
             - { name: NVIDIA_VISIBLE_DEVICES, value: "all" }
             - { name: NVIDIA_DISABLE_REQUIRE, value: "1" }     # image CUDA may be newer than driver 580's 13.0 (minor-version compat)
             - { name: CUDA_DISABLE_CONTROL, value: "true" }    # HAMi allocator passthrough; the only GPU tenant on the laptop
-            - { name: SGLANG_QWEN4_PLE_FILE_RSS_BUDGET_GB, value: "0" }  # 7c: no trimmer; the 8 GiB default re-faulted the table (decode 179 -> 50-119 tok/s)
           ports:
             - { name: http, containerPort: 8000 }
           startupProbe:
@@ -156,7 +154,6 @@ spec:
           volumeMounts:
             - { name: models, mountPath: /models, readOnly: true }
             - { name: dshm, mountPath: /dev/shm }
-            - { name: ple-cache, mountPath: /ple-cache }
       volumes:
         - name: models
           persistentVolumeClaim:
@@ -164,8 +161,6 @@ spec:
             readOnly: true
         - name: dshm
           emptyDir: { medium: Memory, sizeLimit: 2Gi }
-        - name: ple-cache                       # RUN 7: SGLang rewrites the ~19 GiB sparse PLE file here every boot (weights only, no prompt data)
-          emptyDir: { sizeLimit: 24Gi }
 ---
 apiVersion: v1
 kind: Service
