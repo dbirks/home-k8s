@@ -124,3 +124,76 @@ spec:
           configMap: { name: medgemma2-quant-tools }
         - name: tmp
           emptyDir: { sizeLimit: 4Gi }
+---
+# Step 5: the calibrated converts (GPTQ trellis experts u4/u5/u6 + i8 trunk) against the TP2 Grams in /work/calib/all
+# (Job medgemma2-calib, 2 x 15-layer slices, 340,977 corpus tokens each). One rad-convert process on BOTH cards
+# (--gpus 0,1: large weights run one per card; --gpu-workers 2 < OMP_NUM_THREADS 3), variants one after another, each
+# guarded by its own .done marker so a restart resumes. --reuse the RTN bootstrap: weights whose encoding+options
+# match are copied (mostly the bf16 ones). Reference: the RTN Q4 took 84 min on one card.
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: medgemma2-convert-gptq
+  namespace: default
+spec:
+  ttlSecondsAfterFinished: 86400
+  backoffLimit: 1
+  template:
+    spec:
+      restartPolicy: Never
+      schedulerName: hami-scheduler
+      enableServiceLinks: false
+      automountServiceAccountToken: false
+      nodeSelector: { kubernetes.io/hostname: bigly, home-k8s/vendor: amd }
+      tolerations:
+        - { key: dedicated, operator: Equal, value: amd, effect: NoSchedule }
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1000
+        runAsGroup: 1000
+        seccompProfile: { type: RuntimeDefault }
+      containers:
+        - name: convert
+          image: docker.io/stilldeadcode/radiance:2.5.0@sha256:8d34f9aeff9848da8b3bb7a0f5bccc69293bb238c43f9aca82286343834ce30d
+          command: ["/bin/sh", "-c"]
+          args:
+            - |
+              set -eu
+              until [ -f /work/calib/0-15/.done ] && [ -f /work/calib/15-30/.done ] && \
+                    [ "$(find /work/calib/all -maxdepth 1 -name 'gram.*.bin' 2>/dev/null | wc -l)" -ge 245 ]; do
+                echo "waiting for the calibration Grams"; sleep 60; done
+              echo "grams: $(find /work/calib/all -maxdepth 1 -name 'gram.*.bin' | wc -l) files"
+              for V in q4 q5 q6; do
+                O=/work/out/medgemma2-$V-i8t.rad
+                if [ -f /work/out/.done-$V-i8t ]; then echo "$V already converted"; continue; fi
+                date -u; df -h /work
+                CALIB=/work/calib/all rad-convert /work/medgemma-2-26b-a4b-it-pad --recipe /tools/medgemma2-$V-i8t.recipe \
+                  -o $O --gpus 0,1 --gpu-workers 2 --max-ctx 131072 --reuse /work/out/medgemma2-q4-rtn.rad --report 30 -v \
+                  > /tmp/convert-$V.log 2>&1 || { tail -80 /tmp/convert-$V.log; exit 1; }
+                echo "== $V: rounds-to-nearest (no Gram found) lines: $(grep -c 'rounds it to nearest' /tmp/convert-$V.log || true)"
+                grep -iE "reuse|reused|calibration|hessian" /tmp/convert-$V.log | grep -v 'rounds it to nearest' | tail -8 || true
+                grep -v 'rounds it to nearest' /tmp/convert-$V.log | grep -v '^D ' | tail -45
+                rad-info --recipe $O 2>&1 | head -12
+                ls -l $O; date -u
+                touch /work/out/.done-$V-i8t
+              done
+          env:
+            - { name: HOME, value: /tmp }
+            - { name: OMP_NUM_THREADS, value: "3" }
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities: { drop: ["ALL"] }
+          resources:
+            requests: { amd.com/gpu: "2", cpu: "1", memory: 3Gi }
+            limits: { amd.com/gpu: "2", cpu: "3", memory: 9Gi }
+          volumeMounts:
+            - { name: work, mountPath: /work }
+            - { name: tools, mountPath: /tools, readOnly: true }
+            - { name: tmp, mountPath: /tmp }
+      volumes:
+        - name: work
+          persistentVolumeClaim: { claimName: medgemma2-workspace }
+        - name: tools
+          configMap: { name: medgemma2-quant-tools }
+        - name: tmp
+          emptyDir: { sizeLimit: 4Gi }
