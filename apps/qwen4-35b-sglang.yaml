@@ -35,6 +35,9 @@
 #   10.4 s, 172 tok/s. Sweep 2K/512: C1 165, C2 281, C4 510, C8 830 tok/s agg (TTFT p95 <= 1.04 s). Multi-turn agent with a
 #   69K repo context: follow-up turns reuse 69,120+ cached tokens, 0.37-0.96 s per turn (first turn 5.0 s). Lazy radix:
 #   an identical resend misses once, appended turns hit.
+# RUN 7 (2026-12-05, research wave in #181): same as 6b plus --language-model-only (skip vision tower) and
+#   --ple-offload-backend file (HMM mmap from laptop NVMe; frees the ~20 GB pinned host RAM). Measure pool delta,
+#   host RSS, decode tax from page faults. Text-only: image inputs are rejected while this is set.
 ---
 apiVersion: apps/v1
 kind: Deployment
@@ -84,7 +87,12 @@ spec:
             - flashinfer
             - --mamba-ssm-dtype
             - bfloat16
-            - --ple-offload-embedding           # FP8 PLE table in host RAM; every routed expert stays on the GPU
+            - --ple-offload-embedding           # FP8 PLE table off the GPU; every routed expert stays on the GPU
+            - --ple-offload-backend
+            - file                              # RUN 7: mmap'd sparse file on laptop NVMe via HMM (5090 + open 580 reports pageable access) instead of ~20 GB pinned host RAM
+            - --ple-offload-dir
+            - /ple-cache
+            - --language-model-only             # RUN 7: never build the vision tower (~0.8 GB BF16) -> KV pool
             # RUN 6: no speculative decoding, default FP4 KV, biggest pool (baseline for MTP / DFlash2)
             - --mem-fraction-static
             - "0.90"                            # 6b: 0.93 gave 648,128 tokens but OOMed mid-prefill on a ~135K prompt
@@ -143,6 +151,7 @@ spec:
           volumeMounts:
             - { name: models, mountPath: /models, readOnly: true }
             - { name: dshm, mountPath: /dev/shm }
+            - { name: ple-cache, mountPath: /ple-cache }
       volumes:
         - name: models
           persistentVolumeClaim:
@@ -150,6 +159,8 @@ spec:
             readOnly: true
         - name: dshm
           emptyDir: { medium: Memory, sizeLimit: 2Gi }
+        - name: ple-cache                       # RUN 7: SGLang rewrites the ~19 GiB sparse PLE file here every boot (weights only, no prompt data)
+          emptyDir: { sizeLimit: 24Gi }
 ---
 apiVersion: v1
 kind: Service
