@@ -1,0 +1,59 @@
+# Personal Medical Agent — Flux image automation (tracks the latest green main build).
+# CI (dbirks/personal-medical-agent .github/workflows/ci.yml, job `image`) publishes a moving :main tag after the
+# backend, frontend and container smoke jobs pass; the policy elects `main` and reflects its digest, so every
+# green push to main rolls out. Public package: scanned anonymously (no secretRef); pushes via the
+# flux-image-automation read-write deploy key (see .agents/skills/flux-image-automation).
+---
+apiVersion: image.toolkit.fluxcd.io/v1
+kind: ImageRepository
+metadata:
+  name: personal-medical-agent
+  namespace: flux-system
+spec:
+  image: ghcr.io/dbirks/personal-medical-agent
+  interval: 5m0s
+---
+apiVersion: image.toolkit.fluxcd.io/v1
+kind: ImagePolicy
+metadata:
+  name: personal-medical-agent
+  namespace: flux-system
+spec:
+  imageRepositoryRef:
+    name: personal-medical-agent
+  filterTags:
+    pattern: '^main$'
+  policy:
+    alphabetical:
+      order: asc
+  digestReflectionPolicy: Always
+  interval: 5m0s
+---
+apiVersion: image.toolkit.fluxcd.io/v1
+kind: ImageUpdateAutomation
+metadata:
+  name: personal-medical-agent
+  namespace: flux-system
+spec:
+  interval: 5m0s
+  sourceRef:
+    kind: GitRepository
+    name: flux-image-automation
+  git:
+    checkout:
+      ref:
+        branch: main
+    commit:
+      author:
+        name: fluxcdbot
+        email: fluxcdbot@users.noreply.github.com
+      messageTemplate: |
+        chore(images): bump personal-medical-agent to latest main
+
+        {{ range .Changed.Changes -}}
+        - {{ .OldValue }} -> {{ .NewValue }}
+        {{ end -}}
+    push:
+      branch: main
+  update:
+    path: ./apps/personal-medical-agent

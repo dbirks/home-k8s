@@ -1,0 +1,137 @@
+# Personal Medical Agent (dbirks/personal-medical-agent, public image): local-first personal health research
+# app (FastAPI serving the React UI, SQLite + LadybugDB graph + file vault under /data).
+# Tailnet-only at https://personal-medical-agent.beluga-wyvern.ts.net.
+#
+# AUTH: the Tailscale ingress proxy sets Tailscale-User-Login for tailnet users; the app trusts that header
+# (AUTH_USER_HEADER) and admits only AUTH_ALLOWED_USERS. The Service is ClusterIP only: never expose the pod by
+# any path that skips the tailscale proxy, because the header is trusted as-is (app ADR-0008).
+#
+# MODEL: MODEL_MODE=fake (scripted demo model) until MedGemma is served on the LLM Collective; then set
+# MODEL_MODE=live, MODEL_BASE_URL/MODEL_NAME here and MODEL_API_KEY in the SOPS secret (app runbook live-model.md).
+#
+# MYCHART: SMART on FHIR redirect URI is PUBLIC_BASE_URL + /api/v1/connections/fhir/callback; register exactly that
+# on fhir.epic.com and put FHIR_CLIENT_ID (and optional FHIR_CLIENT_SECRET) in personal-medical-agent-secrets
+# (optional until then). The in-app Settings page walks through it.
+#
+# One replica + Recreate: the app holds an owner lock on its data dir. Pinned to talos-210-73x (always-on node;
+# local-path PVCs bind to the first node that runs the pod). Image tracks :main by digest
+# (personal-medical-agent-image-automation.yaml).
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: personal-medical-agent-data
+  namespace: default
+spec:
+  accessModes: [ReadWriteOnce]
+  storageClassName: local-path
+  resources: {requests: {storage: 20Gi}}
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: personal-medical-agent-config
+  namespace: default
+data:
+  DATA_DIR: /data
+  LISTEN_HOST: 0.0.0.0
+  LISTEN_PORT: "8765"
+  PUBLIC_BASE_URL: https://personal-medical-agent.beluga-wyvern.ts.net
+  ALLOWED_HOSTS: '["personal-medical-agent.beluga-wyvern.ts.net"]'
+  AUTH_USER_HEADER: Tailscale-User-Login
+  AUTH_ALLOWED_USERS: '["dbirks@github"]'
+  MODEL_MODE: fake
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: personal-medical-agent
+  namespace: default
+  annotations: {reloader.stakater.com/auto: "true"}
+spec:
+  replicas: 1
+  strategy: {type: Recreate}
+  selector:
+    matchLabels: {app: personal-medical-agent}
+  template:
+    metadata:
+      labels: {app: personal-medical-agent}
+    spec:
+      enableServiceLinks: false
+      automountServiceAccountToken: false
+      nodeSelector: {kubernetes.io/hostname: talos-210-73x}
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        runAsGroup: 10001
+        seccompProfile: {type: RuntimeDefault}
+      initContainers:
+        # local-path dirs are created root-owned and ignore fsGroup: hand the data dir to the app user.
+        - name: fix-perms
+          image: busybox:1.37
+          command: [sh, -c, "chown 10001:10001 /data && chmod 0700 /data"]
+          securityContext:
+            runAsNonRoot: false
+            runAsUser: 0
+            allowPrivilegeEscalation: false
+            capabilities: {drop: [ALL], add: [CHOWN, FOWNER]}
+          volumeMounts:
+            - {name: data, mountPath: /data}
+      containers:
+        - name: app
+          image: ghcr.io/dbirks/personal-medical-agent:main # {"$imagepolicy": "flux-system:personal-medical-agent"}
+          ports:
+            - {containerPort: 8765, name: http}
+          envFrom:
+            - configMapRef: {name: personal-medical-agent-config}
+            - secretRef: {name: personal-medical-agent-secrets, optional: true}
+          readinessProbe:
+            httpGet: {path: /api/v1/health, port: http}
+            periodSeconds: 10
+          livenessProbe:
+            httpGet: {path: /api/v1/health, port: http}
+            initialDelaySeconds: 30
+            periodSeconds: 30
+          resources:
+            requests: {cpu: 100m, memory: 384Mi}
+            limits: {memory: 2Gi}
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities: {drop: [ALL]}
+          volumeMounts:
+            - {name: data, mountPath: /data}
+            - {name: tmp, mountPath: /tmp}
+      volumes:
+        - name: data
+          persistentVolumeClaim: {claimName: personal-medical-agent-data}
+        - name: tmp
+          emptyDir: {}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: personal-medical-agent
+  namespace: default
+spec:
+  selector: {app: personal-medical-agent}
+  ports:
+    - {name: http, port: 80, targetPort: http}
+---
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: personal-medical-agent-ts
+  namespace: default
+spec:
+  ingressClassName: tailscale
+  tls:
+    - hosts: [personal-medical-agent]
+  rules:
+    - host: personal-medical-agent
+      http:
+        paths:
+          - path: /
+            pathType: Prefix
+            backend:
+              service:
+                name: personal-medical-agent
+                port: {number: 80}
