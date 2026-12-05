@@ -79,7 +79,9 @@ spec:
           command: ["/bin/bash", "/scripts/dl.sh", "google/medgemma-2-26B-A4B-it", "7b3cfd24a9016d61812993108993b225c840f38e", "medgemma-2-26b-a4b-it"]
           env:
             - { name: HF_HUB_DISABLE_TELEMETRY, value: "1" }
-            - { name: HF_XET_HIGH_PERFORMANCE, value: "1" }
+            # Plain HTTP, not xet: after 2 h on the 49.8 GB shard xet died with "CAS Client Error ... error decoding
+            # response body" and restarted from zero (xet does not resume a partial file; HTTP .incomplete does).
+            - { name: HF_HUB_DISABLE_XET, value: "1" }
             - name: HF_TOKEN                                       # read-only token, secret apps/hf-token.enc.yaml
               valueFrom: { secretKeyRef: { name: hf-token, key: HF_TOKEN } }
           resources:
