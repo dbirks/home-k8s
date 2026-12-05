@@ -70,7 +70,7 @@ data:
         # the gemma4 plugin has none. Add it only if `radiance --config F --check` accepts and wants it.)
         num-speculative-tokens: 0  # no drafter is bundled in our converted .rad files
         prefix-cache-mib: 0        # ZDR: no prompt-derived data on disk (GPU prefix reuse stays on, that is `no-prefix-cache`)
-        vision-tower-placement: ram  # frees VRAM for KV; the host-pin cost of THIS .rad is UNMEASURED (879 MiB was Qwen3.8-27B's). Comment out if host pins get tight.
+        vision-tower-placement: __VISION__  # env VISION per Deployment (default ram). ram frees VRAM for KV; the host-pin cost of THIS .rad is UNMEASURED (879 MiB was Qwen3.8-27B's). Comment out if host pins get tight.
         # checkpoint-interval: 2048  # LEFT OFF for ZDR review: unconfirmed whether a checkpoint can carry prompt-derived state
         # reasoning-effort: medium   # UNVERIFIED for this checkpoint's template; set only if the model card declares efforts
 ---
@@ -115,10 +115,11 @@ spec:
               while not os.path.exists(rad):
                   print("waiting for", rad, "(run the medgemma2-quant convert Job)", flush=True); time.sleep(20)
               print(os.path.getsize(rad), "bytes", rad, flush=True)
-              t = open("/config/radiance.yaml.tmpl").read().replace("__RAD__", rad)
+              t = open("/config/radiance.yaml.tmpl").read().replace("__RAD__", rad).replace("__VISION__", os.environ.get("VISION", "ram"))
               open("/run/radiance.yaml", "w").write(t)
           env:
             - { name: RAD, value: /work/out/medgemma2-q4-i8t.rad }   # bootstrap was medgemma2-q4-rtn.rad
+            - { name: VISION, value: vram }   # 2026-12-05: Q4-i8t text evaluated; re-run VQA-RAD with the tower in VRAM (ram = ~30 s/image)
           securityContext: { allowPrivilegeEscalation: false, capabilities: { drop: ["ALL"] }, readOnlyRootFilesystem: true }
           resources:
             requests: { cpu: 10m, memory: 16Mi }
@@ -192,7 +193,7 @@ metadata:
   namespace: default
   labels: { app.kubernetes.io/name: medgemma2-radiance-b }
 spec:
-  replicas: 1            # 2026-12-05 eval: calibrated GPTQ Q5-i8t on the second card (then Q6-i8t)
+  replicas: 1            # 2026-12-05 eval: calibrated GPTQ Q6-i8t on the second card (Q5-i8t done)
   strategy: { type: Recreate }
   selector:
     matchLabels: { app.kubernetes.io/name: medgemma2-radiance-b }
@@ -226,10 +227,10 @@ spec:
               while not os.path.exists(rad):
                   print("waiting for", rad, "(run the medgemma2-quant convert Job)", flush=True); time.sleep(20)
               print(os.path.getsize(rad), "bytes", rad, flush=True)
-              t = open("/config/radiance.yaml.tmpl").read().replace("__RAD__", rad)
+              t = open("/config/radiance.yaml.tmpl").read().replace("__RAD__", rad).replace("__VISION__", os.environ.get("VISION", "ram"))
               open("/run/radiance.yaml", "w").write(t)
           env:
-            - { name: RAD, value: /work/out/medgemma2-q5-i8t.rad }   # then medgemma2-q6-i8t.rad
+            - { name: RAD, value: /work/out/medgemma2-q6-i8t.rad }   # Q5-i8t evaluated 2026-12-05
           securityContext: { allowPrivilegeEscalation: false, capabilities: { drop: ["ALL"] }, readOnlyRootFilesystem: true }
           resources:
             requests: { cpu: 10m, memory: 16Mi }
@@ -250,7 +251,7 @@ spec:
             readOnlyRootFilesystem: true
           env:
             - { name: HOME, value: /tmp }
-            - { name: RAD, value: /work/out/medgemma2-q5-i8t.rad }
+            - { name: RAD, value: /work/out/medgemma2-q6-i8t.rad }
             # alternatives: /work/out/medgemma2-q5-i8t.rad, /work/out/medgemma2-q6-i8t.rad
           startupProbe:            # 16-22 GiB cold load; ~60 s measured for a 22.6 GiB .rad on the x16 card. Allow 10 min.
             httpGet: { path: /health, port: http }
