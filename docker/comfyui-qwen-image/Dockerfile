@@ -5,7 +5,7 @@
 # Pins: CUDA 13.0.3 runtime + torch 2.14.1+cu130. NVFP4 in ComfyUI needs a cu130 torch (Comfy blog), and the laptop's
 # R580 (580.178) driver is CUDA 13.0: a newer CUDA runtime's PTX JIT fails on it. ComfyUI v0.46.0 (2026-11-18)
 # brings comfy-kitchen 0.2.41 (NVFP4 kernels) via requirements.txt. Models are NOT baked in (PVC qwen-image-models).
-FROM nvidia/cuda:13.0.3-runtime-ubuntu24.04
+FROM nvidia/cuda:13.5.0-runtime-ubuntu24.04
 
 ENV DEBIAN_FRONTEND=noninteractive \
     PIP_NO_CACHE_DIR=1 \
