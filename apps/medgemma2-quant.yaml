@@ -1455,8 +1455,11 @@ spec:
               mkdir -p /tmp/calib-empty
               for V in q4-i8t q5-i8t q6-i8t; do
                 echo "== plan $V"
+                # -o is required even with --plan-only (run 1 printed usage); nothing is written in plan-only mode.
                 CALIB=/tmp/calib-empty rad-convert /work/medgemma-2-26b-a4b-it-pad --recipe /tools/medgemma2-$V.recipe \
-                  --plan-only --sources /work/plans/plan-$V.jsonl --max-ctx 131072 2>&1 | tail -40
+                  -o /work/out/medgemma2-$V.rad --plan-only --sources /work/plans/plan-$V.jsonl --max-ctx 131072 \
+                  > /work/plans/plan-$V.log 2>&1 || echo "rc=$? for $V"
+                head -30 /work/plans/plan-$V.log; echo "..."; tail -60 /work/plans/plan-$V.log
               done
               ls -l /work/plans
           env:
