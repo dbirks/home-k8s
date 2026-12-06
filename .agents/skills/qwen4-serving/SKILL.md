@@ -65,6 +65,10 @@ vs ~25.5 GiB for SGLang), `--language-model-only`, mem-util 0.92, 256K context, 
 | 16 (D2) | 749,552 | 156 | 720 | 1,109 | - | - |
 | 32 (D3, live) | 660,842 | 156 | - | 1,100 | 1,398 | 1,615 (64) |
 Quality 15/15 at 8 seqs incl. needles at 20K/60K/100K words; 13/13 at 32 seqs. 2K-token prompts, 512 out.
+Cold 32K-token prompts (agent-sized, no prefix reuse), D3: C1 156 / C4 199 agg (87 per stream) / C8 239 (53) /
+C16 267 (31) / C20 242 (24, 2 preemptions: 20 x 32K = 640K is at the 661K pool). SGLang 6b on the same test: C4 113 (63),
+C8 112 (27). Real agents re-send their prefix, so prefix caching makes later turns far cheaper than this cold test.
+Rule of thumb: concurrent sessions x average context should stay under ~600K tokens.
 MTP-3 on top of NVFP4 KV (run E, 16 seqs) does not fit: weights + MTP 24.09 GiB leave 1.75 GiB KV (~238K tokens) and
 vLLM refuses a 256K max-model-len. On this card the drafter is not worth the pool.
 
