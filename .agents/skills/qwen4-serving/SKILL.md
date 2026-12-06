@@ -48,7 +48,24 @@ The manifest header logs every run with numbers; issue 181 has the full write-up
 | 3 | MTP | FP4 | 0.95 | 46,400 / 6 | 308 / 263 / 227 | C6 616 tok/s agg |
 | 4 | DFlash2 | BF16 | 0.90 | 32,768 / 2 | 476 / 376 / 213 | cookbook cell verbatim |
 | 5d | DFlash2 | FP8 | 0.90 | 99,648 / 3 | 435 / 371 / 214 | 69K prompt decode 367 tok/s |
-| 6b | none | FP4 | 0.90 | **504,064 / 8** | 179 / 179 / 181 | C8 830 tok/s agg, 15/15 incl 135K needles |
+| 6b | none | FP4 | 0.90 | **504,064 / 8** | 179 / 179 / 181 | C8 830 tok/s agg, 15/15 incl 135K needles (SGLang rollback) |
+
+### LIVE: vLLM Day0 image with NVFP4 KV (run D3, 2026-12-05)
+`apps/qwen4-35b-vllm.yaml`, image `vllm/vllm-openai:qwen4@sha256:63a160da…` (vllm f247de72, flashinfer 0.7.6 with the
+experimental CAKE kernels incl. `flashinfer/experimental/cake_qsa_nvfp4/aot/*_sm_120a.so`). vLLM main / nightly refuse
+NVFP4 KV on SM120 ("QSA NVFP4 is not supported on DeviceCapability(12,0)") because released FlashInfer lacks CAKE
+(vLLM PR 71659 note, flashinfer PR 10402); the Day0 image has it. Flags: `--kv-cache-dtype nvfp4` (CAKE is picked
+automatically; this image's AttentionConfig has NO `flashinfer_paged_backend` field - passing it fails arg parsing),
+indexer KV fp8, `--engram-config {"disk_offload": true}` (PLE read from the safetensors: pod host RAM **3.7 GiB**
+vs ~25.5 GiB for SGLang), `--language-model-only`, mem-util 0.92, 256K context, no drafter, `NVIDIA_DISABLE_REQUIRE=1`
+(CUDA 13.2.1 image on driver 580 works). Boot ~2.5 min once the 9.7 GB image is cached.
+| max-num-seqs | pool | C1 | C8 | C16 | C24 | C32 agg (per stream) |
+|---|---|---|---|---|---|---|
+| 8 (D) | 754,536 | 155 | 734 | - | - | - |
+| 16 (D2) | 749,552 | 156 | 720 | 1,109 | - | - |
+| 32 (D3, live) | 660,842 | 156 | - | 1,100 | 1,398 | 1,615 (64) |
+Quality 15/15 at 8 seqs incl. needles at 20K/60K/100K words; 13/13 at 32 seqs. 2K-token prompts, 512 out.
+Next to try here: MTP-3 on top of NVFP4 KV (run C with fp8 KV left only a 2.26 GiB pool; NVFP4 roughly doubles that).
 
 ### Other engines and checkpoints tried (2026-12-05)
 - **vLLM nightly** (`apps/qwen4-35b-vllm.yaml`, parked): `vllm/vllm-openai` nightly f8d3513 (CUDA 13.2.1) runs on driver

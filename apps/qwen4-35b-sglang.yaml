@@ -84,7 +84,7 @@ metadata:
   namespace: default
   labels: { app.kubernetes.io/name: qwen4-35b-sglang }
 spec:
-  replicas: 0                                    # 2026-12-05: run 6b; at 0 while vLLM RUN D (Day0, NVFP4 KV) is tested - restore to 1 after
+  replicas: 0                                    # 2026-12-05: run 6b = ROLLBACK. vLLM RUN D3 (apps/qwen4-35b-vllm.yaml) beat it: 661K pool, C32 1,615 agg, 3.7 GiB host RAM
   strategy: { type: Recreate }
   selector:
     matchLabels: { app.kubernetes.io/name: qwen4-35b-sglang }

@@ -30,7 +30,7 @@ metadata:
   namespace: default
   labels: { app.kubernetes.io/name: qwen4-35b-vllm }
 spec:
-  replicas: 1                                    # RUN D 2026-12-05: Day0 qwen4 image, NVFP4 KV + CAKE (SGLang 6b at 0 meanwhile)
+  replicas: 1                                    # LIVE since 2026-12-05: RUN D3 (Day0 qwen4 image, NVFP4 KV/CAKE, 32 seqs); SGLang 6b is the rollback
   strategy: { type: Recreate }                   # one 5090; never surge a second copy
   selector:
     matchLabels: { app.kubernetes.io/name: qwen4-35b-vllm }
@@ -116,7 +116,9 @@ spec:
                                                  #   only got halfway (its file backend rewrites a 19 GiB copy).
             # RUN D (8 seqs): pool 754,536 (5.23 GiB nvfp4 KV, weights 22.35 GiB), C1 155 / C8 734 agg tok/s, 15/15 incl
             #   needles at 100K words; pod host RAM 3.7 GiB (SGLang 6b ~25.5 GiB).
-            # RUN D2 (16 seqs): pool 749,552; C1 156 / C8 720 / C12 894 / C16 1,109 agg (83 tok/s per stream). RUN D3: 32.
+            # RUN D2 (16 seqs): pool 749,552; C1 156 / C8 720 / C12 894 / C16 1,109 agg (83 tok/s per stream).
+            # RUN D3 (32 seqs) = LIVE: pool 660,842 (GDN state for 32 slots eats ~89K); C1 156 / C16 1,100 / C24 1,398 /
+            #   C32 1,615 agg (64 tok/s per stream, TTFT p95 3.2 s at 2K prompts); needles@100K words still 5/5.
             - --max-num-seqs
             - "32"                                # [TASK] 8 concurrent decodes without spec decode (= 32 GDN
                                                  #   state slots if MTP-3 is enabled); [P] ran 1
