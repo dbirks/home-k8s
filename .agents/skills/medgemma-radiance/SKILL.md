@@ -62,3 +62,18 @@ throughput. Port-forward or run from a pod that reaches `medgemma2-radiance[-b].
 Takeaways: text accuracy is within noise across all variants; Radiance is ~4-5 points better on VQA-RAD and ~2x
 faster on text than llama.cpp; i8 KV costs nothing measurable (all four sets within noise of bf16, same speed) and
 halves KV; **Q4-i8t + vision in VRAM + i8 KV** is the practical default. Not yet measured: i8 KV on long-context needles.
+
+## Browser test (2026-12-05, Open WebUI v0.12.4)
+Done without touching the tailnet Open WebUI: a throwaway local container on the workstation
+(`docker run --network host -e PORT=18080 -e WEBUI_AUTH=False -e ENABLE_OLLAMA_API=False -e OFFLINE_MODE=True
+-e OPENAI_API_BASE_URL=http://127.0.0.1:18000/v1 ...`) against `kubectl port-forward svc/medgemma2-radiance 18000:8000`,
+driven with `pnpx @playwright/cli` (attach an image via `page.locator('input[type=file]').setInputFiles(...)`).
+Results on Q4-i8t / vision vram / i8 KV: streaming works, reasoning lands in Open WebUI's collapsible "Thought for N
+seconds", chat titles generate, image upload + question answered correctly (VQA-RAD 0259), and a follow-up turn keeps
+the image in context. Model quirk seen: it described the heart as on "the left side of the image" (radiological
+convention puts the patient's left on the image's right) - a model limitation, not a serving issue.
+
+## Parking and restore
+The eval parks `qwen38-27b-radiance` and `qwen-image-radiance` (replicas 0 plus their blocks commented in both
+`apps/llm-collective-contributor*.yaml`). Restore = replicas 1 and uncomment; set `medgemma2-radiance` and
+`medgemma2-llamacpp` to 0. Both were restored 2026-12-05 after this round.
