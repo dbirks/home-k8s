@@ -54,7 +54,11 @@ spec:
             - { name: models, mountPath: /models, readOnly: true }
       containers:
         - name: main
-          image: docker.io/vllm/vllm-openai:qwen4@sha256:63a160daa7b2c7eac713d2097c6d84d52d4ccf9a935788acdd610a563d39d286   # RUN D: Day0 (vllm f247de72, flashinfer 0.7.6 + CAKE); runs A-C = nightly @sha256:09d9f53e
+          # RUN F (2026-12-06 daily sweep): nightly 4b408d61 = vllm 0.35.0rc1.dev342+gc0e35334, CUDA 13.0, flashinfer 0.7.6.post1,
+          #   first image with PR 72087 (Triton NVFP4 QSA decode for SM12x, no CAKE) + PR 71869 (SM120 GEMM plans).
+          #   ROLLBACK = the Day0 digest on the next line.
+          # image: docker.io/vllm/vllm-openai:qwen4@sha256:63a160daa7b2c7eac713d2097c6d84d52d4ccf9a935788acdd610a563d39d286
+          image: docker.io/vllm/vllm-openai:nightly@sha256:4b408d611f4b4ec2956a39e3eea489c4735c602b3923a2551e0fa58c036a3af8   # was RUN D: Day0 (vllm f247de72, flashinfer 0.7.6 + CAKE); runs A-C = nightly @sha256:09d9f53e
           # Entrypoint is ["vllm","serve"]. NOTE: there is NO --model-path in this build
           # (that is SGLang's spelling); vLLM takes the model as `--model` or as the
           # positional `model_tag` (vllm/engine/arg_utils.py L971-972,
