@@ -98,7 +98,7 @@ spec:
             - {name: backups, mountPath: /backups}
       containers:
         - name: app
-          image: ghcr.io/dbirks/personal-medical-agent:main@sha256:1fa7a76dc0df095e9a102fc3cdd64db4f4c46bfaae03a4ed79758e1a7593ea38 # {"$imagepolicy": "flux-system:personal-medical-agent"}
+          image: ghcr.io/dbirks/personal-medical-agent:main@sha256:525b363fedec57181215e599211efe62674fc31a10ee86a1bc99f9083132a0a0 # {"$imagepolicy": "flux-system:personal-medical-agent"}
           ports:
             - {containerPort: 8765, name: http}
           envFrom:
