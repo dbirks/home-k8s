@@ -328,3 +328,45 @@ spec:
           resources:
             requests: { cpu: 100m, memory: 256Mi }
             limits: { memory: 1Gi }
+---
+# 2026-12-06 daily sweep (#181): vllm nightly 4b408d61 is the first image with PR 72087 (Triton NVFP4 QSA decode for
+# SM12x, no CAKE dependency) and PR 71869 (SM120 GEMM plans). Read-only inspect before any A/B: CUDA runtime vs our
+# driver 580, vllm commit, whether NVFP4 KV on SM120 is still refused, and which QSA backend nvfp4 selects.
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: qwen4-35b-vllm-nightly-inspect
+  namespace: default
+spec:
+  ttlSecondsAfterFinished: 86400
+  backoffLimit: 1
+  template:
+    spec:
+      restartPolicy: Never
+      enableServiceLinks: false
+      automountServiceAccountToken: false
+      nodeSelector: { home-k8s/egpu: rtx5090 }
+      containers:
+        - name: inspect
+          image: docker.io/vllm/vllm-openai:nightly@sha256:4b408d611f4b4ec2956a39e3eea489c4735c602b3923a2551e0fa58c036a3af8
+          command: ["/bin/sh", "-c"]
+          args:
+            - |
+              python3 - <<'PY'
+              import importlib.util, os, subprocess, torch
+              print("torch", torch.__version__, "cuda", torch.version.cuda)
+              import vllm; print("vllm", vllm.__version__)
+              V = os.path.dirname(vllm.__file__)
+              try:
+                  import flashinfer; print("flashinfer", flashinfer.__version__)
+              except Exception as e: print("flashinfer import:", e)
+              print("qwen4 model dirs:", [d for d in os.listdir(os.path.join(V, "model_executor/models")) if "qwen4" in d.lower()] if os.path.isdir(os.path.join(V,"model_executor/models")) else "n/a")
+              for pat in ["nvfp4", "cake", "sm_120|sm120|12, 0|(12, 0)"]:
+                  r = subprocess.run(["grep", "-rlEi", pat, V, "--include=*.py"], capture_output=True, text=True).stdout.split()
+                  print(f"== files matching {pat!r}: {len(r)}"); print("\n".join(r[:25]))
+              r = subprocess.run(["grep", "-rnEi", "nvfp4.*(not supported|unsupported|refus)|(not supported|unsupported).*nvfp4", V, "--include=*.py"], capture_output=True, text=True).stdout
+              print("== nvfp4 refusals:"); print(r[:4000])
+              PY
+          resources:
+            requests: { cpu: 100m, memory: 256Mi }
+            limits: { memory: 2Gi }
