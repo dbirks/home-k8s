@@ -98,7 +98,7 @@ spec:
             - {name: backups, mountPath: /backups}
       containers:
         - name: app
-          image: ghcr.io/dbirks/personal-medical-agent:main@sha256:516585ece03f9545d0cb50442178877ad1bf5480d606584241ebd0f993bfbca5 # {"$imagepolicy": "flux-system:personal-medical-agent"}
+          image: ghcr.io/dbirks/personal-medical-agent:main@sha256:5bde9eaccae0cebc0c804809cb9d4d88a11f6abb4f1d211f5bd0f75562269e69 # {"$imagepolicy": "flux-system:personal-medical-agent"}
           ports:
             - {containerPort: 8765, name: http}
           envFrom:
@@ -192,10 +192,7 @@ spec:
                 - sh
                 - -c
                 - >-
-                  curl -fsS --max-time 1800 -X POST
-                  -H "Authorization: Bearer $BACKUP_TOKEN"
-                  -H "Content-Type: application/json" -d '{}'
-                  http://personal-medical-agent.default.svc.cluster.local/api/v1/admin/backup
+                  curl -fsS --max-time 1800 -X POST -H "Authorization: Bearer $BACKUP_TOKEN" -H "Content-Type: application/json" -d '{}' http://personal-medical-agent.default.svc.cluster.local/api/v1/admin/backup
               env:
                 - name: BACKUP_TOKEN
                   valueFrom:
