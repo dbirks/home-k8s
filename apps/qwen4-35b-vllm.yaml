@@ -114,8 +114,10 @@ spec:
                                                  #   Takes precedence over cpu_offload (default true). This is the
                                                  #   host-RAM fix for a 31 GiB laptop; also the thing SGLang RUN 7
                                                  #   only got halfway (its file backend rewrites a 19 GiB copy).
+            # RUN D (8 seqs): pool 754,536 (5.23 GiB nvfp4 KV, weights 22.35 GiB), C1 155 / C8 734 agg tok/s, 15/15 incl
+            #   needles at 100K words; pod host RAM 3.7 GiB (SGLang 6b ~25.5 GiB). RUN D2: 16 seqs for more parallel agents.
             - --max-num-seqs
-            - "8"                                # [TASK] 8 concurrent decodes without spec decode (= 32 GDN
+            - "16"                                # [TASK] 8 concurrent decodes without spec decode (= 32 GDN
                                                  #   state slots if MTP-3 is enabled); [P] ran 1
             - --max-model-len
             - "262144"                           # RUN C only: with MTP the pool is 2.26 GiB (~180K tokens), 262144 refused at init                           # [TASK] = our SGLang RUN 6b context (native is 1,048,576)
