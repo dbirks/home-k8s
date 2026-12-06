@@ -324,7 +324,7 @@ data:
           - alias: medgemma2-26b-a4b   # same hyphen style as qwen4-35b-a3b
             model: medgemma2-rad
             limits:
-              context: 131072
+              context: 262144   # verified: needles 5/5 at 259,123 tokens
             reasoning:
               levels:
                 - none

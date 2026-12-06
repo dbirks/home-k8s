@@ -62,7 +62,7 @@ data:
         tp: 1                      # the pod is handed exactly one card; TP2 is a measured loss on this board
         placement: all_vram        # `vram` is refused by 2.4.1; re-check 2.5.0 with `radiance --config F --check`
         weights-disk-tier: false   # stream nothing: no host headroom, and the point of the run is VRAM-resident decode
-        max-model-len: 262144      # native; 131072 passed needles 5/5 at 130,372 tokens (2026-12-05 ctx loop), trying the full window
+        max-model-len: 262144      # native. 2026-12-05 ctx loop: needles 5/5 at 259,123 tokens (135 s); i8 KV 8.58 GiB = 833,728 tokens, backs 81% of 4 x 262144
         max-num-seqs: 4            # C4 eval target; drop to 2 if the startup KV ledger will not cover 4 x 128K
         max-num-batched-tokens: 2048
         kv-cache-dtype: __KV__       # env KV per Deployment (default bf16). bf16 = honest default for a quality A/B; set i8 to halve KV (bf16/i8 are the only two this arch accepts)
@@ -80,6 +80,8 @@ metadata:
   name: medgemma2-radiance
   namespace: default
   labels: { app.kubernetes.io/name: medgemma2-radiance }
+  annotations:
+    reloader.stakater.com/auto: "true"   # roll when the server ConfigMap changes (infra/reloader.yaml)
 spec:
   replicas: 1            # 2026-12-05 (user): hosted on qwen-image's card for the Collective. Q6-i8t, vision vram, i8 KV (medgemma-radiance skill)
   strategy: { type: Recreate }
@@ -89,7 +91,7 @@ spec:
     metadata:
       labels: { app.kubernetes.io/name: medgemma2-radiance }
       annotations:
-        config-rev: "2026-12-05-ctx262k"   # bump to roll the pod after a ConfigMap edit (a CM change alone does not restart it)
+        config-rev: "2026-12-05-ctx262k"   # one-off roll before Reloader was added; Reloader handles CM edits now
     spec:
       schedulerName: hami-scheduler
       enableServiceLinks: false
