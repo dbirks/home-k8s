@@ -10,11 +10,13 @@ metadata:
   name: frigate-webrtc
   namespace: default
   annotations:
-    metallb.universe.tf/loadBalancerIPs: 10.0.0.203
+    metallb.io/loadBalancerIPs: 10.0.0.203
 spec:
   type: LoadBalancer
   allocateLoadBalancerNodePorts: false   # only 10.0.0.203:8555, no NodePort on every node
-  externalTrafficPolicy: Local
+  # Cluster, not Local: the pod runs on talos-210-73x, which has the control-plane label
+  # exclude-from-external-load-balancers, so with Local no MetalLB speaker would announce the IP.
+  externalTrafficPolicy: Cluster
   selector:
     app.kubernetes.io/instance: frigate
     app.kubernetes.io/name: frigate
