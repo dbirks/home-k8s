@@ -119,9 +119,10 @@ spec:
             # RUN D2 (16 seqs): pool 749,552; C1 156 / C8 720 / C12 894 / C16 1,109 agg (83 tok/s per stream).
             # RUN D3 (32 seqs) = LIVE: pool 660,842 (GDN state for 32 slots eats ~89K); C1 156 / C16 1,100 / C24 1,398 /
             #   C32 1,615 agg (64 tok/s per stream, TTFT p95 3.2 s at 2K prompts); needles@100K words still 5/5.
-            # RUN E: MTP-3 on top of NVFP4 KV, 16 seqs (D3 = 32 seqs, no drafter, is the fallback)
+            # RUN E (MTP-3 + NVFP4 KV, 16 seqs): refused at init - weights+MTP 24.09 GiB leave 1.75 GiB of KV (~238K
+            #   tokens), less than one 256K request. A drafter costs too much pool on 32 GB; back to D3.
             - --max-num-seqs
-            - "16"                                # [TASK] 8 concurrent decodes without spec decode (= 32 GDN
+            - "32"                                # [TASK] 8 concurrent decodes without spec decode (= 32 GDN
                                                  #   state slots if MTP-3 is enabled); [P] ran 1
             - --max-model-len
             - "262144"                           # RUN C only: with MTP the pool is 2.26 GiB (~180K tokens), 262144 refused at init                           # [TASK] = our SGLang RUN 6b context (native is 1,048,576)
@@ -147,8 +148,8 @@ spec:
                                                  #   cleanest way to hand vLLM the SAME pool as SGLang for the A/B
             # --- optional MTP variant (commented per brief): costs ~3.5 GiB on GPU,
             #     i.e. ~0.7-0.9 GiB of pool, and buys the 248-476 tok/s single-stream win.
-            - --speculative-config                 # RUN C, RUN E
-            - "{\"method\":\"mtp\",\"num_speculative_tokens\":3,\"index_share_for_mtp_iteration\":true}"   # [R L65-69][vllm/config/speculative.py L527]
+            # - --speculative-config               # RUN C, RUN E (off: see RUN E note)
+            # - "{\"method\":\"mtp\",\"num_speculative_tokens\":3,\"index_share_for_mtp_iteration\":true}"   # [R L65-69][vllm/config/speculative.py L527]
             - --enable-auto-tool-choice          # [R L56]
             - --tool-call-parser
             - qwen4                              # [R L57][P][registered: vllm/tool_parsers/__init__.py L225-226]

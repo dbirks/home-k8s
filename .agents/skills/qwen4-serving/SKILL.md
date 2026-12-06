@@ -65,7 +65,8 @@ vs ~25.5 GiB for SGLang), `--language-model-only`, mem-util 0.92, 256K context, 
 | 16 (D2) | 749,552 | 156 | 720 | 1,109 | - | - |
 | 32 (D3, live) | 660,842 | 156 | - | 1,100 | 1,398 | 1,615 (64) |
 Quality 15/15 at 8 seqs incl. needles at 20K/60K/100K words; 13/13 at 32 seqs. 2K-token prompts, 512 out.
-Next to try here: MTP-3 on top of NVFP4 KV (run C with fp8 KV left only a 2.26 GiB pool; NVFP4 roughly doubles that).
+MTP-3 on top of NVFP4 KV (run E, 16 seqs) does not fit: weights + MTP 24.09 GiB leave 1.75 GiB KV (~238K tokens) and
+vLLM refuses a 256K max-model-len. On this card the drafter is not worth the pool.
 
 ### Other engines and checkpoints tried (2026-12-05)
 - **vLLM nightly** (`apps/qwen4-35b-vllm.yaml`, parked): `vllm/vllm-openai` nightly f8d3513 (CUDA 13.2.1) runs on driver
