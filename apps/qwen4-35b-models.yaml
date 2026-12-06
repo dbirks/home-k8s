@@ -260,3 +260,40 @@ spec:
           resources:
             requests: { cpu: 100m, memory: 256Mi }
             limits: { memory: 2Gi }
+---
+# #181: vLLM Day0 image `vllm/vllm-openai:qwen4` (index sha256:63a160da, amd64 5db74326, 9.7 GB, pushed 2026-12-04T02:03Z).
+# vLLM PR #71659 says this image (unlike vLLM main) has FlashInfer's CAKE QSA backend with NVFP4 KV on sm120. Pull it
+# onto the laptop and check, before any boot: vLLM version, which Qwen4 archs it registers, whether the
+# "QSA NVFP4 is not supported" guard covers capability 12.0, CAKE present in flashinfer, and the CUDA gate.
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: qwen4-35b-vllm-day0-prepull
+  namespace: default
+spec:
+  ttlSecondsAfterFinished: 86400
+  backoffLimit: 2
+  template:
+    spec:
+      restartPolicy: OnFailure
+      enableServiceLinks: false
+      automountServiceAccountToken: false
+      nodeSelector: { home-k8s/egpu: rtx5090 }
+      containers:
+        - name: pull
+          image: docker.io/vllm/vllm-openai:qwen4@sha256:63a160daa7b2c7eac713d2097c6d84d52d4ccf9a935788acdd610a563d39d286
+          command: ["/bin/sh", "-c"]
+          args:
+            - |
+              env | grep -E "^(CUDA_VERSION|NVIDIA_REQUIRE_CUDA|VLLM_BUILD_COMMIT|TORCH_CUDA_ARCH_LIST)=" || true
+              python3 -c 'import vllm, flashinfer; print("vllm", vllm.__version__, "flashinfer", flashinfer.__version__)' || true
+              V=$(python3 -c 'import vllm, os; print(os.path.dirname(vllm.__file__))')
+              F=$(python3 -c 'import flashinfer, os; print(os.path.dirname(flashinfer.__file__))')
+              echo "--- qwen4 archs in registry"; grep -n "Qwen4" $V/model_executor/models/registry.py | head -20 || true
+              echo "--- QSA NVFP4 guards"; grep -rn "QSA NVFP4\|NVFP4 is not supported" $V | head -10 || true
+              echo "--- cake in flashinfer"; grep -rln -i "cake" $F | head -10 || true
+              echo "--- parsers"; grep -n "qwen4" $V/tool_parsers/__init__.py $V/reasoning/__init__.py 2>/dev/null | head || true
+              echo "--- engram"; grep -rn "disk_offload" $V/config/*.py | head -3 || true
+          resources:
+            requests: { cpu: 100m, memory: 256Mi }
+            limits: { memory: 2Gi }
