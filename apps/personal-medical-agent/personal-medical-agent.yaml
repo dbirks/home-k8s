@@ -6,12 +6,15 @@
 # (AUTH_USER_HEADER) and admits only AUTH_ALLOWED_USERS. The Service is ClusterIP only: never expose the pod by
 # any path that skips the tailscale proxy, because the header is trusted as-is (app ADR-0008).
 #
-# MODEL: MODEL_MODE=fake (scripted demo model) until MedGemma is served on the LLM Collective; then set
-# MODEL_MODE=live, MODEL_BASE_URL/MODEL_NAME here and MODEL_API_KEY in the SOPS secret (app runbook live-model.md).
+# MODEL: live MedGemma 2 on the LLM Collective (app ADR-0010: thinking on, reasoning effort high, adjustable at
+# runtime in Settings). MODEL_API_KEY and BACKUP_TOKEN live in personal-medical-agent-secrets.enc.yaml (SOPS).
 #
 # MYCHART: SMART on FHIR redirect URI is PUBLIC_BASE_URL + /api/v1/connections/fhir/callback; register exactly that
-# on fhir.epic.com and put FHIR_CLIENT_ID (and optional FHIR_CLIENT_SECRET) in personal-medical-agent-secrets
-# (optional until then). The in-app Settings page walks through it.
+# on fhir.epic.com and put FHIR_CLIENT_ID (and optional FHIR_CLIENT_SECRET) in a SOPS secret named
+# personal-medical-agent-fhir (optional until then). The in-app Settings page walks through it.
+#
+# BACKUPS: personal-medical-agent-backup CronJob (nightly) POSTs the app's online backup endpoint with BACKUP_TOKEN;
+# backups land on the separate personal-medical-agent-backups PVC at /backups (BACKUP_KEEP newest kept).
 #
 # One replica + Recreate: the app holds an owner lock on its data dir. Pinned to talos-8me-tcy (talos-210-73x has
 # ~99% of memory requested by the GPU engine; local-path PVCs bind to the first node). Image tracks :main by digest
@@ -20,6 +23,16 @@ apiVersion: v1
 kind: PersistentVolumeClaim
 metadata:
   name: personal-medical-agent-data
+  namespace: default
+spec:
+  accessModes: [ReadWriteOnce]
+  storageClassName: local-path
+  resources: {requests: {storage: 20Gi}}
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: personal-medical-agent-backups
   namespace: default
 spec:
   accessModes: [ReadWriteOnce]
@@ -39,7 +52,13 @@ data:
   ALLOWED_HOSTS: '["personal-medical-agent.beluga-wyvern.ts.net"]'
   AUTH_USER_HEADER: Tailscale-User-Login
   AUTH_ALLOWED_USERS: '["dbirks@github"]'
-  MODEL_MODE: fake
+  MODEL_MODE: live
+  MODEL_BASE_URL: https://llm-collective.e-gineering.com/v1
+  MODEL_NAME: david-birks/medgemma2-26b-a4b
+  MODEL_NATIVE_JSON_SCHEMA: "true"
+  MODEL_REASONING_EFFORT: high
+  BACKUP_DIR: /backups
+  BACKUP_KEEP: "14"
 ---
 apiVersion: apps/v1
 kind: Deployment
@@ -68,7 +87,7 @@ spec:
         # local-path dirs are created root-owned and ignore fsGroup: hand the data dir to the app user.
         - name: fix-perms
           image: busybox:1.37
-          command: [sh, -c, "chown 10001:10001 /data && chmod 0700 /data"]
+          command: [sh, -c, "chown 10001:10001 /data /backups && chmod 0700 /data /backups"]
           securityContext:
             runAsNonRoot: false
             runAsUser: 0
@@ -76,6 +95,7 @@ spec:
             capabilities: {drop: [ALL], add: [CHOWN, FOWNER]}
           volumeMounts:
             - {name: data, mountPath: /data}
+            - {name: backups, mountPath: /backups}
       containers:
         - name: app
           image: ghcr.io/dbirks/personal-medical-agent:main@sha256:516585ece03f9545d0cb50442178877ad1bf5480d606584241ebd0f993bfbca5 # {"$imagepolicy": "flux-system:personal-medical-agent"}
@@ -84,6 +104,7 @@ spec:
           envFrom:
             - configMapRef: {name: personal-medical-agent-config}
             - secretRef: {name: personal-medical-agent-secrets, optional: true}
+            - secretRef: {name: personal-medical-agent-fhir, optional: true}
           readinessProbe:
             httpGet: {path: /api/v1/health, port: http}
             periodSeconds: 10
@@ -99,10 +120,13 @@ spec:
             capabilities: {drop: [ALL]}
           volumeMounts:
             - {name: data, mountPath: /data}
+            - {name: backups, mountPath: /backups}
             - {name: tmp, mountPath: /tmp}
       volumes:
         - name: data
           persistentVolumeClaim: {claimName: personal-medical-agent-data}
+        - name: backups
+          persistentVolumeClaim: {claimName: personal-medical-agent-backups}
         - name: tmp
           emptyDir: {}
 ---
@@ -135,3 +159,50 @@ spec:
               service:
                 name: personal-medical-agent
                 port: {number: 80}
+---
+# Nightly online backup: the app pauses writes, snapshots SQLite + graph + vault to /backups, verifies, prunes.
+# Calls the Service directly; the endpoint accepts only the bearer BACKUP_TOKEN (app routes_admin.py).
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: personal-medical-agent-backup
+  namespace: default
+spec:
+  schedule: "15 3 * * *"
+  timeZone: America/New_York
+  concurrencyPolicy: Forbid
+  successfulJobsHistoryLimit: 3
+  failedJobsHistoryLimit: 3
+  jobTemplate:
+    spec:
+      backoffLimit: 2
+      template:
+        spec:
+          restartPolicy: OnFailure
+          enableServiceLinks: false
+          automountServiceAccountToken: false
+          securityContext:
+            runAsNonRoot: true
+            runAsUser: 10001
+            seccompProfile: {type: RuntimeDefault}
+          containers:
+            - name: backup
+              image: curlimages/curl:8.11.1
+              command:
+                - sh
+                - -c
+                - >-
+                  curl -fsS --max-time 1800 -X POST
+                  -H "Authorization: Bearer $BACKUP_TOKEN"
+                  -H "Content-Type: application/json" -d '{}'
+                  http://personal-medical-agent.default.svc.cluster.local/api/v1/admin/backup
+              env:
+                - name: BACKUP_TOKEN
+                  valueFrom:
+                    secretKeyRef: {name: personal-medical-agent-secrets, key: BACKUP_TOKEN}
+              resources:
+                requests: {cpu: 10m, memory: 16Mi}
+                limits: {memory: 64Mi}
+              securityContext:
+                allowPrivilegeEscalation: false
+                capabilities: {drop: [ALL]}
