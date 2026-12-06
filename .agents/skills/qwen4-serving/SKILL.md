@@ -69,6 +69,9 @@ Cold 32K-token prompts (agent-sized, no prefix reuse), D3: C1 156 / C4 199 agg (
 C16 267 (31) / C20 242 (24, 2 preemptions: 20 x 32K = 640K is at the 661K pool). SGLang 6b on the same test: C4 113 (63),
 C8 112 (27). Real agents re-send their prefix, so prefix caching makes later turns far cheaper than this cold test.
 Rule of thumb: concurrent sessions x average context should stay under ~600K tokens.
+Watch (2026-12-05 late): vLLM PR 72130 (packed QSA+GDN block sizing, 2,112 to 1,088-token blocks, +13.5% KV and much
+better prefix hits, tested inside the Day0 image); PR 72087 (Triton NVFP4 QSA decode for SM12x, frees main from the
+CAKE dependency); PR 71869 (merged, SM120 GEMM plans, ships in no image yet); a rebuilt `qwen4` / nightly image.
 MTP-3 on top of NVFP4 KV (run E, 16 seqs) does not fit: weights + MTP 24.09 GiB leave 1.75 GiB KV (~238K tokens) and
 vLLM refuses a 256K max-model-len. On this card the drafter is not worth the pool.
 
