@@ -1,0 +1,24 @@
+apiVersion: v1
+kind: Secret
+metadata:
+    name: personal-medical-agent-fhir
+    namespace: default
+type: Opaque
+stringData:
+    #ENC[AES256_GCM,data:mbRgjTaewxZNy7xVPy7ROo97kN7tISaU+UgjKAOiyuN8jAdwAdSQndRwaR765lymi501LhnKm4zR3r+A0LB2TVEYepn/SbZnXe4oFHUj/Y25ofrUF8Q23LkEVvGFnCSfJFa3mD6yLg==,iv:cO0YfDYeBkpyVgugPCdU2QtocB6zVuqtfGYu0S5VhjA=,tag:MZ+Ib/PmDscevUeaV53OpA==,type:comment]
+    FHIR_CLIENT_ID: ENC[AES256_GCM,data:cgdXo0QI1A9eVZzMsQUL3jpSJvB6qbOtwXa8CEsMgIf3,iv:ZEzBOcuiHuFbnSIWw4AlICkQWUVKbBFzqRTpKfgOqcg=,tag:0jtQfdblkf23ubRKWYBNhw==,type:str]
+sops:
+    age:
+        - enc: |
+            -----BEGIN AGE ENCRYPTED FILE-----
+            YWdlLWVuY3J5cHRpb24ub3JnL3YxCi0+IFgyNTUxOSBVbVNnM2tyQ1A3OXRDNWo4
+            ZDNEWUpwa1cwM3ZCSkcrT2FSbWxXRGEzcFI4CjEzUWp6NzZuZlAweHh3VnF5eTI2
+            YVAvM1hFRktVWmFjSmgxK2drWmkzVVUKLS0tIHYwRlJ0UzExcVZZa3QwNHc2R1FY
+            Q25JaDR3cFRFVmhjT3FLNXZtNEVOcFEKLvGI2jnu/jEfXqzlWH1XCk9hinxLa5jI
+            x3n0D2JsNN7OXu5U2Mijs/7WyV8q4px7eVLCRf1iVwun6dUJjkHj6g==
+            -----END AGE ENCRYPTED FILE-----
+          recipient: age17wuzt6mcky73hyllpkwsegs7ryqph6ygc2q3esqhzsu8rfpgtyyqm3zr49
+    encrypted_regex: ^(data|stringData)$
+    lastmodified: "2026-12-06T06:48:18Z"
+    mac: ENC[AES256_GCM,data:W3kTanYS7f02HqZh1W6GyFGswT2Ht0P5Y3jA/kJ58QB4Pg21U2v1kdFpBjUvUchXvuoSkR6kBZW+yuGNwWJIol8PSPXRzVUwJ1q1m7ZudTITQLYp2/NUlSNbQ048lBYFXa2Ug0gkKayt+gUwu1vZ4TQ88Ty8cn9hkAJL4sZ478M=,iv:8jlBi/FqCVyzCCSZ7gu/p0mpmVccWjIwymPM95ITmxY=,tag:tGb3EDdnNHU3iBvGXzqQUg==,type:str]
+    version: 3.13.3
