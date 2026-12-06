@@ -1,0 +1,22 @@
+apiVersion: v1
+data:
+    FRIGATE_TAPO_HASH: ENC[AES256_GCM,data:14cOPdPHkaosQchRrSBc0ye6GCmokX3EdCavEUVbys8ksG1nclLeU41KY4cjLcJ/8bjIsiNxKZ0tNFllh6WMnVOtJVSo3V386iIDZnJCbU0o0tyjpbqObQ==,iv:+gKMc+rES3D3DNn4rBKA927wczilSGeUlovsXQKTFts=,tag:UZyu2btBsy+sLyS/N5t+Xw==,type:str]
+kind: Secret
+metadata:
+    name: frigate-tapo
+    namespace: default
+sops:
+    age:
+        - enc: |
+            -----BEGIN AGE ENCRYPTED FILE-----
+            YWdlLWVuY3J5cHRpb24ub3JnL3YxCi0+IFgyNTUxOSBTUEFNQm5EcjNUWHpieHVG
+            aVdkMytQVVViZHpDdmVZa3UvMXhqeVY2bkJZCjNIUzdhYlVSQzBXZ0pCZ0FNUjVw
+            UmhYVEpQSEtBb05NTHE0aFJreVVlancKLS0tIFQ0bzdyV3BrbUlERWFrQ25xYnVY
+            bDEvdHlQNTh5by9pNFJIZG95N0tlWmsK5EuqgmSKXlM6X4/CQoVX5wRLP196KTEg
+            HxNdFsUgTkWYMd+PL20mOFbEyPKx0MY0guHJjSBEh+dkFaX6Ovkr3Q==
+            -----END AGE ENCRYPTED FILE-----
+          recipient: age17wuzt6mcky73hyllpkwsegs7ryqph6ygc2q3esqhzsu8rfpgtyyqm3zr49
+    encrypted_regex: ^(data|stringData)$
+    lastmodified: "2026-12-06T17:28:11Z"
+    mac: ENC[AES256_GCM,data:B/p74ixStttlw2Jdg9Rg9pHXaJzT07w4A2hvnznP93ONz6RtuGD2d+EoiwHu3+J4d77x6PsYxRzgtvBdsLOVKnkGC0xFLKI1SuhPlLVR1alOEN64+kLtPGcctncKJ8V/RCLrZkx4nnbXAqdGdbRGfm7oyjnMGTmapdySO1R+1aQ=,iv:TGpl4aRGAVy+AhWVbAeG4tf9EhNaoKuTxtzbh8HpT68=,tag:i6nZgPpFVoWPyYaO0tKoDA==,type:str]
+    version: 3.13.3

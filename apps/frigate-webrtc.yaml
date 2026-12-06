@@ -1,0 +1,22 @@
+# Frigate / go2rtc WebRTC media port on a LAN IP, so phone browsers can do live view with audio
+# and two-way talk (mic -> Tapo C200 speaker). The UI itself stays on the HTTPS tailnet ingress
+# (browsers only allow the mic on HTTPS); the media flows directly to 10.0.0.203:8555.
+# Remote phones reach it through the tailnet subnet router (10.0.0.0/24 is advertised).
+# go2rtc must advertise this address: webrtc.candidates [10.0.0.203:8555, stun:8555] in the
+# live (UI-managed) Frigate config.
+apiVersion: v1
+kind: Service
+metadata:
+  name: frigate-webrtc
+  namespace: default
+  annotations:
+    metallb.universe.tf/loadBalancerIPs: 10.0.0.203
+spec:
+  type: LoadBalancer
+  externalTrafficPolicy: Local
+  selector:
+    app.kubernetes.io/instance: frigate
+    app.kubernetes.io/name: frigate
+  ports:
+    - { name: webrtc-tcp, port: 8555, targetPort: 8555, protocol: TCP }
+    - { name: webrtc-udp, port: 8555, targetPort: 8555, protocol: UDP }

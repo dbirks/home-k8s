@@ -61,6 +61,12 @@ spec:
       nvidia:
         enabled: false
 
+    # Tapo two-way talk (go2rtc tapo:// backchannel). FRIGATE_TAPO_HASH = uppercase SHA-256 of
+    # the Tapo APP (cloud) account password; the UI config references it as {FRIGATE_TAPO_HASH}.
+    # Needs Tapo app -> Me -> Tapo Lab -> Third-Party Compatibility ON (else 401). See frigate skill.
+    envFromSecrets:
+      - frigate-tapo
+
     env:
       TZ: America/New_York
       # Load the real config from the secret-seeded, writable file (see
