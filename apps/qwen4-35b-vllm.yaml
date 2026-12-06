@@ -136,8 +136,10 @@ spec:
             - --max-num-batched-tokens
             - "8192"                             # [ADAPTED from P] PR used 2048 at 1 seq; drop to 2048 if prefill
                                                  #   scratch OOMs (our SGLang OOMed mid-135K-prefill at 0.93)
+            # RUN F at 0.92: pool 717,775 (Day0 787,472), C1 168 / C4 493 / C6 631 tok/s, needles 5/5 at 520K, 12/12 quality.
+            #   RUN F2 tries 0.94 to win the pool back (no desktop on this headless node). Revert to 0.92 on OOM.
             - --gpu-memory-utilization
-            - "0.92"                             # [P] "leave headroom for desktop GPU allocations"
+            - "0.94"                             # [P] was 0.92 "leave headroom for desktop GPU allocations"
             - --mamba-cache-dtype
             - bfloat16                           # [C L310-317] halves the ~60 MiB/req GDN state (default = the
                                                  #   checkpoint's float32, config.json text_config.mamba_ssm_dtype);
