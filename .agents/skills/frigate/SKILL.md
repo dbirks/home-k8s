@@ -39,6 +39,17 @@ description: Operate the Frigate NVR (apps/frigate.yaml, two Tapo C200 cameras) 
 - Phone: open the HTTPS tailnet URL, camera live view, pick the Main stream, tap the mic. Remote phones reach 10.0.0.203 via the
   tailnet subnet router. Camera internet can be firewalled after setup (local auth uses the cached password); allow NTP.
 
+## Cameras are blocked from the internet (since 2026-12-06)
+- EdgeRouter (10.0.0.1, not GitOps): DHCP reservations kids_room .142 / back_door .144; firewall `CAM_BLOCK` on `switch0 in`
+  rejects everything from them that leaves 10.0.0.0/24; NAT rules 4010/4011 redirect their DNS (they hard-code 8.8.8.8/8.8.4.4)
+  and NTP (time.windows.com, time.cloudflare.com) to the router, which answers both. RTSP, ONVIF, tapo:// talk and WebRTC are
+  all LAN, so Frigate is unaffected. Seen before the block: one long-lived TLS link each to TP-Link cloud on AWS us-east-1.
+- If a camera misbehaves or needs a firmware update or re-pairing in the Tapo app, it needs internet again: remove it from the
+  `CAMERAS` firewall address-group temporarily. Watch for stream drops via Frigate `/api/stats` `ffmpeg_pid` changes (ping is
+  useless: the C200 drops pings on Wi-Fi while streaming fine).
+- New Tapo camera without the app/cloud: kennedn/tapo-onboarding `tapo_onboard.sh` against the camera's soft AP
+  (needs a Wi-Fi capable machine; it sets your own local password, which then works for RTSP and tapo://).
+
 ## Test a go2rtc source without restarting (throwaway, gone on restart)
 ```sh
 # in the frigate container; SRC is the URL-encoded source
