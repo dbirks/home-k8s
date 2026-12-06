@@ -214,7 +214,12 @@ spec:
             - { name: engram-cache, mountPath: /var/lib/engram }      # unused by disk_offload (no copy-out, per [E]);
                                                                      # present so a swap to cpu_offload / a file-backed
                                                                      # experiment has somewhere to write
+            # RUN G (2026-12-06): vLLM PR 72130 overlay (apps/qwen4-35b-vllm-pr72130.yaml). Remove both lines to roll back.
+            - { name: pr72130, mountPath: /usr/local/lib/python3.14/dist-packages/vllm/models/qwen4_exp/common/qsa.py, subPath: common_qsa.py, readOnly: true }
+            - { name: pr72130, mountPath: /usr/local/lib/python3.14/dist-packages/vllm/models/qwen4_exp/nvidia/model.py, subPath: nvidia_model.py, readOnly: true }
       volumes:
+        - name: pr72130
+          configMap: { name: qwen4-vllm-pr72130 }
         - name: models
           persistentVolumeClaim:
             claimName: qwen4-35b-models          # apps/qwen4-35b-models.yaml, local-path on the laptop NVMe
