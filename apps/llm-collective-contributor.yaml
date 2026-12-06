@@ -306,9 +306,11 @@ data:
             limits:
               context: 262144
             reasoning:
-              levels:
+              levels:          # vLLM literal; "off" 400s here and on the other contributor
                 - none
+                - low
                 - high
+                - xhigh
             inputs: [text]
       # MedGemma 2 26B-A4B Q6-i8t (our calibrated GPTQ Radiance container) on StillDeadcode Radiance 2.5.0, bigly's second
       # R9700 in place of qwen-image (apps/medgemma2-radiance.yaml, #184), 2026-12-05. Vision in VRAM, i8 KV, 4 x 128K.

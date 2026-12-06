@@ -62,7 +62,7 @@ data:
         tp: 1                      # the pod is handed exactly one card; TP2 is a measured loss on this board
         placement: all_vram        # `vram` is refused by 2.4.1; re-check 2.5.0 with `radiance --config F --check`
         weights-disk-tier: false   # stream nothing: no host headroom, and the point of the run is VRAM-resident decode
-        max-model-len: 131072      # match the GGUF baseline's 128K per-slot window
+        max-model-len: 262144      # native; 131072 passed needles 5/5 at 130,372 tokens (2026-12-05 ctx loop), trying the full window
         max-num-seqs: 4            # C4 eval target; drop to 2 if the startup KV ledger will not cover 4 x 128K
         max-num-batched-tokens: 2048
         kv-cache-dtype: __KV__       # env KV per Deployment (default bf16). bf16 = honest default for a quality A/B; set i8 to halve KV (bf16/i8 are the only two this arch accepts)
