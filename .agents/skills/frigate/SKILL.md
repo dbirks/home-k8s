@@ -11,7 +11,11 @@ description: Operate the Frigate NVR (apps/frigate.yaml, two Tapo C200 cameras) 
   secret `frigate-config` is only a first-boot baseline; git drifts from live by design. Camera RTSP creds live in the live config.
 - `apps/frigate-tapo.enc.yaml`: SOPS secret `frigate-tapo`, key `FRIGATE_TAPO_HASH` = uppercase SHA-256 of the Tapo APP
   (cloud account) password, loaded via `envFromSecrets`. Frigate substitutes `{FRIGATE_*}` env vars in go2rtc streams.
-- `apps/frigate-webrtc.yaml`: LoadBalancer 10.0.0.203:8555 TCP+UDP (go2rtc WebRTC media).
+- `apps/frigate-webrtc.yaml`: LoadBalancer 10.0.0.203:8555 TCP+UDP (go2rtc WebRTC media), `allocateLoadBalancerNodePorts:
+  false` (no NodePort; turning it off on an existing Service needs a delete + Flux recreate). Must be
+  `externalTrafficPolicy: Cluster`: the pod runs on talos-210-73x, which has the control-plane label
+  `node.kubernetes.io/exclude-from-external-load-balancers`, so with `Local` no MetalLB speaker announces the IP
+  (ARP stays INCOMPLETE). The laptop node's speaker announces it and forwards to the pod.
 - UI: `https://frigate.beluga-wyvern.ts.net` (HTTPS, tailnet; needed for the mic) or `http://frigate.hoam.lan`.
 
 ## Upgrading
