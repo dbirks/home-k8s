@@ -51,6 +51,8 @@ spec:
       enableServiceLinks: false
       automountServiceAccountToken: false
       nodeSelector: { kubernetes.io/hostname: bigly }
+      tolerations:
+        - { key: dedicated, operator: Equal, value: amd, effect: NoSchedule }
       containers:
         - name: upload
           image: python:3.12-slim

@@ -107,6 +107,12 @@ Failures worth not repeating: FP4 target KV with DFlash2 is refused (`needs the 
 or 0.93 OOMs in warmup; no-spec at 0.93 OOMs on a ~135K prefill. The cookbook note that DFlash2 is "not yet in the
 published qwen4 image" is stale: it works in the digest above.
 
+
+**Collective setup (2026-12-05, user):** max-num-seqs 6, Collective concurrency 6, levels none/low/high/xhigh (the
+vLLM literal; `off` 400s, `none` turns thinking off). Engine `--max-model-len 524288` (pool 787,472 tokens at 6 seqs =
+1.5 full-length requests); the Collective advertises 262144 to match the other qwen4-35b-a3b contributor. Needles 5/5
+at 217,937 prompt tokens in 9.6 s.
+
 ## Prefix cache
 `extra_buffer_lazy` checkpoints lazily: an identical resend misses once, but appended turns (what agents send) hit.
 Measured: a 69K-token repo context, follow-up turns reused 69,120+ tokens and took 0.37-0.96 s vs 5.0 s cold.

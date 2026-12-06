@@ -73,6 +73,18 @@ seconds", chat titles generate, image upload + question answered correctly (VQA-
 the image in context. Model quirk seen: it described the heart as on "the left side of the image" (radiological
 convention puts the patient's left on the image's right) - a model limitation, not a serving issue.
 
+## Live on the Collective (2026-12-05)
+Q6-i8t on qwen-image's card (qwen-image parked), alias `medgemma2-26b-a4b`, concurrency 4, context 262144, levels
+none/low/medium/high, inputs text+image. Config: max-model-len 262144, max-num-seqs 4, i8 KV, vision vram.
+- **Context:** Radiance sizes KV to what is free: at 4 x 262144 it took 8.58 GiB = 833,728 tokens (backs 81% of the
+  worst case, 3.2 full-length sessions). Needle loop (`ctxloop.py`, 5 codes in filler logs): 5/5 at 86K, 130K, 174K,
+  216K and 259K prompt tokens; prefill of 259K took 135 s. At 4 x 131072 it was 5.62 GiB / 524,352 tokens.
+- **Reloader:** the Deployment carries `reloader.stakater.com/auto`, so a ConfigMap edit rolls the pod (before that a
+  CM-only change did nothing until the pod restarted).
+- **HF:** `apps/medgemma2-hf-upload.yaml` pushes card + recipes (from `hf/medgemma-2-26b-a4b-it-radiance/` via raw
+  GitHub) and the three .rad files to `dbirks/medgemma-2-26b-a4b-it-radiance` (private first). Token secret
+  `hf-dbirks-upload` was made from the workstation's `hf auth login` token file with `--from-file`, never printed.
+
 ## Parking and restore
 The eval parks `qwen38-27b-radiance` and `qwen-image-radiance` (replicas 0 plus their blocks commented in both
 `apps/llm-collective-contributor*.yaml`). Restore = replicas 1 and uncomment; set `medgemma2-radiance` and
