@@ -81,7 +81,7 @@ metadata:
   namespace: default
   labels: { app.kubernetes.io/name: medgemma2-radiance }
 spec:
-  replicas: 0            # PARKED 2026-12-05: #184 evals + browser test done (medgemma-radiance skill). Best config kept below: Q4-i8t, vision vram, i8 KV
+  replicas: 1            # 2026-12-05 (user): hosted on qwen-image's card. Q4-i8t, vision vram, i8 KV (see medgemma-radiance skill)
   strategy: { type: Recreate }
   selector:
     matchLabels: { app.kubernetes.io/name: medgemma2-radiance }
