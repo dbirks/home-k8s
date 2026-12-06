@@ -13,6 +13,7 @@ metadata:
     metallb.universe.tf/loadBalancerIPs: 10.0.0.203
 spec:
   type: LoadBalancer
+  allocateLoadBalancerNodePorts: false   # only 10.0.0.203:8555, no NodePort on every node
   externalTrafficPolicy: Local
   selector:
     app.kubernetes.io/instance: frigate
