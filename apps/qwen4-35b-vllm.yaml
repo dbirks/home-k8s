@@ -30,7 +30,7 @@ metadata:
   namespace: default
   labels: { app.kubernetes.io/name: qwen4-35b-vllm }
 spec:
-  replicas: 0                                    # A/B done 2026-12-05 (results in apps/qwen4-35b-sglang.yaml header); SGLang wins on pool
+  replicas: 1                                    # RUN D 2026-12-05: Day0 qwen4 image, NVFP4 KV + CAKE (SGLang 6b at 0 meanwhile)
   strategy: { type: Recreate }                   # one 5090; never surge a second copy
   selector:
     matchLabels: { app.kubernetes.io/name: qwen4-35b-vllm }
@@ -54,7 +54,7 @@ spec:
             - { name: models, mountPath: /models, readOnly: true }
       containers:
         - name: main
-          image: vllm/vllm-openai@sha256:09d9f53e02bfa19a8148f4e136f4e7259d03daedef860bbaaddea25bd7e2b099
+          image: docker.io/vllm/vllm-openai:qwen4@sha256:63a160daa7b2c7eac713d2097c6d84d52d4ccf9a935788acdd610a563d39d286   # RUN D: Day0 (vllm f247de72, flashinfer 0.7.6 + CAKE); runs A-C = nightly @sha256:09d9f53e
           # Entrypoint is ["vllm","serve"]. NOTE: there is NO --model-path in this build
           # (that is SGLang's spelling); vLLM takes the model as `--model` or as the
           # positional `model_tag` (vllm/engine/arg_utils.py L971-972,
@@ -94,8 +94,10 @@ spec:
             # RUN B (nvfp4 + cake): REFUSED at engine init - "NotImplementedError: QSA NVFP4 is not supported on
             #   DeviceCapability(major=12, minor=0)". So vLLM's best pool on the 5090 is FP8 = 409,729 tokens.
             # RUN C: fp8 KV again + MTP-3 (the vLLM recipe's headline config), to see whether speed beats SGLang.
+            # RUN D: Day0 image ships CAKE (qsa.py: SM12x NVFP4 needs cake_qsa_nvfp4 sources, else refuses).
             - --kv-cache-dtype
-            - fp8
+            - nvfp4
+            - --attention-config.flashinfer_paged_backend=cake
             # [P] MEASURED on a 5090 (other config): FP8 main KV beat NVFP4 main KV
                                                  #   (59,941 vs 56,880 tokens at 29,636 vs 30,044 MiB peak).
                                                  #   The task asked for nvfp4 — flip it and record both arms:
@@ -116,7 +118,7 @@ spec:
             - "8"                                # [TASK] 8 concurrent decodes without spec decode (= 32 GDN
                                                  #   state slots if MTP-3 is enabled); [P] ran 1
             - --max-model-len
-            - "131072"                           # RUN C only: with MTP the pool is 2.26 GiB (~180K tokens), 262144 refused at init                           # [TASK] = our SGLang RUN 6b context (native is 1,048,576)
+            - "262144"                           # RUN C only: with MTP the pool is 2.26 GiB (~180K tokens), 262144 refused at init                           # [TASK] = our SGLang RUN 6b context (native is 1,048,576)
             - --max-num-batched-tokens
             - "8192"                             # [ADAPTED from P] PR used 2048 at 1 seq; drop to 2048 if prefill
                                                  #   scratch OOMs (our SGLang OOMed mid-135K-prefill at 0.93)
@@ -139,8 +141,8 @@ spec:
                                                  #   cleanest way to hand vLLM the SAME pool as SGLang for the A/B
             # --- optional MTP variant (commented per brief): costs ~3.5 GiB on GPU,
             #     i.e. ~0.7-0.9 GiB of pool, and buys the 248-476 tok/s single-stream win.
-            - --speculative-config                 # RUN C
-            - "{\"method\":\"mtp\",\"num_speculative_tokens\":3,\"index_share_for_mtp_iteration\":true}"   # [R L65-69][vllm/config/speculative.py L527]
+            # - --speculative-config               # RUN C (off for RUN D: max pool first)
+            # - "{\"method\":\"mtp\",\"num_speculative_tokens\":3,\"index_share_for_mtp_iteration\":true}"   # [R L65-69][vllm/config/speculative.py L527]
             - --enable-auto-tool-choice          # [R L56]
             - --tool-call-parser
             - qwen4                              # [R L57][P][registered: vllm/tool_parsers/__init__.py L225-226]
