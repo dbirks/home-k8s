@@ -1,0 +1,70 @@
+# Upload the MedGemma 2 Radiance Q4/Q5/Q6 containers + model card to Hugging Face (#184, user OK 2026-12-05).
+# Repo starts PRIVATE (same as earlier dbirks uploads); flip it public on the HF settings page after a look.
+# Card + recipes come from this public git repo (hf/medgemma-2-26b-a4b-it-radiance/), the .rad files from the
+# bigly workspace PVC. Re-runnable: files already on the Hub with the same size are skipped, and Xet dedups the rest.
+# Rename to .yaml.hold (or delete the Job) once done.
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: medgemma2-hf-upload-scripts
+  namespace: default
+data:
+  upload.py: |
+    import os, urllib.request
+    from huggingface_hub import HfApi
+    REPO = os.environ["HF_REPO"]
+    PRIVATE = os.environ.get("PRIVATE", "true").lower() in ("1", "true", "yes")
+    RAW = "https://raw.githubusercontent.com/dbirks/home-k8s/main/hf/medgemma-2-26b-a4b-it-radiance/"
+    api = HfApi(token=os.environ["HF_TOKEN"])
+    print(f"account={api.whoami().get('name')} repo={REPO} private={PRIVATE}", flush=True)
+    api.create_repo(REPO, repo_type="model", private=PRIVATE, exist_ok=True)
+
+    stage = "/tmp/card"; os.makedirs(f"{stage}/recipes", exist_ok=True)
+    for f in ["README.md"] + [f"recipes/medgemma2-{q}-i8t.recipe" for q in ("q4", "q5", "q6")]:
+        urllib.request.urlretrieve(RAW + f, f"{stage}/{f}")
+    api.upload_folder(repo_id=REPO, folder_path=stage, commit_message="Model card and recipes")
+    print("card + recipes uploaded", flush=True)
+
+    have = {s.rfilename: s.size for s in api.model_info(REPO, files_metadata=True).siblings}
+    for q in ("q4", "q5", "q6"):
+        name = f"medgemma2-{q}-i8t.rad"; path = f"/work/out/{name}"; size = os.path.getsize(path)
+        if have.get(name) == size:
+            print(f"skip {name} (already {size} bytes)", flush=True); continue
+        print(f"uploading {name} ({size/1e9:.2f} GB)", flush=True)
+        api.upload_file(path_or_fileobj=path, path_in_repo=name, repo_id=REPO, commit_message=f"Add {name}")
+        print(f"done {name}", flush=True)
+    info = api.model_info(REPO)
+    print(f"UPLOAD DONE: https://huggingface.co/{REPO} private={info.private} files={[s.rfilename for s in info.siblings]}", flush=True)
+---
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: medgemma2-hf-upload
+  namespace: default
+spec:
+  backoffLimit: 3
+  activeDeadlineSeconds: 43200   # ~61 GB at ~10 MB/s is ~1.7 h; generous for retries
+  template:
+    spec:
+      restartPolicy: Never
+      enableServiceLinks: false
+      automountServiceAccountToken: false
+      nodeSelector: { kubernetes.io/hostname: bigly }
+      containers:
+        - name: upload
+          image: python:3.12-slim
+          command: ["/bin/sh", "-c", "pip install --no-cache-dir -q 'huggingface_hub[hf_xet]' && python3 -u /scripts/upload.py"]
+          env:
+            - { name: HF_TOKEN, valueFrom: { secretKeyRef: { name: hf-dbirks-upload, key: HF_TOKEN } } }
+            - { name: HF_REPO, value: "dbirks/medgemma-2-26b-a4b-it-radiance" }
+            - { name: PRIVATE, value: "true" }
+          resources:
+            requests: { cpu: "1", memory: 1Gi }
+            limits: { cpu: "4", memory: 4Gi }
+          volumeMounts:
+            - { name: work, mountPath: /work, readOnly: true }
+            - { name: scripts, mountPath: /scripts }
+      volumes:
+        - { name: work, persistentVolumeClaim: { claimName: medgemma2-workspace } }
+        - { name: scripts, configMap: { name: medgemma2-hf-upload-scripts } }
