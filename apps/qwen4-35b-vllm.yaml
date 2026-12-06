@@ -139,7 +139,7 @@ spec:
             # RUN F at 0.92: pool 717,775 (Day0 787,472), C1 168 / C4 493 / C6 631 tok/s, needles 5/5 at 520K, 12/12 quality.
             # RUN F2 (2026-12-06): 0.94 -> pool 823,881 (+5% over Day0), C1 167 / C4 478 / C6 627, 6 x 32K cold C6 221 agg,
             #   needles 5/5 at 520K, 12/12 quality, no OOM. Headless node, so the desktop headroom note does not apply.
-            # RUN F3 = LIVE (2026-12-06): 0.95 -> pool 863,410; needles 5/5 at 520K, 6 x 32K cold C6 211, C1 154 / C6 600; no OOM.
+            # RUN F3 (2026-12-06): 0.95 -> pool 863,410; needles 5/5 at 520K, 6 x 32K cold C6 211, C1 154 / C6 600; no OOM.
             #   Stopped here to keep margin; F2 (0.94) is the fallback.
             - --gpu-memory-utilization
             - "0.95"                             # [P] was 0.92 "leave headroom for desktop GPU allocations"
@@ -214,7 +214,9 @@ spec:
             - { name: engram-cache, mountPath: /var/lib/engram }      # unused by disk_offload (no copy-out, per [E]);
                                                                      # present so a swap to cpu_offload / a file-backed
                                                                      # experiment has somewhere to write
-            # RUN G (2026-12-06): vLLM PR 72130 overlay (apps/qwen4-35b-vllm-pr72130.yaml). Remove both lines to roll back.
+            # RUN G = LIVE (2026-12-06): vLLM PR 72130 overlay (apps/qwen4-35b-vllm-pr72130.yaml): attention block 576 tokens
+            #   (was ~2,112, finer prefix-cache hits), pool 870,484 (+0.8% over F3), C1 160 / C6 636, 6 x 32K C6 219, needles 5/5
+            #   at 520K, 12/12. Remove these two mounts + the volume to roll back to F3.
             - { name: pr72130, mountPath: /usr/local/lib/python3.14/dist-packages/vllm/models/qwen4_exp/common/qsa.py, subPath: common_qsa.py, readOnly: true }
             - { name: pr72130, mountPath: /usr/local/lib/python3.14/dist-packages/vllm/models/qwen4_exp/nvidia/model.py, subPath: nvidia_model.py, readOnly: true }
       volumes:
