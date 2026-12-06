@@ -297,3 +297,34 @@ spec:
           resources:
             requests: { cpu: 100m, memory: 256Mi }
             limits: { memory: 2Gi }
+---
+# #181 RUN D follow-up: the Day0 AttentionConfig has no flashinfer_paged_backend. Print how it selects CAKE / NVFP4 KV on SM12x.
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: qwen4-35b-vllm-day0-inspect
+  namespace: default
+spec:
+  ttlSecondsAfterFinished: 86400
+  backoffLimit: 1
+  template:
+    spec:
+      restartPolicy: Never
+      enableServiceLinks: false
+      automountServiceAccountToken: false
+      nodeSelector: { home-k8s/egpu: rtx5090 }
+      containers:
+        - name: inspect
+          image: docker.io/vllm/vllm-openai:qwen4@sha256:63a160daa7b2c7eac713d2097c6d84d52d4ccf9a935788acdd610a563d39d286
+          command: ["/bin/sh", "-c"]
+          args:
+            - |
+              V=/usr/local/lib/python3.14/dist-packages/vllm; F=/usr/local/lib/python3.14/dist-packages/flashinfer
+              echo "=== AttentionConfig fields"; grep -n -E "^\s+[a-z_]+: .*=" $V/config/attention.py | head -60
+              echo "=== qsa.py 420-480"; sed -n 420,480p $V/models/qwen4_exp/nvidia/qsa.py
+              echo "=== cake_qsa"; find / -xdev -iname "*cake_qsa*" 2>/dev/null | head
+              echo "=== env vars mentioning CAKE"; grep -rn -o -E "VLLM_[A-Z_]*CAKE[A-Z_]*|FLASHINFER_[A-Z_]*CAKE[A-Z_]*" $V $F --include=*.py | sort -u | head -20
+              echo "=== kv dtype nvfp4 refs in qwen4_exp"; grep -rn "nvfp4" $V/models/qwen4_exp/nvidia/*.py | head -30
+          resources:
+            requests: { cpu: 100m, memory: 256Mi }
+            limits: { memory: 1Gi }
