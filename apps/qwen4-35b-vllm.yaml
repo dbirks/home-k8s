@@ -137,7 +137,8 @@ spec:
             - "8192"                             # [ADAPTED from P] PR used 2048 at 1 seq; drop to 2048 if prefill
                                                  #   scratch OOMs (our SGLang OOMed mid-135K-prefill at 0.93)
             # RUN F at 0.92: pool 717,775 (Day0 787,472), C1 168 / C4 493 / C6 631 tok/s, needles 5/5 at 520K, 12/12 quality.
-            #   RUN F2 tries 0.94 to win the pool back (no desktop on this headless node). Revert to 0.92 on OOM.
+            # RUN F2 = LIVE (2026-12-06): 0.94 -> pool 823,881 (+5% over Day0), C1 167 / C4 478 / C6 627, 6 x 32K cold C6 221 agg,
+            #   needles 5/5 at 520K, 12/12 quality, no OOM. Headless node, so the desktop headroom note does not apply.
             - --gpu-memory-utilization
             - "0.94"                             # [P] was 0.92 "leave headroom for desktop GPU allocations"
             - --mamba-cache-dtype

@@ -50,7 +50,22 @@ The manifest header logs every run with numbers; issue 181 has the full write-up
 | 5d | DFlash2 | FP8 | 0.90 | 99,648 / 3 | 435 / 371 / 214 | 69K prompt decode 367 tok/s |
 | 6b | none | FP4 | 0.90 | **504,064 / 8** | 179 / 179 / 181 | C8 830 tok/s agg, 15/15 incl 135K needles (SGLang rollback) |
 
-### LIVE: vLLM Day0 image with NVFP4 KV (run D3, 2026-12-05)
+### LIVE since 2026-12-06: vLLM nightly, Triton NVFP4 KV (run F2)
+`vllm/vllm-openai:nightly@sha256:4b408d61...` (vllm 0.35.0rc1.dev342+gc0e35334, CUDA 13.0, flashinfer 0.7.6.post1) is the
+first image with PR 72087 (Triton NVFP4 QSA decode for SM12x) and PR 71869 (SM120 GEMM plans). The startup log shows
+`QWEN4_EXP_QSA_TRITON [kv_cache=nvfp4]`: no CAKE kernels needed. Same flags as D3, 6 seqs, 524288 max-model-len.
+
+| run | mem-util | pool (6 seqs) | C1 | C4 | C6 | 6 x 32K cold |
+|---|---|---|---|---|---|---|
+| Day0 D (old live) | 0.92 | 787,472 | 155 | 446 | n/a | (C8 239) |
+| F nightly | 0.92 | 717,775 | 168 | 493 | 631 | n/a |
+| **F2 nightly** | **0.94** | **823,881** | 167 | 478 | 627 | 221 |
+
+Needles 5/5 at 520,055 tokens (26 s), math/code 12/12, no OOM. The nightly reserves more at the same mem-util
+(Triton warmup + cudagraphs), so 0.94 is what gets the pool past Day0. Rollback: the Day0 digest comment in the manifest.
+Find the next candidate the same way: a read-only inspect Job on the new digest (CUDA version, `qsa.py` capability gate).
+
+## Previous live: vLLM Day0 image with NVFP4 KV (run D3, 2026-12-05)
 `apps/qwen4-35b-vllm.yaml`, image `vllm/vllm-openai:qwen4@sha256:63a160da…` (vllm f247de72, flashinfer 0.7.6 with the
 experimental CAKE kernels incl. `flashinfer/experimental/cake_qsa_nvfp4/aot/*_sm_120a.so`). vLLM main / nightly refuse
 NVFP4 KV on SM120 ("QSA NVFP4 is not supported on DeviceCapability(12,0)") because released FlashInfer lacks CAKE
