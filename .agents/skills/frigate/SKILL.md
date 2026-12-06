@@ -31,7 +31,10 @@ description: Operate the Frigate NVR (apps/frigate.yaml, two Tapo C200 cameras) 
 - Needs, in the Tapo app: **Me -> Tapo Lab -> Third-Party Compatibility ON**. Without it every tapo:// login is 401.
 - Working source: `tapo://admin:{FRIGATE_TAPO_HASH}@<cam-ip>` (SHA-256 upper). Also works: the raw password URL-encoded
   with no username. Plain password with `admin:` and MD5 did NOT work. The camera account (RTSP user) never works for tapo://.
-- Each main stream in go2rtc: `[rtsp://.../stream1, tapo://admin:{FRIGATE_TAPO_HASH}@ip, "ffmpeg:<cam>#audio=opus"]`, plus
+- Each main stream in go2rtc: `[rtsp://.../stream1, tapo://admin:{FRIGATE_TAPO_HASH}@ip, "ffmpeg:<cam>#audio=opus",
+  "ffmpeg:<cam>#audio=aac"]`. The AAC copy is for the default MSE live view: phones (Safari) can't play the C200's PCMA,
+  so without it the speaker button is silent and audio only appears once the mic button switches the view to WebRTC
+  (which uses the opus copy). Both ffmpeg copies run only while someone watches. Plus
   `go2rtc.webrtc.candidates: [10.0.0.203:8555, stun:8555]`. The tapo producer connects lazily (only when talk starts).
 - Phone: open the HTTPS tailnet URL, camera live view, pick the Main stream, tap the mic. Remote phones reach 10.0.0.203 via the
   tailnet subnet router. Camera internet can be firewalled after setup (local auth uses the cached password); allow NTP.
