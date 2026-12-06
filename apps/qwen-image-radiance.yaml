@@ -53,7 +53,7 @@ metadata:
   namespace: default
   labels: { app.kubernetes.io/name: qwen-image-radiance }
 spec:
-  replicas: 0   # PARKED 2026-12-05 for MedGemma 2 #184 (apps/medgemma2-llamacpp.yaml, -radiance.yaml); restore to 1 after
+  replicas: 1   # restored 2026-12-05 after the MedGemma 2 #184 Q5/Q6 evals
   strategy: { type: Recreate }
   selector:
     matchLabels: { app.kubernetes.io/name: qwen-image-radiance }

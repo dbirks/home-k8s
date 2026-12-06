@@ -1,0 +1,64 @@
+---
+name: medgemma-radiance
+description: Convert, calibrate, serve and evaluate MedGemma 2 26B-A4B as native StillDeadcode Radiance 2.5.0 Q4/Q5/Q6 containers on one bigly R9700 (issue 184), against the llama.cpp GGUF baselines - the pad/plan/calib/convert Job chain, the Flux Job re-run race, config-only engine flags, vision tower placement, KV dtype, the eval kit and the measured results. Use when re-running any medgemma2-* Job, serving a MedGemma .rad, comparing quants, or converting another Gemma 4 MoE to Radiance.
+---
+
+# MedGemma 2 on Radiance (bigly R9700)
+
+Files (all `apps/`): `medgemma2-models.yaml` (workspace PVC on bigly + BF16/GGUF downloads), `medgemma2-quant.yaml`
+(tools ConfigMap, pad + plan Jobs), `medgemma2-calib.yaml` (TP2 Gram capture), `medgemma2-convert.yaml` (RTN bootstrap and
+calibrated GPTQ converts), `medgemma2-radiance.yaml` (TP1 servers), `medgemma2-llamacpp.yaml` (GGUF baseline server).
+Every manifest header carries the details and numbers. Weights only: no prompt or patient data is written to `/work`.
+
+## The cards
+bigly has 2x R9700 (32 GB) normally running `qwen38-27b-radiance` and `qwen-image-radiance` (both on the Collective).
+The eval parks both (comment out their Collective blocks too) and **restores them afterwards**. No P2P on this board,
+so serving is TP1 per card; TP2 is only used for calibration (bf16 container is ~52 GiB).
+
+## Pipeline (each step a Job, each guarded by a `.done` marker so restarts resume)
+1. **pad** (CPU): experts 704 -> 768, dense FF 2112 -> 2176 with zeros (radiance `tools/pad_tp.py`), element-exact verify.
+2. **plan** (`rad-convert --plan-only`, CPU, needs `-o`): checks every recipe declares. Q4/Q5/Q6-i8t = 16.2/19.1/22.0 GiB.
+3. **bf16 container + RTN Q4** bootstrap (gptq with no calib dir = round-to-nearest; stderr says RTN per weight).
+4. **calib** (TP2 on both cards, bf16 container): gemma4 only taps routed gate/up Grams on layers where gate/up is NOT
+   quantised, which is why calibration serves the bf16 container. Radiance 2.5.0 takes **no CLI flags besides
+   `--config`**: render a per-slice YAML with `tp-wire`/`p2p`/`calib-*` model keys. 2 x 15-layer slices.
+5. **convert-gptq** (`--gpus 0,1`, `--reuse` the RTN output): q4 ~60 min, q5 ~60, q6 ~60. Check for 0 RTN lines.
+   Actual sizes: 17.39 / 20.50 / 23.61 GB.
+
+## Gotchas
+- **Flux Job immutable-template race**: editing a Job's template means delete + recreate. Delete the old Job only
+  AFTER the source-controller has fetched the new revision (check `gitrepository/flux-system` status revision), or
+  Flux re-applies the old template.
+- The server config is a template rendered by the init container: `__RAD__` (env RAD), `__VISION__` (env VISION,
+  default `ram`), `__KV__` (env KV, default `bf16`). Both Deployments share one ConfigMap, so **any change to the
+  template or the init script restarts both** (it cut off a running eval once). Prefer per-Deployment env changes.
+- `kv-cache-dtype`: only `bf16` and `i8` are accepted for this arch (i6r/i4r/fp8 are refused). Startup ledger for
+  4 x 131072: bf16 **11.20 GiB**, i8 **5.62 GiB** (524,352 tokens). The ledger line is
+  `kubectl logs deploy/medgemma2-radiance -c radiance | grep "kv cache"`.
+- `vision-tower-placement: vram` is the one to use. `ram` ran VQA-RAD in 5206 s vs 139 s on VRAM (equal accuracy),
+  and with Q4 + vision in VRAM the KV still backs 4 x 128K at bf16.
+- `prefix-cache-mib: 0` (ZDR: no prompt-derived data on disk); GPU prefix reuse stays on.
+- A dead `Init:ContainerStatusUnknown` pod left behind after a rollout blocks "all pods Running" wait loops: delete it.
+- Debug the scratch image with `kubectl exec <pod> -c radiance -- busybox sh`; `radiance --config F --check` validates
+  a config without loading the model.
+
+## Eval kit (outside the repo, on the orchestrator host)
+`~/.cache/pi-orch/home-k8s/scratch/mg-evalkit` (`scripts/run_eval.py`, `sets/`, `runs/`). Four sets: MedQA 300,
+MedMCQA 300, PubMedQA 250, VQA-RAD 200; C4, max-tokens 512, thinking off. Per-run `*.summary.json` has accuracy and
+throughput. Port-forward or run from a pod that reaches `medgemma2-radiance[-b].default.svc:8000`, model `medgemma2-rad`.
+
+## Results (2026-12-05, accuracy %, C4)
+| variant | MedQA | MedMCQA | PubMedQA | VQA-RAD | text tok/s agg |
+|---|---|---|---|---|---|
+| GGUF Q4_K_M | 86.3 | 72.3 | 78.4 | 77.5 | 33 |
+| GGUF UD-Q5_K_XL | 85.7 | 72.0 | 78.4 | 77.0 | |
+| GGUF Q6_K | 85.3 | 71.3 | 77.6 | 78.5 | |
+| rad Q4 RTN | 84.3 | 71.0 | 78.8 | 81.5 | 69 |
+| rad Q4-i8t (GPTQ) | 85.3 | 70.3 | 80.0 | 82.5 | 68 |
+| rad Q5-i8t | 84.7 | 70.7 | 78.8 | 82.0 | 64 |
+| rad Q4-i8t, vision vram, **i8 KV** | 84.3 | 72.7 | 79.6 | 82.5 (140 s) | 70 |
+| rad Q6-i8t | 84.3 | 71.3 | 78.4 | 83.5 (vision in ram) | 59 |
+
+Takeaways: text accuracy is within noise across all variants; Radiance is ~4-5 points better on VQA-RAD and ~2x
+faster on text than llama.cpp; i8 KV costs nothing measurable (all four sets within noise of bf16, same speed) and
+halves KV; **Q4-i8t + vision in VRAM + i8 KV** is the practical default. Not yet measured: i8 KV on long-context needles.
