@@ -292,6 +292,44 @@ data:
       #           - medium
       #           - xhigh
       #       inputs: [text]
+      # Qwen4-35B-A3B (RadixArk NVFP4) on the vLLM Day0 qwen4 image, the laptop RTX 5090 (apps/qwen4-35b-vllm.yaml, #181),
+      # 2026-12-05. NVFP4 KV (CAKE), PLE read from disk. 6 seqs over a ~750K-token pool; 156 tok/s 1 stream; quality.py
+      # 15/15 incl. needles at 100K words. Same alias and context as the other qwen4-35b-a3b contributor. Reasoning: vLLM
+      # accepts none/minimal/low/medium/high/xhigh and rejects "off" (400), so we list none (thinking off) and high.
+      - name: qwen4-35b-vllm
+        url: http://qwen4-35b-vllm.default.svc.cluster.local:8000
+        protocols: [openai, anthropic]
+        concurrency: 6         # = vLLM --max-num-seqs 6
+        models:
+          - alias: qwen4-35b-a3b
+            model: qwen4-35b-a3b
+            limits:
+              context: 262144
+            reasoning:
+              levels:
+                - none
+                - high
+            inputs: [text]
+      # MedGemma 2 26B-A4B Q6-i8t (our calibrated GPTQ Radiance container) on StillDeadcode Radiance 2.5.0, bigly's second
+      # R9700 in place of qwen-image (apps/medgemma2-radiance.yaml, #184), 2026-12-05. Vision in VRAM, i8 KV, 4 x 128K.
+      # Evals: MedQA 84.3, MedMCQA 71.3, PubMedQA 78.4, VQA-RAD 83.5. Research model, not a medical device (HAI-DEF terms).
+      # Probed: reasoning_effort none turns thinking off; low/high think (default thinks).
+      - name: medgemma2-radiance
+        url: http://medgemma2-radiance.default.svc.cluster.local:8000
+        protocols: [openai]
+        concurrency: 4         # = Radiance max-num-seqs 4
+        models:
+          - alias: medgemma-2-26b-a4b
+            model: medgemma2-rad
+            limits:
+              context: 131072
+            reasoning:
+              levels:
+                - none
+                - low
+                - medium
+                - high
+            inputs: [text, image]
       # Inkling 2 Mini IQ4R-V4 + DFlash2 on StillDeadcode Radiance 2.4.1, bigly's second Radeon AI PRO R9700 (#175),
       # 2026-12-01 (apps/inkling2-mini-radiance.yaml). tp 1, i8 KV: 1.0M tokens = 5 sequences x 200,000 (the container's
       # converted max context), all backed. Measured: ~120-200 tok/s 1 stream, ~350 tok/s at 5. Takes the inkling-2-mini

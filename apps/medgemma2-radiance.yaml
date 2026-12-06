@@ -81,7 +81,7 @@ metadata:
   namespace: default
   labels: { app.kubernetes.io/name: medgemma2-radiance }
 spec:
-  replicas: 1            # 2026-12-05 (user): hosted on qwen-image's card. Q4-i8t, vision vram, i8 KV (see medgemma-radiance skill)
+  replicas: 1            # 2026-12-05 (user): hosted on qwen-image's card for the Collective. Q6-i8t, vision vram, i8 KV (medgemma-radiance skill)
   strategy: { type: Recreate }
   selector:
     matchLabels: { app.kubernetes.io/name: medgemma2-radiance }
@@ -118,7 +118,7 @@ spec:
               t = open("/config/radiance.yaml.tmpl").read().replace("__RAD__", rad).replace("__VISION__", os.environ.get("VISION", "ram")).replace("__KV__", os.environ.get("KV", "bf16"))
               open("/run/radiance.yaml", "w").write(t)
           env:
-            - { name: RAD, value: /work/out/medgemma2-q4-i8t.rad }   # bootstrap was medgemma2-q4-rtn.rad
+            - { name: RAD, value: /work/out/medgemma2-q6-i8t.rad }   # 2026-12-05 (user): Q6 = best VQA-RAD 83.5; Q4-i8t is the smaller fallback
             - { name: VISION, value: vram }   # 2026-12-05: VQA-RAD ram 5206 s -> vram 139 s, 82.5 vs 81.5, KV still 4 x 128K
             - { name: KV, value: i8 }         # 2026-12-05: i8 = bf16 within noise on all 4 sets (84.3/72.7/79.6/82.5), KV 5.62 vs 11.20 GiB at 4 x 128K
           securityContext: { allowPrivilegeEscalation: false, capabilities: { drop: ["ALL"] }, readOnlyRootFilesystem: true }

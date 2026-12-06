@@ -121,8 +121,9 @@ spec:
             #   C32 1,615 agg (64 tok/s per stream, TTFT p95 3.2 s at 2K prompts); needles@100K words still 5/5.
             # RUN E (MTP-3 + NVFP4 KV, 16 seqs): refused at init - weights+MTP 24.09 GiB leave 1.75 GiB of KV (~238K
             #   tokens), less than one 256K request. A drafter costs too much pool on 32 GB; back to D3.
+            # 2026-12-05 (user): 6 seqs for the Collective (concurrency 6), 262,144 context like the other qwen4-35b-a3b contributor.
             - --max-num-seqs
-            - "32"                                # [TASK] 8 concurrent decodes without spec decode (= 32 GDN
+            - "6"                                # [TASK] 8 concurrent decodes without spec decode (= 32 GDN
                                                  #   state slots if MTP-3 is enabled); [P] ran 1
             - --max-model-len
             - "262144"                           # RUN C only: with MTP the pool is 2.26 GiB (~180K tokens), 262144 refused at init                           # [TASK] = our SGLang RUN 6b context (native is 1,048,576)
