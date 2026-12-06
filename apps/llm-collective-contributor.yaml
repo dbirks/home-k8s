@@ -321,7 +321,7 @@ data:
         protocols: [openai]
         concurrency: 4         # = Radiance max-num-seqs 4
         models:
-          - alias: medgemma-2-26b-a4b
+          - alias: medgemma2-26b-a4b   # same hyphen style as qwen4-35b-a3b
             model: medgemma2-rad
             limits:
               context: 131072

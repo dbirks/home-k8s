@@ -88,6 +88,8 @@ spec:
   template:
     metadata:
       labels: { app.kubernetes.io/name: medgemma2-radiance }
+      annotations:
+        config-rev: "2026-12-05-ctx262k"   # bump to roll the pod after a ConfigMap edit (a CM change alone does not restart it)
     spec:
       schedulerName: hami-scheduler
       enableServiceLinks: false
