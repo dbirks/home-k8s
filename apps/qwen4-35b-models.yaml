@@ -370,3 +370,33 @@ spec:
           resources:
             requests: { cpu: 100m, memory: 256Mi }
             limits: { memory: 2Gi }
+---
+# 2026-12-06: follow-up read of the nightly's QSA NVFP4 dispatch (qsa.py:453 still raises for some capabilities).
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: qwen4-35b-vllm-nightly-inspect2
+  namespace: default
+spec:
+  ttlSecondsAfterFinished: 86400
+  backoffLimit: 1
+  template:
+    spec:
+      restartPolicy: Never
+      enableServiceLinks: false
+      automountServiceAccountToken: false
+      nodeSelector: { home-k8s/egpu: rtx5090 }
+      containers:
+        - name: inspect
+          image: docker.io/vllm/vllm-openai:nightly@sha256:4b408d611f4b4ec2956a39e3eea489c4735c602b3923a2551e0fa58c036a3af8
+          command: ["/bin/sh", "-c"]
+          args:
+            - |
+              V=/usr/local/lib/python3.14/dist-packages/vllm
+              echo "=== qsa.py 400-475"; sed -n 400,475p $V/models/qwen4_exp/nvidia/qsa.py
+              echo "=== triton nvfp4 qsa files"; grep -rlE "triton.*nvfp4|nvfp4.*triton" $V/models/qwen4_exp $V/v1/attention 2>/dev/null | head
+              echo "=== cake in qwen4_exp"; grep -rn -i "cake" $V/models/qwen4_exp | head -15
+              echo "=== engram / disk_offload"; grep -rn "disk_offload" $V/models/qwen4_exp | head -5
+          resources:
+            requests: { cpu: 100m, memory: 256Mi }
+            limits: { memory: 1Gi }
