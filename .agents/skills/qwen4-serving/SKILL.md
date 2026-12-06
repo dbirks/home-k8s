@@ -72,7 +72,11 @@ prefill with no OOM. Not pushed past 0.95, to keep margin.
 Deployment mounts them by `subPath` over site-packages. First check that the live blobs equal the PR base (`gh api
 .../contents/<file>?ref=<live sha>` vs the PR base) and that every new import exists at the live commit. Result: the
 block shrank to 576 tokens (log: `Setting attention block size to 576`), the pool grew only 0.8% (the PR's +13.5% was
-B200 with f32 Mamba), and prefix-cache granularity is ~3.7x finer. Drop the overlay when an image ships the merged PR. Rollback: the Day0 digest comment in the manifest.
+B200 with f32 Mamba), and prefix-cache granularity is ~3.7x finer. Drop the overlay when an image ships the merged PR.
+
+Prefix reuse on run G (`scripts/prefix_reuse.py`, port-forward on 18466, reads `vllm:prefix_cache_*` from /metrics): an
+80,603-token agent context, then a follow-up with a new question: 80,064 tokens hit, TTFT 3.49 s cold vs 0.12 s warm. The
+unreused tail (539) is under one 576-token block; with ~2,112-token blocks up to ~2.1K tokens were recomputed every turn. Rollback: the Day0 digest comment in the manifest.
 Find the next candidate the same way: a read-only inspect Job on the new digest (CUDA version, `qsa.py` capability gate).
 
 ## Previous live: vLLM Day0 image with NVFP4 KV (run D3, 2026-12-05)
