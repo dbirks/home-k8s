@@ -1,0 +1,47 @@
+---
+name: frigate
+description: Operate the Frigate NVR (apps/frigate.yaml, two Tapo C200 cameras) - the UI-managed live config on the PVC, upgrading Frigate, Tapo two-way talk (phone mic to camera speaker) through go2rtc tapo:// and WebRTC on 10.0.0.203, and testing go2rtc sources without a restart. Use when upgrading Frigate, changing camera/go2rtc config, or debugging live view, audio or talk.
+---
+
+# Frigate
+
+## Where things live
+- `apps/frigate.yaml`: HelmRelease (blakeshome chart, image tag overridden to the latest stable Frigate). CPU only, no GPU.
+- **Live config = `/config/active-config.yml` on the config PVC**, edited in the Frigate UI (or by script, below). The SOPS
+  secret `frigate-config` is only a first-boot baseline; git drifts from live by design. Camera RTSP creds live in the live config.
+- `apps/frigate-tapo.enc.yaml`: SOPS secret `frigate-tapo`, key `FRIGATE_TAPO_HASH` = uppercase SHA-256 of the Tapo APP
+  (cloud account) password, loaded via `envFromSecrets`. Frigate substitutes `{FRIGATE_*}` env vars in go2rtc streams.
+- `apps/frigate-webrtc.yaml`: LoadBalancer 10.0.0.203:8555 TCP+UDP (go2rtc WebRTC media).
+- UI: `https://frigate.beluga-wyvern.ts.net` (HTTPS, tailnet; needed for the mic) or `http://frigate.hoam.lan`.
+
+## Upgrading
+1. Back up first (0.x upgrades migrate the DB, no downgrade without the old DB):
+   in the pod, `python3 -c "import sqlite3;s=sqlite3.connect('/config/frigate.db');t=sqlite3.connect('/config/backup-pre-X/frigate.db');s.backup(t)"`
+   plus a copy of `active-config.yml`; `kubectl cp` both off the node.
+2. Bump `image.tag` AND the `seed-config` init image. Check the chart version is really in the Helm index
+   (`curl -s https://blakeblackshear.github.io/blakeshome-charts/index.yaml`), not only in git: chart 7.9.0 was in git but
+   not published on 2026-12-06 and the HelmChart failed with "no 'frigate' chart with version matching".
+3. Verify: `curl 127.0.0.1:5000/api/version` and `/api/stats` camera_fps in the pod.
+
+## Two-way talk (Tapo C200)
+- Needs, in the Tapo app: **Me -> Tapo Lab -> Third-Party Compatibility ON**. Without it every tapo:// login is 401.
+- Working source: `tapo://admin:{FRIGATE_TAPO_HASH}@<cam-ip>` (SHA-256 upper). Also works: the raw password URL-encoded
+  with no username. Plain password with `admin:` and MD5 did NOT work. The camera account (RTSP user) never works for tapo://.
+- Each main stream in go2rtc: `[rtsp://.../stream1, tapo://admin:{FRIGATE_TAPO_HASH}@ip, "ffmpeg:<cam>#audio=opus"]`, plus
+  `go2rtc.webrtc.candidates: [10.0.0.203:8555, stun:8555]`. The tapo producer connects lazily (only when talk starts).
+- Phone: open the HTTPS tailnet URL, camera live view, pick the Main stream, tap the mic. Remote phones reach 10.0.0.203 via the
+  tailnet subnet router. Camera internet can be firewalled after setup (local auth uses the cached password); allow NTP.
+
+## Test a go2rtc source without restarting (throwaway, gone on restart)
+```sh
+# in the frigate container; SRC is the URL-encoded source
+curl -X PUT "http://127.0.0.1:1984/api/streams?name=tt&src=$SRC"
+(timeout 7 curl -s -o /dev/null "http://127.0.0.1:1984/api/stream.mp4?src=tt" &); sleep 5
+curl -s "http://127.0.0.1:1984/api/streams?src=tt"   # medias: 'audio, sendonly' = backchannel works; None + log 401 = auth
+curl -X DELETE "http://127.0.0.1:1984/api/streams?src=tt"
+```
+Feed passwords via `kubectl exec -i ... < file` and `read`, never on the command line or in output.
+
+## Editing the live config by script
+The image has ruamel (keeps comments): load, change, dump `/config/active-config.yml` (copy it first), then
+`curl -X POST 127.0.0.1:5000/api/restart` inside the pod. That restarts Frigate, not the pod.
