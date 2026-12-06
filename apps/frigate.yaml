@@ -8,7 +8,7 @@
 #     CLAUDE.md) for no real benefit at this scale, and a GPU wedge would take
 #     detection down too. Frigate stays CPU.
 #   * LATEST FRIGATE. The blakeshome chart is stale (chart 7.8.0 still ships
-#     appVersion 0.14.1), so we pin the newest chart (7.9.0) but OVERRIDE image.tag to the
+#     appVersion 0.14.1), so we pin the newest published chart (7.8.0) but OVERRIDE image.tag to the
 #     latest STABLE Frigate (0.18.3 since 2026-12-06; was 0.17.2. Pre-upgrade backup of
 #     the DB + active-config.yml is on the config PVC at /config/backup-pre-0.18.3/;
 #     0.18 migrates the DB, so roll back by restoring that frigate.db with 0.17.2).
@@ -38,7 +38,7 @@ spec:
     spec:
       chart: frigate
       # Latest chart: https://github.com/blakeblackshear/blakeshome-charts/blob/master/charts/frigate/Chart.yaml
-      version: 7.9.0
+      version: 7.8.0  # 7.9.0 is in git but not published in the helm index (2026-12-06)
       sourceRef:
         kind: HelmRepository
         name: blakeblackshear
