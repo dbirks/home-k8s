@@ -1,0 +1,18 @@
+MedGemma 2 26B-A4B-it, Radiance Q4 / Q5 / Q6
+
+These files are a Model Derivative of Google's MedGemma 2 (google/medgemma-2-26B-A4B-it),
+quantized to the Radiance .rad format. They are distributed under the Health AI Developer
+Foundations Terms of Use, including the use restrictions in Section 3.2 and the HAI-DEF
+Prohibited Use Policy.
+
+HAI-DEF is provided under and subject to the Health AI Developer Foundations Terms of Use
+found at https://developers.google.com/health-ai-developer-foundations/terms.
+
+Prohibited Use Policy:
+https://developers.google.com/health-ai-developer-foundations/prohibited-use-policy
+
+Modifications: the checkpoint's expert and dense FFN widths were zero-padded (704 -> 768,
+2112 -> 2176), and the weights were quantized with GPTQ (routed experts at 4, 5 or 6 bits,
+attention and dense layers at int8). See README.md for the exact steps.
+
+The recipe files under recipes/ are licensed under the Apache License 2.0.
