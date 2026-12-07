@@ -63,7 +63,8 @@ first image with PR 72087 (Triton NVFP4 QSA decode for SM12x) and PR 71869 (SM12
 | F3 nightly | 0.95 | 863,410 | 154 | n/a | 600 | 211 |
 | **G = F3 + PR 72130 overlay (live)** | **0.95** | **870,484** | 160 | n/a | 636 | 219 |
 
-Needles 5/5 at 520,055 tokens (26 s), math/code 12/12, no OOM. The nightly reserves more at the same mem-util
+Needles 5/5 at 520,055 tokens (26 s), math/code 12/12, no OOM. 2026-12-07: max-model-len and the Collective context raised to 860,000 (pool then reads 882,513);
+needles 5/5 at 848,597 prompt tokens (118 s, filler text + 5 keys), no OOM. One such request holds ~all of the shared pool. The nightly reserves more at the same mem-util
 (Triton warmup + cudagraphs); 0.94 gets the pool past Day0 and 0.95 still passes the 520K needle and 6 x 32K cold
 prefill with no OOM. Not pushed past 0.95, to keep margin.
 
