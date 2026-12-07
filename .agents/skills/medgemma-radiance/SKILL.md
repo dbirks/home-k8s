@@ -6,7 +6,7 @@ description: Convert, calibrate, serve and evaluate MedGemma 2 26B-A4B as native
 # MedGemma 2 on Radiance (bigly R9700)
 
 Files (all `apps/`): `medgemma2-models.yaml` (workspace PVC on bigly + BF16/GGUF downloads), `medgemma2-quant.yaml`
-(tools ConfigMap, pad + plan Jobs), `medgemma2-calib.yaml` (TP2 Gram capture), `medgemma2-convert.yaml` (RTN bootstrap and
+(tools ConfigMap, pad + plan Jobs), `medgemma2-calib.yaml` (TP2 Gram capture), `medgemma2-convert.yaml.hold` (held 2026-12-07 so Flux stops re-creating the Jobs; rename back to re-run; RTN bootstrap and
 calibrated GPTQ converts), `medgemma2-radiance.yaml` (TP1 servers), `medgemma2-llamacpp.yaml` (GGUF baseline server).
 Every manifest header carries the details and numbers. Weights only: no prompt or patient data is written to `/work`.
 
