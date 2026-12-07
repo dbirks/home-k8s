@@ -131,8 +131,10 @@ spec:
                                                  #   state slots if MTP-3 is enabled); [P] ran 1
             # 2026-12-05 ctx loop: 262144 passed needles 5/5 at 217,937 prompt tokens (9.6 s); raised to 524288
             #   (= flash-next) since the 6-seq pool (754,536) backs one full-length request.
+            # 2026-12-07 (user): raised to 860000 so one agent may use (almost) the whole run-G pool (870,484); the pool
+            #   is shared, so a single 860K request leaves room for little else while it runs.
             - --max-model-len
-            - "524288"                           # RUN C only: with MTP the pool is 2.26 GiB (~180K tokens), 262144 refused at init                           # [TASK] = our SGLang RUN 6b context (native is 1,048,576)
+            - "860000"                           # RUN C only: with MTP the pool is 2.26 GiB (~180K tokens), 262144 refused at init                           # [TASK] = our SGLang RUN 6b context (native is 1,048,576)
             - --max-num-batched-tokens
             - "8192"                             # [ADAPTED from P] PR used 2048 at 1 seq; drop to 2048 if prefill
                                                  #   scratch OOMs (our SGLang OOMed mid-135K-prefill at 0.93)
