@@ -1,6 +1,7 @@
 # Upload the MedGemma 2 Radiance Q4/Q5/Q6 containers + model card to Hugging Face (#184, user OK 2026-12-05).
 # Started PRIVATE; made PUBLIC 2026-12-06 (user) after Q6 hit the account's private storage limit.
-# Card + recipes come from this public git repo (hf/medgemma-2-26b-a4b-it-radiance/), the .rad files from the
+# Card + recipes came from this repo's hf/ folder (REMOVED 2026-12-07; the card now lives on the Hub - repoint RAW
+# before re-running), the .rad files from the
 # bigly workspace PVC. Re-runnable: files already on the Hub with the same size are skipped, and Xet dedups the rest.
 # Rename to .yaml.hold (or delete the Job) once done.
 ---

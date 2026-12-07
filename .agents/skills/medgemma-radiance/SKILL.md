@@ -81,9 +81,9 @@ none/low/medium/high, inputs text+image. Config: max-model-len 262144, max-num-s
   216K and 259K prompt tokens; prefill of 259K took 135 s. At 4 x 131072 it was 5.62 GiB / 524,352 tokens.
 - **Reloader:** the Deployment carries `reloader.stakater.com/auto`, so a ConfigMap edit rolls the pod (before that a
   CM-only change did nothing until the pod restarted).
-- **HF:** `apps/medgemma2-hf-upload.yaml` pushes card + recipes (from `hf/medgemma-2-26b-a4b-it-radiance/` via raw
-  GitHub) and the three .rad files to `dbirks/medgemma-2-26b-a4b-it-radiance` (private first). Token secret
-  `hf-dbirks-upload` was made from the workstation's `hf auth login` token file with `--from-file`, never printed.
+- **HF:** `apps/medgemma2-hf-upload.yaml.hold` pushed card + recipes and the three .rad files to `dbirks/medgemma-2-26b-a4b-it-radiance` (private first). Token secret
+  `hf-dbirks-upload` was made from the workstation's `hf auth login` token file with `--from-file`, never printed. The card and recipes no longer live in this repo (removed 2026-12-07, user): edit them on the Hub
+  (or a separate repo); this repo's git history still has the last copy under `hf/`.
 
 ## Parking and restore
 The eval parks `qwen38-27b-radiance` and `qwen-image-radiance` (replicas 0 plus their blocks commented in both
