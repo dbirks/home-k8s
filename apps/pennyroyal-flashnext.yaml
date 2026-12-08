@@ -154,7 +154,8 @@ spec:
             # after graphs at the v2.5.3 cap of 824,384, upstream qualified 1,000,000). The quality-neutral
             # way to grow the shared prefix cache; costs ~2 GB of the post-boot VRAM headroom.
             # Rollback = delete this line.
-            - { name: MAX_TOTAL_TOKENS, value: "1000000" }
+            # 2026-12-08 v3.2.0: UNSET (auto-sized from free memory; upstream 3.2 measured 1,140,672). Rollback = restore:
+            # - { name: MAX_TOTAL_TOKENS, value: "1000000" }
             # V2 experiment: do NOT set PENNY_MTP_POLICY in V1 (the 3.1.7 default tiered =
             # W8 steps 7 at one running request, W4 steps 3 at batch >=2). fixed-w4 / adaptive
             # are the V2 experiment once V1 (V1 measured: pending) is proven.
