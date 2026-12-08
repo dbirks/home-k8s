@@ -58,11 +58,11 @@ spec:
           #   first image with PR 72087 (Triton NVFP4 QSA decode for SM12x, no CAKE) + PR 71869 (SM120 GEMM plans).
           #   ROLLBACK = the Day0 digest on the next line.
           # image: docker.io/vllm/vllm-openai:qwen4@sha256:63a160daa7b2c7eac713d2097c6d84d52d4ccf9a935788acdd610a563d39d286
-          # RUN H A/B (2026-12-08 daily sweep): nightly f07ca0633 (vllm 0.35.0rc1.dev499, CUDA 13.2.1 / torch cu130) adds PR 72560
-          #   (SM120 split-K plans for the fused HC down+SiLU kernel, M = 5..48). Same PR 72130 overlay (qsa.py blob identical;
-          #   upstream nvidia/model.py only dropped the pre-5.18 transformers layer-type alias, which the overlay still accepts).
-          #   RUN G (fallback) = nightly@sha256:4b408d611f4b4ec2956a39e3eea489c4735c602b3923a2551e0fa58c036a3af8
-          image: docker.io/vllm/vllm-openai:nightly@sha256:7678c1f0bd1f042e0b9e8069dfa91005dc75c649e4352f540698aa0e4fc05f1d
+          # RUN H (2026-12-08 daily sweep) LOST, rolled back: nightly@sha256:7678c1f0 (f07ca0633, adds PR 72560 SM120 HC split-K)
+          #   + the same PR 72130 overlay. Same pool (882,513), needles 5/5 at 405K, 12/12, but slower with no other traffic:
+          #   C4 479 vs run G 501, C6 618 (571-643) vs 654, 6 x 32K 200 vs 217, TTFT up. Without MTP decode M <= 6, so the
+          #   M 5..48 plans barely apply. Re-test once an image ships PR 72130 merged.
+          image: docker.io/vllm/vllm-openai:nightly@sha256:4b408d611f4b4ec2956a39e3eea489c4735c602b3923a2551e0fa58c036a3af8   # RUN G (live)
           # Entrypoint is ["vllm","serve"]. NOTE: there is NO --model-path in this build
           # (that is SGLang's spelling); vLLM takes the model as `--model` or as the
           # positional `model_tag` (vllm/engine/arg_utils.py L971-972,

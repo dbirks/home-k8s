@@ -80,6 +80,14 @@ Prefix reuse on run G (`scripts/prefix_reuse.py`, port-forward on 18466, reads `
 unreused tail (539) is under one 576-token block; with ~2,112-token blocks up to ~2.1K tokens were recomputed every turn. Rollback: the Day0 digest comment in the manifest.
 Find the next candidate the same way: a read-only inspect Job on the new digest (CUDA version, `qsa.py` capability gate).
 
+**Run H (2026-12-08) lost, so run G stays.** Run H was nightly f07ca0633 (PR 72560: SM120 split-K plans for the fused HC down+SiLU
+kernel) with the same overlay. It had the same pool and passed the same checks, but it was slower on an idle engine: C4 479 vs 501,
+C6 ~618 vs 654, and 6 x 32K 200 vs 217. PR 72560 only changes M = 5..48 tokens per step. Without MTP, our decode step is M <= 6,
+so it barely applies.
+A/B method that works: re-baseline the live engine first (conc_sweep `--levels 1,4,6 --repeats 3`, then 6 x 32K `--repeats 2`).
+Check `vllm:request_success_total` afterwards: it should equal your own request count, which proves no Collective traffic
+leaked in. Before keeping the overlay on a new image, check the overlaid files' git blob SHAs, and whether upstream changed them.
+
 ## Previous live: vLLM Day0 image with NVFP4 KV (run D3, 2026-12-05)
 `apps/qwen4-35b-vllm.yaml`, image `vllm/vllm-openai:qwen4@sha256:63a160da…` (vllm f247de72, flashinfer 0.7.6 with the
 experimental CAKE kernels incl. `flashinfer/experimental/cake_qsa_nvfp4/aot/*_sm_120a.so`). vLLM main / nightly refuse
