@@ -62,36 +62,25 @@ spec:
       containers:
         - name: nemo-speech
           image: ghcr.io/ggml-org/llama.cpp:server-vulkan-b12030@sha256:dfb1ba32020a962b4aba4eab5de587907b044daff0d043b3652e15ca3b8895a1
-          command: ["/data/nemo-speech-0.3.1-linux-x86_64-vulkan/bin/nemo-speech"]
+          # Trial wrapper: if serve dies, keep the container up (sleep) so variants can be tried with kubectl exec
+          # instead of a commit per attempt. 2026-12-08: with default batching, Vulkan0 on the GTX 1070 aborted at
+          # warmup in ggml-cpu mul_mat (GGML_ASSERT ne1 == ne11) from CacheAwareEncoder::EncoderBatcher.
+          command: ["/bin/bash", "-c"]
           args:
-            - serve
-            - --asr-model
-            - /data/nemotron-3.5-asr-streaming-0.6b.q8_0.gguf
-            - --device
-            - vulkan:0
-            - --host
-            - 0.0.0.0
-            - --port
-            - "8080"
-            - --threads
-            - "8"
-            - --no-ui
-            - --access-log
+            - |
+              /data/nemo-speech-0.3.1-linux-x86_64-vulkan/bin/nemo-speech serve \
+                --asr-model /data/nemotron-3.5-asr-streaming-0.6b.q8_0.gguf \
+                --device vulkan:0 --host 0.0.0.0 --port 8080 --threads 8 --no-ui --access-log \
+                $NEMO_EXTRA_ARGS
+              echo "[trial] nemo-speech exited rc=$?; sleeping for debugging" >&2
+              exec sleep infinity
           env:
             - { name: LD_LIBRARY_PATH, value: /data/nemo-speech-0.3.1-linux-x86_64-vulkan/lib }
+            - { name: NEMO_EXTRA_ARGS, value: "--asr.batching.enabled=false" }
             - { name: NVIDIA_DRIVER_CAPABILITIES, value: "all" }          # graphics = the Vulkan ICD
             - { name: VK_ICD_FILENAMES, value: /etc/vulkan/icd.d/nvidia_icd.json }
           ports:
             - { name: http, containerPort: 8080 }
-          startupProbe:
-            httpGet: { path: /ready, port: http }
-            periodSeconds: 10
-            failureThreshold: 60
-          livenessProbe:
-            httpGet: { path: /health, port: http }
-            periodSeconds: 30
-            timeoutSeconds: 10
-            failureThreshold: 4
           readinessProbe:
             httpGet: { path: /ready, port: http }
             periodSeconds: 15
