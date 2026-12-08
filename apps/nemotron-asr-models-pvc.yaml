@@ -1,0 +1,12 @@
+# Weights + runtime for the Nemotron 3.5 ASR trial (apps/nemotron-asr.yaml). Own file so the Deployment can be
+# held/parked without Flux pruning the volume.
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: nemotron-asr-models
+  namespace: default
+spec:
+  accessModes: [ReadWriteOnce]
+  storageClassName: local-path        # binds on dave-droid (WaitForFirstConsumer)
+  resources: { requests: { storage: 3Gi } }   # q8_0 GGUF 0.74 GB + NeMo-Speech.cpp 0.3.1 Vulkan runtime ~60 MB

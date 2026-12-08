@@ -1,0 +1,116 @@
+# TRIAL (2026-12-08, user request): NVIDIA Nemotron 3.5 ASR Streaming 0.6B (nvidia/nemotron-3.5-asr-streaming-0.6b,
+# OpenMDW-1.1, FastConformer cache-aware RNNT, 40 locales, punctuation+caps) as q8_0 GGUF on NVIDIA's own C++
+# runtime NeMo-Speech.cpp v0.3.1 (`nemo-speech serve`: OpenAI-compatible /v1/audio/transcriptions, realtime WS,
+# server-side neural batching), Vulkan build, on dave-droid's GTX 1070 (Pascal sm_61) BESIDE qwen3-asr-crisp.
+#
+# Why Vulkan: CUDA 13 dropped Pascal and the release's linux-x86_64-cuda tarball is CUDA 13; the Vulkan tarball is
+# a prebuilt release asset (no image build). Runtime image = the llama.cpp server-vulkan image lfm3-omni already
+# uses (Ubuntu glibc + libvulkan1, already cached on dave-droid); the release's bin/lib are unpacked into the PVC.
+# HAMi gpumem only limits CUDA, so 2000 here is accounting, not enforcement (see lfm3-omni / qwen3-asr notes).
+#
+# NOT on the LLM Collective and replaces nothing. ClusterIP only, no auth (same stance as qwen3-asr-crisp).
+# Remove: delete this file (the PVC lives in apps/nemotron-asr-models-pvc.yaml).
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: nemotron-asr
+  namespace: default
+  labels: { app: nemotron-asr }
+spec:
+  replicas: 1
+  strategy: { type: Recreate }
+  selector:
+    matchLabels: { app: nemotron-asr }
+  template:
+    metadata:
+      labels: { app: nemotron-asr }
+    spec:
+      runtimeClassName: nvidia
+      enableServiceLinks: false
+      automountServiceAccountToken: false
+      nodeSelector: { kubernetes.io/hostname: dave-droid }
+      tolerations:
+        - { key: dedicated, operator: Equal, value: pascal, effect: NoSchedule }
+      initContainers:
+        - name: fetch
+          image: alpine:3.22@sha256:5291449c3df73caf6ed85e649dec1b9e818b39a5d8c871e97afc13e9cd5e8fa8
+          command:
+            - sh
+            - -ec
+            - |
+              cd /data
+              get() {   # url file sha256 ; resumable, read timeout, verified
+                if [ -f "$2" ] && echo "$3  $2" | sha256sum -c -s -; then echo "$2 ok"; return; fi
+                n=0
+                until wget -q -c -T 60 -O "$2.part" "$1"; do
+                  n=$((n+1)); [ "$n" -lt 8 ] || exit 1; echo "retry $n for $2"; sleep 5
+                done
+                echo "$3  $2.part" | sha256sum -c -
+                mv "$2.part" "$2"
+              }
+              REV=ea30d66debe3740a08b573244286791d423d6b3e
+              get "https://huggingface.co/nvidia/nemotron-3.5-asr-streaming-0.6b/resolve/$REV/nemotron-3.5-asr-streaming-0.6b.q8_0.gguf" \
+                nemotron-3.5-asr-streaming-0.6b.q8_0.gguf 3fc991d3badad7277c11030a7519832cddaf2057aafed6d4b25147e953a070b1
+              T=nemo-speech-0.3.1-linux-x86_64-vulkan
+              get "https://github.com/NVIDIA/NeMo-Speech.cpp/releases/download/v0.3.1/$T.tar.gz" \
+                "$T.tar.gz" 8a115b509211dddd23d1fea56cb01c1cb6a869d1f4e198ba67bc8ac3d547d0d6
+              [ -x "$T/bin/nemo-speech" ] || tar xzf "$T.tar.gz"
+              ls -la /data
+          volumeMounts:
+            - { name: data, mountPath: /data }
+      containers:
+        - name: nemo-speech
+          image: ghcr.io/ggml-org/llama.cpp:server-vulkan-b12030@sha256:dfb1ba32020a962b4aba4eab5de587907b044daff0d043b3652e15ca3b8895a1
+          command: ["/data/nemo-speech-0.3.1-linux-x86_64-vulkan/bin/nemo-speech"]
+          args:
+            - serve
+            - --asr-model
+            - /data/nemotron-3.5-asr-streaming-0.6b.q8_0.gguf
+            - --device
+            - vulkan:0
+            - --host
+            - 0.0.0.0
+            - --port
+            - "8080"
+            - --threads
+            - "8"
+            - --no-ui
+            - --access-log
+          env:
+            - { name: LD_LIBRARY_PATH, value: /data/nemo-speech-0.3.1-linux-x86_64-vulkan/lib }
+            - { name: NVIDIA_DRIVER_CAPABILITIES, value: "all" }          # graphics = the Vulkan ICD
+            - { name: VK_ICD_FILENAMES, value: /etc/vulkan/icd.d/nvidia_icd.json }
+          ports:
+            - { name: http, containerPort: 8080 }
+          startupProbe:
+            httpGet: { path: /ready, port: http }
+            periodSeconds: 10
+            failureThreshold: 60
+          livenessProbe:
+            httpGet: { path: /health, port: http }
+            periodSeconds: 30
+            timeoutSeconds: 10
+            failureThreshold: 4
+          readinessProbe:
+            httpGet: { path: /ready, port: http }
+            periodSeconds: 15
+            timeoutSeconds: 10
+          resources:
+            requests: { cpu: 500m, memory: 1Gi }
+            limits: { cpu: "4", memory: 3Gi, nvidia.com/gpu: "1", nvidia.com/gpumem: "2000" }
+          volumeMounts:
+            - { name: data, mountPath: /data }
+      volumes:
+        - name: data
+          persistentVolumeClaim: { claimName: nemotron-asr-models }
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: nemotron-asr
+  namespace: default
+spec:
+  selector: { app: nemotron-asr }
+  ports:
+    - { name: http, port: 8080, targetPort: http }

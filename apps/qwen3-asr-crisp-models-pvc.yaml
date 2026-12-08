@@ -1,0 +1,14 @@
+# PVC split out of qwen3-asr-crisp-models.yaml (2026-12-08) so the finished download Job can be held
+# without Flux pruning the weights the live qwen3-asr-crisp mounts.
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: qwen3-asr-crisp-models
+  namespace: default
+spec:
+  accessModes: ["ReadWriteOnce"]
+  storageClassName: local-path
+  resources:
+    requests:
+      storage: 5Gi

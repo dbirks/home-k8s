@@ -21,18 +21,6 @@
 # image to pull), and it ships curl + coreutils and runs as uid 1000 (USER crispasr), which is also the
 # uid the server runs as — so fsGroup 1000 alone makes the PVC writable for both.
 ---
-apiVersion: v1
-kind: PersistentVolumeClaim
-metadata:
-  name: qwen3-asr-crisp-models
-  namespace: default
-spec:
-  accessModes: ["ReadWriteOnce"]
-  storageClassName: local-path
-  resources:
-    requests:
-      storage: 5Gi
----
 apiVersion: batch/v1
 kind: Job
 metadata:
