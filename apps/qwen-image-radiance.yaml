@@ -53,7 +53,7 @@ metadata:
   namespace: default
   labels: { app.kubernetes.io/name: qwen-image-radiance }
 spec:
-  replicas: 0   # PARKED 2026-12-05 (user): its R9700 serves MedGemma 2 (apps/medgemma2-radiance.yaml); restore to 1 after
+  replicas: 1   # LIVE again 2026-12-08 (user) on the R9700 freed by parking qwen38-27b-radiance; MedGemma 2 keeps the other card
   strategy: { type: Recreate }
   selector:
     matchLabels: { app.kubernetes.io/name: qwen-image-radiance }

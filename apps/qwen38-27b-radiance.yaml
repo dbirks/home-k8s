@@ -72,7 +72,7 @@ metadata:
   namespace: default
   labels: { app.kubernetes.io/name: qwen38-27b-radiance }
 spec:
-  replicas: 1   # restored 2026-12-05 after the MedGemma 2 #184 evals
+  replicas: 0   # PARKED 2026-12-08 (user): its R9700 serves Qwen-Image-2.1-Turbo (apps/qwen-image-radiance.yaml). Restore = 1 + park that one + uncomment the Collective blocks
   strategy: { type: Recreate }
   selector:
     matchLabels: { app.kubernetes.io/name: qwen38-27b-radiance }
