@@ -144,6 +144,11 @@ Same CUDA 13.3 toolchain as 3.1.7 on driver 580.167.08: no smoke re-run needed.
   them, started 08:29:54Z) ran 12+ min with 0 restarts; its only error-matching log lines are the known boot warnings
   (context_length 524288 > derived 262144, mrope rope_parameters keys) present on 3.1.7 too. If a lever is ever suspected,
   re-soak it in isolation for 10+ min.
+- **MTP policy re-done as 10-min soaks (2026-12-08 03:42-04:08, conc_sweep C8+C12 waves back to back, 2000 in / 512 out,
+  plus live traffic):** adaptive 29 waves, C8 mean 463 (380-572), C12 mean 540 (186-653); fixed-w4 23 waves, C8 mean 391
+  (136-490), C12 mean 459 (163-697). Both 0 restarts, 0 error lines. **adaptive kept** (+18% mean, fewer collapses).
+  The skip-decode-lock + auto-KV levers ran under this same load the whole time (15 running cap, no OOM/alloc errors),
+  so the adaptive soak doubles as their 10-min soak on the final config.
 - Load: weights 84 s (fastsafetensors; 3.1.7 ~175 s), ready ~3 min after container start.
 - `MAX_TOTAL_TOKENS` unset: auto pool **1,051,136** fp8 tokens (1,049,536 with 15 running), ~3.5 GB VRAM left
   after graphs; no OOM under C12/C15 sweeps. (Upstream's 1,140,672 is at 24 slots, we hold 60.)

@@ -162,7 +162,7 @@ spec:
             # V2 experiment: do NOT set PENNY_MTP_POLICY in V1 (the 3.1.7 default tiered =
             # W8 steps 7 at one running request, W4 steps 3 at batch >=2). fixed-w4 / adaptive
             # are the V2 experiment once V1 (V1 measured: pending) is proven.
-            - { name: PENNY_MTP_POLICY, value: fixed-w4 }              # 2026-12-08 A/B on v3.2.0 at 15 running: adaptive C8 585/585, C12 678/677 (steadiest); fixed-w4 C8 609/373, C12 703/656; tiered (default) = W4 at batch>=2 like fixed-w4. Kept adaptive.
+            - { name: PENNY_MTP_POLICY, value: adaptive }              # 2026-12-08 A/B on v3.2.0 at 15 running: adaptive C8 585/585, C12 678/677 (steadiest); fixed-w4 C8 609/373, C12 703/656; tiered (default) = W4 at batch>=2 like fixed-w4. Kept adaptive.
             - { name: NIXL, value: "off" }                             # native 3.1.x ZDR toggle: drops the storage flags, no /nixl persistence
             - { name: PENNY_REASONING_EFFORT, value: medium }
             - { name: HF_HUB_OFFLINE, value: "1" }
