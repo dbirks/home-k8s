@@ -619,8 +619,8 @@ spec:
             - name: COMMUNICATION_AGENT_POD_IMAGE
               value: ghcr.io/dbirks/communication-worker:main@sha256:ae51f14201d10b9a21a2f0700535ff41069493848a8e90e2ae9e4a8337c74899 # {"$imagepolicy": "flux-system:communication-worker"}
             - {name: COMMUNICATION_AGENT_POD_NODE, valueFrom: {fieldRef: {fieldPath: spec.nodeName}}}
-            - {name: COMMUNICATION_AGENT_CLAIMS, value: "/workspaces=communication-workspaces,/repos=communication-repos"}
-            - {name: COMMUNICATION_AGENT_TOOLCHAIN_PVC, value: communication-toolchains}
+            - {name: COMMUNICATION_AGENT_CLAIMS, value: "/workspaces=communication-workspaces-hp,/repos=communication-repos-hp"}
+            - {name: COMMUNICATION_AGENT_TOOLCHAIN_PVC, value: communication-toolchains-hp}
             - {name: COMMUNICATION_AGENT_POD_IDLE, value: 30m}
           volumeMounts:
             - {name: workspaces, mountPath: /workspaces}

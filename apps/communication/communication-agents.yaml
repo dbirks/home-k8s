@@ -29,15 +29,20 @@ imagePullSecrets:
 apiVersion: v1
 kind: PersistentVolume
 metadata:
-  name: communication-agents-workspaces
+  name: communication-agents-workspaces-hp
 spec:
   capacity: {storage: 20Gi}
   accessModes: [ReadWriteOnce]
   persistentVolumeReclaimPolicy: Retain
   storageClassName: ""
-  claimRef: {namespace: communication-agents, name: communication-workspaces}
-  local:
+  claimRef: {namespace: communication-agents, name: communication-workspaces-hp}
+  # hostPath, not local: Talos's kubelet runs in its own container, and a local
+  # PV is mounted in ITS mount namespace, where this directory is an empty
+  # stand-in (agent pods saw empty dirs; chat 01a255c5). hostPath resolves on
+  # the host, as the local-path-provisioner's own PVs do.
+  hostPath:
     path: /var/lib/local-path-provisioner/pvc-c52fd875-bc2e-4062-9a7c-b2bc75ff5bf0_default_communication-workspaces-v2
+    type: Directory
   nodeAffinity:
     required:
       nodeSelectorTerms:
@@ -47,27 +52,32 @@ spec:
 apiVersion: v1
 kind: PersistentVolumeClaim
 metadata:
-  name: communication-workspaces
+  name: communication-workspaces-hp
   namespace: communication-agents
 spec:
   accessModes: [ReadWriteOnce]
   storageClassName: ""
-  volumeName: communication-agents-workspaces
+  volumeName: communication-agents-workspaces-hp
   resources:
     requests: {storage: 20Gi}
 ---
 apiVersion: v1
 kind: PersistentVolume
 metadata:
-  name: communication-agents-repos
+  name: communication-agents-repos-hp
 spec:
   capacity: {storage: 10Gi}
   accessModes: [ReadWriteOnce]
   persistentVolumeReclaimPolicy: Retain
   storageClassName: ""
-  claimRef: {namespace: communication-agents, name: communication-repos}
-  local:
+  claimRef: {namespace: communication-agents, name: communication-repos-hp}
+  # hostPath, not local: Talos's kubelet runs in its own container, and a local
+  # PV is mounted in ITS mount namespace, where this directory is an empty
+  # stand-in (agent pods saw empty dirs; chat 01a255c5). hostPath resolves on
+  # the host, as the local-path-provisioner's own PVs do.
+  hostPath:
     path: /var/lib/local-path-provisioner/pvc-87e34e14-fd7e-4bdc-b0ea-b4f66fe50861_default_communication-repos-v2
+    type: Directory
   nodeAffinity:
     required:
       nodeSelectorTerms:
@@ -77,27 +87,32 @@ spec:
 apiVersion: v1
 kind: PersistentVolumeClaim
 metadata:
-  name: communication-repos
+  name: communication-repos-hp
   namespace: communication-agents
 spec:
   accessModes: [ReadWriteOnce]
   storageClassName: ""
-  volumeName: communication-agents-repos
+  volumeName: communication-agents-repos-hp
   resources:
     requests: {storage: 10Gi}
 ---
 apiVersion: v1
 kind: PersistentVolume
 metadata:
-  name: communication-agents-toolchains
+  name: communication-agents-toolchains-hp
 spec:
   capacity: {storage: 40Gi}
   accessModes: [ReadWriteOnce]
   persistentVolumeReclaimPolicy: Retain
   storageClassName: ""
-  claimRef: {namespace: communication-agents, name: communication-toolchains}
-  local:
+  claimRef: {namespace: communication-agents, name: communication-toolchains-hp}
+  # hostPath, not local: Talos's kubelet runs in its own container, and a local
+  # PV is mounted in ITS mount namespace, where this directory is an empty
+  # stand-in (agent pods saw empty dirs; chat 01a255c5). hostPath resolves on
+  # the host, as the local-path-provisioner's own PVs do.
+  hostPath:
     path: /var/lib/local-path-provisioner/pvc-f84b57eb-b494-4d8b-a6fb-fa69f6cd6300_default_communication-toolchains
+    type: Directory
   nodeAffinity:
     required:
       nodeSelectorTerms:
@@ -107,12 +122,12 @@ spec:
 apiVersion: v1
 kind: PersistentVolumeClaim
 metadata:
-  name: communication-toolchains
+  name: communication-toolchains-hp
   namespace: communication-agents
 spec:
   accessModes: [ReadWriteOnce]
   storageClassName: ""
-  volumeName: communication-agents-toolchains
+  volumeName: communication-agents-toolchains-hp
   resources:
     requests: {storage: 40Gi}
 ---
