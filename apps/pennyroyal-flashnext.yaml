@@ -141,7 +141,7 @@ spec:
           env:
             - { name: TARGET_MODEL, value: /models/RadixArk-Qwen3.8-Flash-Next-NVFP4 }
             - { name: PENNY_PLE_BACKEND, value: ram } # #178: original checkpoint, full PLE in host RAM
-            - { name: PENNY_HICACHE_SIZE_GB, value: "10" }            # retain 10 for initial RAM PLE qualification; 8 -> 12 on 2026-10-26; 12 -> 10 on 2026-11-02 (boot failed: host mamba pool needed 1.36 GB, 1.12 GB free under the 10 GiB reserve).
+            - { name: PENNY_HICACHE_SIZE_GB, value: "8" }             # 2026-12-08 v3.2.0: 10 failed the boot host-memory check twice (mamba host pool 2.18 GB vs 1.88 free; then QSA 0.46 GB vs -0.05 free under the 10 GiB reserve). Before: retain 10 for initial RAM PLE qualification; 8 -> 12 on 2026-10-26; 12 -> 10 on 2026-11-02 (boot failed: host mamba pool needed 1.36 GB, 1.12 GB free under the 10 GiB reserve).
               # Split host KV vs host mamba in proportion to their GPU pool bytes (_split_hicache_size).
             - { name: CUDA_VISIBLE_DEVICES, value: "0" }
             # #178: online rowwise FP8 automatic eligibility; restore explicit false to roll back.
