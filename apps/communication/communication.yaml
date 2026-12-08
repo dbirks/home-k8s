@@ -412,6 +412,8 @@ spec:
       labels: {app: communication-worker}
     spec:
       enableServiceLinks: false
+      # ADR-0092: the worker creates one pod per chat in communication-agents.
+      serviceAccountName: communication-worker
       # Same read:packages PAT secret as serve (apps/market-agent-ghcr-pull.enc.yaml).
       imagePullSecrets:
         - name: market-agent-ghcr-pull
@@ -568,7 +570,8 @@ spec:
             # the Landlock self-test passes; it never launches an unisolated agent.
             - {name: COMMUNICATION_SANDBOX_ENFORCEMENT, value: required}
             - {name: COMMUNICATION_SANDBOX_HOME, value: /sandbox-home}
-            - {name: COMMUNICATION_SANDBOX_POLICY_DIR, value: /sandbox-policy}
+            # Agent pods mount the policy from the workspaces claim, so it lives there.
+            - {name: COMMUNICATION_SANDBOX_POLICY_DIR, value: /workspaces/.sandbox-policy}
             - {name: COMMUNICATION_SANDBOX_SELFTEST_DIR, value: /sandbox-selftest}
             # The image's own HOME is not writable by uid 10001 at runtime; give
             # it a tmpfs HOME, and keep it out of the roots above.
@@ -610,6 +613,15 @@ spec:
                 experimental-features = nix-command flakes
             - {name: COMMUNICATION_NIX_BIN, value: /nix/var/nix/profiles/default/bin/nix}
             - {name: COMMUNICATION_TOOLCHAINS_PVC, value: communication-toolchains}
+            # ADR-0092: one pod per chat, node-pinned next to the local claims.
+            - {name: COMMUNICATION_WORKER_LAUNCHER, value: kubernetes}
+            - {name: COMMUNICATION_AGENT_NAMESPACE, value: communication-agents}
+            - name: COMMUNICATION_AGENT_POD_IMAGE
+              value: ghcr.io/dbirks/communication-worker:main@sha256:ae51f14201d10b9a21a2f0700535ff41069493848a8e90e2ae9e4a8337c74899 # {"$imagepolicy": "flux-system:communication-worker"}
+            - {name: COMMUNICATION_AGENT_POD_NODE, valueFrom: {fieldRef: {fieldPath: spec.nodeName}}}
+            - {name: COMMUNICATION_AGENT_CLAIMS, value: "/workspaces=communication-workspaces,/repos=communication-repos"}
+            - {name: COMMUNICATION_AGENT_TOOLCHAIN_PVC, value: communication-toolchains}
+            - {name: COMMUNICATION_AGENT_POD_IDLE, value: 30m}
           volumeMounts:
             - {name: workspaces, mountPath: /workspaces}
             - {name: repos, mountPath: /repos}
