@@ -1,6 +1,6 @@
 ---
 name: pennyroyal-flashnext
-description: Deploy and operate Pennyroyal (jpezzulli/sglang-rtxpro6000, an SGLang fork) serving Qwen3.8-Flash-Next with NVMe-backed PLE and HiCache/NIXL prefix persistence on this 46GB-RAM, single RTX PRO 6000 node. Use when staging the RadixArk checkpoint, building the NVMe-PLE overlay, booting or tuning the pennyroyal-flashnext Deployment, or benchmarking agentic prefix reuse (issue 135).
+description: Deploy and operate Pennyroyal (jpezzulli/sglang-rtxpro6000, an SGLang fork) serving Qwen3.8-Flash-Next with NVMe-backed PLE and HiCache/NIXL prefix persistence on this 46GB-RAM, single RTX PRO 6000 node. Use when staging the RadixArk checkpoint, building the NVMe-PLE overlay, booting or tuning the pennyroyal-flashnext Deployment, benchmarking agentic prefix reuse (issue 135), or pointing a client (pi, curl) straight at the engine over the LAN/tailnet emergency doors instead of the LLM Collective.
 ---
 
 # Pennyroyal Flash-Next on home-k8s
@@ -138,3 +138,35 @@ research #144). Consumers connect to the Service directly: the LLM Collective co
 `url: http://pennyroyal-flashnext.default.svc.cluster.local:8001` (protocols openai+anthropic,
 concurrency 8 since 2026-10-26; SGLang runs 4 (24 mamba slots // 5) and queues the rest, the dev contributor runs 2). Do not write Backend/AIServiceBackend/KEDA manifests — those
 CRDs no longer exist on the cluster.
+
+## Emergency direct doors (no collective, no internet) — apps/pennyroyal-emergency-access.yaml
+Two unauthenticated doors straight onto the engine, for when the Collective (or its gateway, or the
+node's internet) is down and we still want the primary model. Both serve the **engine's own** model id
+`pennyroyal` (from `--served-model-name`), NOT the Collective alias `qwen3-8-flash-next`.
+
+- **LAN / disaster door:** MetalLB LoadBalancer `http://10.0.0.204:8001/v1` (`Service pennyroyal-direct`,
+  `externalTrafficPolicy: Local`, pinned to `main-pool` via `metallb.io/loadBalancerIPs`). Fixed IP on
+  purpose: the node's DHCP address drifts, this one does not. Works with the internet fully down.
+  Pool 10.0.0.200-205: .200/.201 ingress-nginx, .202 pihole, .203 frigate WebRTC, **.204 = this**, .205 free.
+- **Tailnet door:** Ingress class `tailscale`, host `pennyroyal` →
+  `https://pennyroyal.beluga-wyvern.ts.net/v1` (provisions its own ts node + LE cert; needs internet, so
+  it is for off-site / collective-only breakage, not for outages).
+
+```bash
+curl -s http://10.0.0.204:8001/v1/models
+curl -s -X POST http://10.0.0.204:8001/v1/chat/completions -H 'content-type: application/json' \
+  -d '{"model":"pennyroyal","messages":[{"role":"user","content":"say OK"}],"max_tokens":60}'
+```
+
+Verified 2026-12-08: chat, `tool_calls`, `chat_template_kwargs.enable_thinking` false→no reasoning, and
+`reasoning_effort` accepted at minimal/low/medium/high/xhigh/max (effort otherwise pinned server-side by
+`PENNY_REASONING_EFFORT`). No API key; extra headers are ignored.
+
+**pi config** (`~/.pi/agent/models.json`, providers `home-lan` / `home-tailnet`): `api:
+openai-completions`, dummy `apiKey: "local"` with `authHeader: false`, and compat
+`supportsDeveloperRole: false`, `supportsReasoningEffort: false`, `thinkingFormat: "chat-template"`,
+`chatTemplateKwargs: { enable_thinking: {"$var":"thinking.enabled"}, reasoning_effort:
+{"$var":"thinking.effort"} }` — SGLang wants thinking flags inside `chat_template_kwargs`, and Pi's
+URL auto-detection does not know this host. Then `pi -p --model home-lan/pennyroyal` (or
+`home-tailnet/pennyroyal`); model name in `/model` shows as "Qwen3.8-Flash-Next (home …)", 524K context,
+vision on, cost 0.
