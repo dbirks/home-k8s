@@ -1,0 +1,13 @@
+# PVC split out of inkling2-mini-models.yaml (2026-12-08) so the finished download Job can be held without Flux pruning the volume.
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: inkling2-mini-models-hdd
+  namespace: default
+spec:
+  accessModes: ["ReadWriteOnce"]
+  storageClassName: local-path-hdd
+  resources:
+    requests:
+      storage: 30Gi             # 20.2 GB + slack; local-path does not enforce it

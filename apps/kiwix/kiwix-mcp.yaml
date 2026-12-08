@@ -14,7 +14,7 @@ metadata:
   namespace: default
   labels: { app: kiwix-mcp }
 spec:
-  replicas: 1
+  replicas: 0  # 2026-12-08 (user): scaled down; crash-looped ~1,700x (JSONDecodeError on startup)
   strategy: { type: Recreate }   # never two workers on one queue
   selector:
     matchLabels: { app: kiwix-mcp }

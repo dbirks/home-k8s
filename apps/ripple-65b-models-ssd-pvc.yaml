@@ -1,0 +1,13 @@
+# PVC split out of ripple-65b-models-ssd.yaml (2026-12-08) so the finished download Job can be held without Flux pruning the volume.
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: ripple-65b-models-ssd
+  namespace: default
+spec:
+  accessModes: ["ReadWriteOnce"]
+  storageClassName: local-path
+  resources:
+    requests:
+      storage: 70Gi

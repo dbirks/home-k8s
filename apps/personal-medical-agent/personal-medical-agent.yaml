@@ -168,8 +168,9 @@ metadata:
   name: personal-medical-agent-backup
   namespace: default
 spec:
-  schedule: "15 3 * * *"
-  timeZone: America/New_York
+  # 08:15 UTC = 03:15 EST (04:15 EDT). No spec.timeZone: kube-state-metrics v2.18 (distroless, no tzdata)
+  # panicked on CRON_TZ=America/New_York and crash-looped for 46 days (2026-12-08).
+  schedule: "15 8 * * *"
   concurrencyPolicy: Forbid
   successfulJobsHistoryLimit: 3
   failedJobsHistoryLimit: 3

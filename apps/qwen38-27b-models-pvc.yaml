@@ -1,0 +1,13 @@
+# PVC split out of qwen38-27b-models.yaml (2026-12-08) so the finished download Job can be held without Flux pruning the volume.
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: qwen38-27b-models-hdd
+  namespace: default
+spec:
+  accessModes: ["ReadWriteOnce"]
+  storageClassName: local-path-hdd
+  resources:
+    requests:
+      storage: 40Gi

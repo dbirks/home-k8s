@@ -1,0 +1,13 @@
+# PVC split out of qwen38-ninfer-weights-v3.yaml (2026-12-08) so the finished download Job can be held without Flux pruning the volume.
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: qwen38-ninfer-model-v3
+  namespace: default
+spec:
+  accessModes: ["ReadWriteOnce"]
+  storageClassName: local-path
+  resources:
+    requests:
+      storage: 30Gi
