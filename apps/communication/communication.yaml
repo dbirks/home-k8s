@@ -622,6 +622,10 @@ spec:
             - {name: COMMUNICATION_AGENT_CLAIMS, value: "/workspaces=communication-workspaces-hp,/repos=communication-repos-hp"}
             - {name: COMMUNICATION_AGENT_TOOLCHAIN_PVC, value: communication-toolchains-hp}
             - {name: COMMUNICATION_AGENT_POD_IDLE, value: 30m}
+            # Talos's kubelet resolves subPaths in its own container (not the host), so
+            # per-chat subPaths of the agent PVs are empty there; mount each claim whole
+            # and let nono's grants confine the chat (ADR-0092 implementation notes).
+            - {name: COMMUNICATION_AGENT_WHOLE_CLAIMS, value: "1"}
           volumeMounts:
             - {name: workspaces, mountPath: /workspaces}
             - {name: repos, mountPath: /repos}
