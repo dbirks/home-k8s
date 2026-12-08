@@ -547,7 +547,7 @@ spec:
         - name: worker
           # No args: the image's ENTRYPOINT is /usr/local/bin/communication and
           # its CMD is already ["worker"].
-          image: ghcr.io/dbirks/communication-worker:main@sha256:e497477d236c7e525fb08c277b5504ae1e26b93ce6e8fbf50d65523b521460c3 # {"$imagepolicy": "flux-system:communication-worker"}
+          image: ghcr.io/dbirks/communication-worker:main@sha256:52c53eb42e41eb0ca2347de9efb87a8942f8619466e05d2f8878ae0a3023c1c5 # {"$imagepolicy": "flux-system:communication-worker"}
           securityContext:
             allowPrivilegeEscalation: false
             capabilities: {drop: [ALL]}
@@ -617,7 +617,7 @@ spec:
             - {name: COMMUNICATION_WORKER_LAUNCHER, value: kubernetes}
             - {name: COMMUNICATION_AGENT_NAMESPACE, value: communication-agents}
             - name: COMMUNICATION_AGENT_POD_IMAGE
-              value: ghcr.io/dbirks/communication-worker:main@sha256:e497477d236c7e525fb08c277b5504ae1e26b93ce6e8fbf50d65523b521460c3 # {"$imagepolicy": "flux-system:communication-worker"}
+              value: ghcr.io/dbirks/communication-worker:main@sha256:52c53eb42e41eb0ca2347de9efb87a8942f8619466e05d2f8878ae0a3023c1c5 # {"$imagepolicy": "flux-system:communication-worker"}
             - {name: COMMUNICATION_AGENT_POD_NODE, valueFrom: {fieldRef: {fieldPath: spec.nodeName}}}
             - {name: COMMUNICATION_AGENT_CLAIMS, value: "/workspaces=communication-workspaces-hp,/repos=communication-repos-hp"}
             - {name: COMMUNICATION_AGENT_TOOLCHAIN_PVC, value: communication-toolchains-hp}
