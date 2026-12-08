@@ -1,0 +1,15 @@
+# Storage for the Gizlang trial (apps/qwen4-gizlang.yaml, issue #181): the pinned closed runtime (~67 MB under
+# /data/home/.giz) and the gizai/Qwen4-35B-A3B-Gizlang-NV4 weights (33.6 GB under /data/weights), on the laptop NVMe
+# (local-path, talos-8me-tcy). Own file so a Job rename/hold can never prune it.
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: qwen4-gizlang
+  namespace: default
+spec:
+  accessModes: ["ReadWriteOnce"]
+  storageClassName: local-path
+  resources:
+    requests:
+      storage: 45Gi

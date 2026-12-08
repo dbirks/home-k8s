@@ -1,0 +1,267 @@
+# Gizlang (Giz Inc., CLOSED-SOURCE runtime) serving gizai/Qwen4-35B-A3B-Gizlang-NV4 on the laptop RTX 5090
+# (talos-8me-tcy), in a network jail. TRIAL ONLY (issue #181): A/B against run G (apps/qwen4-35b-vllm.yaml); not wired
+# into the LLM Collective. We do NOT trust the publisher, so nothing here depends on their goodwill:
+#
+#   * Pinned, reviewed runtime: installer 0.1.0-preview.20261208.49, ELF sha256 a08094bc…bd4de (statically reviewed
+#     2026-12-08: only host gizstack.com, no telemetry strings; engine .so files contain no URLs at all). The npm
+#     wrapper (@gizai/cli) and the curl|sh install script are never used: they re-download whatever is newest.
+#     The staged tree is hashed into /data/giz-manifest-49.sha256 and never updated (the serving mount is read-only).
+#   * Weights come from Hugging Face via the open-source hf CLI, NO token, pinned revision, checked against the
+#     repo's SHA256SUMS.txt. The closed binary never downloads anything and never sees a credential.
+#   * Per-pod firewall. Flannel does NOT enforce NetworkPolicy (#172), so an init container with NET_ADMIN writes
+#     iptables rules into the pod's own network namespace instead; the gizlang container has no capabilities and
+#     cannot change them. Serving pod: egress = loopback + replies to inbound connections only (no DNS, nothing
+#     else); inbound = port 8000 only. Staging pod: egress = DNS + TCP 443 to gizstack.com's IPs only, for the
+#     component download. Everything else is NFLOG'd and dropped.
+#   * Logging: the egress-log sidecar prints every dropped packet as "EGRESS-BLOCKED …" plus a drop counter every
+#     5 min. Check: kubectl --context admin@home logs deploy/qwen4-gizlang -c egress-log | grep EGRESS
+#   * gizlang runs non-root, no capabilities, read-only root fs, no ServiceAccount token, no service links,
+#     no secrets in its env (it inherits the env), runtime + weights mounted read-only.
+#
+# Switch (whole card, strict alternatives): qwen4-35b-vllm replicas 0 + this Deployment replicas 1; rollback = reverse.
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: qwen4-gizlang-jail
+  namespace: default
+data:
+  jail.sh: |
+    # $1 = serve | stage. Runs as root with NET_ADMIN in an init container; rules live in the pod netns.
+    set -eu
+    MODE=${1:-serve}
+    for T in iptables ip6tables; do
+      $T -F INPUT; $T -F OUTPUT
+      $T -A OUTPUT -o lo -j ACCEPT
+      $T -A OUTPUT -m conntrack --ctstate ESTABLISHED,RELATED -j ACCEPT
+      $T -A INPUT -i lo -j ACCEPT
+      $T -A INPUT -m conntrack --ctstate ESTABLISHED,RELATED -j ACCEPT
+    done
+    if [ "$MODE" = serve ]; then
+      iptables -A INPUT -p tcp --dport 8000 -j ACCEPT
+    else
+      DNS=$(awk '/^nameserver/{print $2; exit}' /etc/resolv.conf)
+      iptables -A OUTPUT -d "$DNS" -p udp --dport 53 -j ACCEPT
+      iptables -A OUTPUT -d "$DNS" -p tcp --dport 53 -j ACCEPT
+      IPS=$(dig +short A gizstack.com | grep -E '^[0-9.]+$')
+      [ -n "$IPS" ] || { echo "cannot resolve gizstack.com"; exit 1; }
+      for ip in $IPS; do iptables -A OUTPUT -d "$ip" -p tcp --dport 443 -j ACCEPT; echo "stage: allow tcp/443 to gizstack.com $ip"; done
+    fi
+    for T in iptables ip6tables; do
+      $T -A OUTPUT -j NFLOG --nflog-group 5 --nflog-prefix giz-egress || echo "WARN: $T NFLOG unavailable, drops are counted but not itemised"
+      $T -A OUTPUT -j DROP
+      $T -A INPUT -j DROP
+      $T -P OUTPUT DROP
+    done
+    iptables -S; ip6tables -S
+    echo "jail ($MODE) armed"
+  egress-log.sh: |
+    # Native sidecar (root, NET_ADMIN): prints each packet the jail drops, plus the DROP counters every 5 minutes.
+    echo "egress-log: every outbound packet the jail drops is printed as EGRESS-BLOCKED"
+    tcpdump -l -nn -tttt -i nflog:5 2>&1 | awk '{print "EGRESS-BLOCKED " $0; fflush()}' &
+    while true; do
+      sleep 300
+      iptables -L OUTPUT -v -x -n | awk '$3=="DROP"{print "EGRESS-DROP-COUNTER v4 packets=" $1 " bytes=" $2}'
+      ip6tables -L OUTPUT -v -x -n | awk '$3=="DROP"{print "EGRESS-DROP-COUNTER v6 packets=" $1 " bytes=" $2}'
+    done
+  fetch.sh: |
+    # Trusted tools only (python image, open network, runs BEFORE the jail): weights + the pinned installer ELF.
+    set -eu
+    REV=1132b4c8d7c43eafd0bdf271ce9e8dbc021c7408
+    INST=a08094bcb62bcbd60a58e014c1edea1f8532c783ed9329519847cb13c13bd4de
+    mkdir -p /data/home && chown 1000:1000 /data/home
+    if [ ! -f /data/.weights-$REV ]; then
+      pip install -q -U "huggingface_hub[cli]"
+      unset HF_TOKEN
+      HF_HUB_DISABLE_TELEMETRY=1 hf download gizai/Qwen4-35B-A3B-Gizlang-NV4 --revision $REV --local-dir /data/.weights-staging
+      cd /data/.weights-staging && sha256sum -c SHA256SUMS.txt && cd /
+      rm -rf /data/.weights-staging/.cache /data/weights && mv /data/.weights-staging /data/weights
+      touch /data/.weights-$REV
+    fi
+    ls -l /data/weights
+    if [ ! -f /data/installer-49 ]; then
+      python3 -c "import urllib.request,sys; urllib.request.urlretrieve('https://gizstack.com/objects/sha256/$INST', '/data/installer-49.part')"
+      echo "$INST  /data/installer-49.part" | sha256sum -c - && mv /data/installer-49.part /data/installer-49
+    fi
+    chown 1000:1000 /data/installer-49 && chmod 0500 /data/installer-49
+    df -h /data
+  install.sh: |
+    # Runs as uid 1000, no capabilities, inside the stage jail (gizstack.com:443 only).
+    set -eu
+    export HOME=/data/home GIZ_YES=1 GIZ_NO_UPDATE_CHECK=1
+    G=/data/home/.giz/bin/gizlang
+    if [ ! -f /data/.giz-installed-49 ]; then
+      cp /data/installer-49 /tmp/installer && chmod u+x /tmp/installer
+      /tmp/installer --root /data/home/.giz
+      for c in hw ai-core llm; do "$G" component add "$c" --yes; done
+      (cd /data/home && find .giz -type f -print0 | sort -z | xargs -0 sha256sum) > /data/giz-manifest-49.sha256
+      touch /data/.giz-installed-49
+    fi
+    "$G" --version
+    "$G" component list | grep installed
+    echo "manifest: $(wc -l < /data/giz-manifest-49.sha256) files, sha256 $(sha256sum < /data/giz-manifest-49.sha256 | cut -c1-64)"
+---
+# One-off staging. Re-runs are no-ops (marker files). Order: fetch (open network, trusted tools) -> jail (stage) ->
+# egress-log sidecar -> install (closed installer, jailed to gizstack.com:443).
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: qwen4-gizlang-stage
+  namespace: default
+spec:
+  backoffLimit: 1
+  template:
+    spec:
+      restartPolicy: Never
+      nodeSelector: { home-k8s/egpu: rtx5090 }
+      automountServiceAccountToken: false
+      securityContext: { seccompProfile: { type: RuntimeDefault } }
+      enableServiceLinks: false
+      initContainers:
+        - name: fetch
+          image: docker.io/library/python:3.12-slim@sha256:5b5fe805d367f8f5a359ded6ab2652b7f9a206453ee6ee789c0045ba6ec15016
+          command: ["sh", "/scripts/fetch.sh"]
+          resources:
+            requests: { cpu: 500m, memory: 1Gi }
+            limits: { memory: 4Gi }
+          volumeMounts:
+            - { name: data, mountPath: /data }
+            - { name: scripts, mountPath: /scripts, readOnly: true }
+        - name: jail
+          image: docker.io/nicolaka/netshoot:v0.14@sha256:7f08c4aff13ff61a35d30e30c5c1ea8396eac6ab4ce19fd02d5a4b3b5d0d09a2
+          command: ["sh", "/scripts/jail.sh", "stage"]
+          securityContext: { capabilities: { add: ["NET_ADMIN", "NET_RAW"] } }
+          volumeMounts: [{ name: scripts, mountPath: /scripts, readOnly: true }]
+        - name: egress-log
+          image: docker.io/nicolaka/netshoot:v0.14@sha256:7f08c4aff13ff61a35d30e30c5c1ea8396eac6ab4ce19fd02d5a4b3b5d0d09a2
+          restartPolicy: Always
+          command: ["sh", "/scripts/egress-log.sh"]
+          securityContext: { capabilities: { add: ["NET_ADMIN", "NET_RAW"] } }
+          resources:
+            requests: { cpu: 10m, memory: 32Mi }
+            limits: { memory: 128Mi }
+          volumeMounts: [{ name: scripts, mountPath: /scripts, readOnly: true }]
+      containers:
+        - name: install
+          image: docker.io/library/debian:bookworm-slim@sha256:e67eeead736ff7bbe258ef088bff683635c561b1fcfefad0806c1df4ab49ce0e
+          command: ["sh", "/scripts/install.sh"]
+          securityContext:
+            runAsUser: 1000
+            runAsGroup: 1000
+            runAsNonRoot: true
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: { drop: ["ALL"] }
+          resources:
+            requests: { cpu: 500m, memory: 512Mi }
+            limits: { memory: 2Gi }
+          volumeMounts:
+            - { name: data, mountPath: /data }
+            - { name: scripts, mountPath: /scripts, readOnly: true }
+            - { name: tmp, mountPath: /tmp }
+      volumes:
+        - name: data
+          persistentVolumeClaim: { claimName: qwen4-gizlang }
+        - name: scripts
+          configMap: { name: qwen4-gizlang-jail }
+        - name: tmp
+          emptyDir: { sizeLimit: 1Gi }
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: qwen4-gizlang
+  namespace: default
+spec:
+  replicas: 0   # TRIAL, parked until the A/B: set 1 together with qwen4-35b-vllm replicas 0 (whole card)
+  strategy: { type: Recreate }
+  selector:
+    matchLabels: { app: qwen4-gizlang }
+  template:
+    metadata:
+      labels: { app: qwen4-gizlang }
+    spec:
+      runtimeClassName: nvidia
+      nodeSelector: { home-k8s/egpu: rtx5090 }
+      automountServiceAccountToken: false
+      securityContext: { seccompProfile: { type: RuntimeDefault } }
+      enableServiceLinks: false
+      terminationGracePeriodSeconds: 30
+      initContainers:
+        - name: jail
+          image: docker.io/nicolaka/netshoot:v0.14@sha256:7f08c4aff13ff61a35d30e30c5c1ea8396eac6ab4ce19fd02d5a4b3b5d0d09a2
+          command: ["sh", "/scripts/jail.sh", "serve"]
+          securityContext: { capabilities: { add: ["NET_ADMIN", "NET_RAW"] } }
+          volumeMounts: [{ name: scripts, mountPath: /scripts, readOnly: true }]
+        - name: egress-log
+          image: docker.io/nicolaka/netshoot:v0.14@sha256:7f08c4aff13ff61a35d30e30c5c1ea8396eac6ab4ce19fd02d5a4b3b5d0d09a2
+          restartPolicy: Always
+          command: ["sh", "/scripts/egress-log.sh"]
+          securityContext: { capabilities: { add: ["NET_ADMIN", "NET_RAW"] } }
+          resources:
+            requests: { cpu: 10m, memory: 32Mi }
+            limits: { memory: 128Mi }
+          volumeMounts: [{ name: scripts, mountPath: /scripts, readOnly: true }]
+      containers:
+        - name: gizlang
+          image: docker.io/library/debian:bookworm-slim@sha256:e67eeead736ff7bbe258ef088bff683635c561b1fcfefad0806c1df4ab49ce0e
+          command:
+            - /data/home/.giz/bin/gizlang
+            - llm
+            - serve
+            - /data/weights
+            - --host=0.0.0.0
+            - --port=8000
+            - --slots=8
+            - --kv=8
+          env:
+            - { name: HOME, value: /tmp/home }
+            - { name: GIZ_INSTALL, value: /data/home/.giz }
+            - { name: GIZ_NO_UPDATE_CHECK, value: "1" }
+            - { name: XDG_CACHE_HOME, value: /tmp/home/.cache }
+            - { name: XDG_CONFIG_HOME, value: /tmp/home/.config }
+          ports:
+            - { name: http, containerPort: 8000 }
+          securityContext:
+            runAsUser: 1000
+            runAsGroup: 1000
+            runAsNonRoot: true
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: { drop: ["ALL"] }
+          startupProbe:
+            tcpSocket: { port: http }
+            periodSeconds: 10
+            failureThreshold: 90
+          readinessProbe:
+            tcpSocket: { port: http }
+            periodSeconds: 10
+          resources:
+            limits: { nvidia.com/gpu: "1", nvidia.com/gpumem-percentage: "100", cpu: "6", memory: 24Gi }
+            requests: { cpu: "2", memory: 16Gi }
+          volumeMounts:
+            - { name: data, mountPath: /data, readOnly: true }
+            - { name: home, mountPath: /tmp/home }
+            - { name: tmp, mountPath: /tmp }
+            - { name: dshm, mountPath: /dev/shm }
+      volumes:
+        - name: data
+          persistentVolumeClaim: { claimName: qwen4-gizlang, readOnly: true }
+        - name: scripts
+          configMap: { name: qwen4-gizlang-jail }
+        - name: home
+          emptyDir: { sizeLimit: 1Gi }
+        - name: tmp
+          emptyDir: { sizeLimit: 4Gi }
+        - name: dshm
+          emptyDir: { medium: Memory, sizeLimit: 1Gi }
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: qwen4-gizlang
+  namespace: default
+spec:
+  selector: { app: qwen4-gizlang }
+  ports:
+    - { name: http, port: 8000, targetPort: http }
