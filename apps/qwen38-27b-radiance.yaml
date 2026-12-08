@@ -1,4 +1,4 @@
-# Qwen3.8-27B IQ6R-V4 on StillDeadcode Radiance 2.4.1 on bigly: ONE R9700 (card two serves Inkling 2 Mini,
+# Qwen3.8-27B IQ6R-V4 on StillDeadcode Radiance 2.5.0 (was 2.4.1 until 2026-12-08) on bigly: ONE R9700 (card two serves Inkling 2 Mini,
 # apps/inkling2-mini-radiance.yaml).
 # Issue #175. Weights: apps/qwen38-27b-radiance-models.yaml (PVC qwen38-27b-radiance-models, read-only).
 # Skill: .agents/skills/qwen38-27b-radiance. Collective: backend qwen38-27b-radiance, alias qwen3-8-27b.
@@ -95,7 +95,7 @@ spec:
         seccompProfile: { type: RuntimeDefault }
       containers:
         - name: radiance
-          image: docker.io/stilldeadcode/radiance:2.4.1@sha256:31011253951c17a48e75dffa45fe48db4ef58768ca2b9ff83e6abb2770ad831f
+          image: docker.io/stilldeadcode/radiance:2.5.0@sha256:8d34f9aeff9848da8b3bb7a0f5bccc69293bb238c43f9aca82286343834ce30d   # 2026-12-08: 2.4.1 -> 2.5.0 (same pin as MedGemma; 2.4.1 was ...31011253)
           args: ["--config", "/config/radiance.yaml"]
           ports:
             - { name: http, containerPort: 8000 }
