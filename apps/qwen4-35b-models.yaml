@@ -400,3 +400,43 @@ spec:
           resources:
             requests: { cpu: 100m, memory: 256Mi }
             limits: { memory: 1Gi }
+---
+# 2026-12-08 daily sweep (#181): vllm nightly f07ca0633 (index sha256:7678c1f0, amd64 ad8a31ae, built 12-08T07:08Z) adds
+# PR 72560 (SM120 split-K plans for the fused HC down+SiLU kernel, M = 5..48). PR 72130 is still open, so the overlay
+# stays. Read-only inspect (and pre-pull) before the A/B: CUDA gate, python path for the overlay mounts, the SM120 table,
+# and whether the image's qsa.py is the blob the overlay was cut against (ace69efc).
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: qwen4-35b-vllm-nightly-f07ca063-inspect
+  namespace: default
+spec:
+  ttlSecondsAfterFinished: 86400
+  backoffLimit: 1
+  template:
+    spec:
+      restartPolicy: Never
+      enableServiceLinks: false
+      automountServiceAccountToken: false
+      nodeSelector: { home-k8s/egpu: rtx5090 }
+      containers:
+        - name: inspect
+          image: docker.io/vllm/vllm-openai:nightly@sha256:7678c1f0bd1f042e0b9e8069dfa91005dc75c649e4352f540698aa0e4fc05f1d
+          command: ["/bin/sh", "-c"]
+          args:
+            - |
+              env | grep -E "^(CUDA_VERSION|NVIDIA_REQUIRE_CUDA)=" || true
+              python3 - <<'PY'
+              import hashlib, os, torch, vllm, transformers
+              print("torch", torch.__version__, "cuda", torch.version.cuda, "| vllm", vllm.__version__, "| transformers", transformers.__version__)
+              V = os.path.dirname(vllm.__file__); print("vllm dir", V)
+              for f in ["models/qwen4_exp/common/qsa.py", "models/qwen4_exp/nvidia/model.py"]:
+                  b = open(os.path.join(V, f), "rb").read()
+                  print(f, "git-blob", hashlib.sha1(b"blob %d\0" % len(b) + b).hexdigest())
+              s = open(os.path.join(V, "models/qwen4_exp/nvidia/ops/cute_dsl/hc_down_silu.py")).read()
+              print("SM120 split-K table present:", "SM120" in s, "| family(120) check:", "is_device_capability_family(120)" in s)
+              print("triton nvfp4 qsa:", os.path.exists(os.path.join(V, "models/qwen4_exp/nvidia/ops/qsa_nvfp4_triton.py")))
+              PY
+          resources:
+            requests: { cpu: 100m, memory: 256Mi }
+            limits: { memory: 2Gi }
