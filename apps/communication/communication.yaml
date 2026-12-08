@@ -509,6 +509,38 @@ spec:
           volumeMounts:
             - {name: toolchains, mountPath: /seed, subPath: nix}
             - {name: toolchains, mountPath: /seed-toolchains, subPath: toolchains}
+        # devenv for the devenv kind: installed once into the seeded store's
+        # default profile from the nixpkgs commit the communication repo's
+        # flake pins (substituted, not built); marker written last.
+        - name: nix-devenv
+          image: docker.io/nixos/nix:2.36.0@sha256:746280551ddc1c72177d1a597c05eacac86dfaa18d5d649bf86411278bcd5470
+          securityContext:
+            runAsUser: 0
+            runAsNonRoot: false
+            allowPrivilegeEscalation: false
+            capabilities: {drop: [ALL], add: [CHOWN, DAC_OVERRIDE, FOWNER]}
+          env:
+            - name: NIX_CONFIG
+              value: |-
+                build-users-group =
+                sandbox = false
+                substituters = https://cache.nixos.org
+                trusted-public-keys = cache.nixos.org-1:6NCHdD59X431o0gWypbMrAURkbJ16ZPMQFGspcDShjY=
+                require-sigs = true
+                experimental-features = nix-command flakes
+          command: ["sh", "-ec"]
+          args:
+            - |
+              if [ ! -e /nix/.communication-devenv ]; then
+                nix profile install --profile /nix/var/nix/profiles/default github:NixOS/nixpkgs/c555305170f8bdcc9d420912c04cdf3d6d61d08c#devenv
+                chown -R 10001:10001 /nix
+                touch /nix/.communication-devenv
+              fi
+          resources:
+            requests: {cpu: 10m, memory: 64Mi}
+            limits: {cpu: "2", memory: 2Gi}
+          volumeMounts:
+            - {name: toolchains, mountPath: /nix, subPath: nix}
       containers:
         - name: worker
           # No args: the image's ENTRYPOINT is /usr/local/bin/communication and
