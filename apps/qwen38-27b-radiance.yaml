@@ -56,7 +56,7 @@ data:
         max-model-len: 262144
         max-num-seqs: 4
         max-num-batched-tokens: 2048
-        kv-cache-dtype: i8
+        kv-cache-dtype: i6r          # 2026-12-08 trial: 2.5.0 unlocks i6r/i4r for this model (#771); was i8
         state-cache-dtype: f32
         num-speculative-tokens: auto   # DFlash2 drafter bundled in the .rad, depth 7, adaptive window
         draft-window: adaptive
