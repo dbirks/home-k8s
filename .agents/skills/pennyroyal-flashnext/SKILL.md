@@ -82,9 +82,9 @@ What is and is not the bottleneck:
   passed with ~0.07 GB to spare. Any raise needs ~1 GB more node MemAvailable at boot (stop another
   talos-210-73x pod) or a smaller `PENNY_HICACHE_SIZE_GB` (~10 for 8/40, costs host-L2 tokens), or
   `extra_buffer_lazy` (ratio 4, same 24 slots -> 6; unqualified on Flash-Next). Upstream: jpezzulli/sglang-rtxpro6000#5 (closed, by design);
-  Pennyroyal v3.1.4 (2026-10-29) still defaults to 4 / 24 with the same ratio. Do NOT use
-  `SGLANG_OPT_MAMBA_SKIP_DECODE_LOCK=1` to shave the ratio: sgl-project/sglang#43204 (engine dies on
-  "Can not alloc mamba cache").
+  Pennyroyal v3.1.4 (2026-10-29) still defaults to 4 / 24 with the same ratio. UPDATE 2026-12-08:
+  `SGLANG_OPT_MAMBA_SKIP_DECODE_LOCK=1` (ratio 4) is now LIVE on v3.2.0 (15 / 60) - sgl #43204 was fixed by #47680;
+  see the v3.2.0 section below.
 - **The GPU KV pool is.** 824,384 fp8 tokens is a recipe **cap** (`configure_max_total_tokens 824384`,
   overridable with `MAX_TOTAL_TOKENS`), not the memory limit. Boot leaves ~4.06 GB VRAM free after CUDA
   graphs, and upstream qualified `MAX_TOTAL_TOKENS=1000000`. fp8 costs ~12.4 KB/token (target 9.44 GB +
@@ -124,6 +124,37 @@ Applied 2026-10-26 (one restart): HiCache 8 to 12, lpm, contributor concurrency 
   every backup reads two tokens' worth and every host restore overwrites neighbours with stale scales:
   silent KV corruption. Quick quality probes only hit GPU-resident prefixes, so they would not catch it.
   Revisit only if upstream makes the HiCache host pool FP4-aware, or HiCache is disabled.
+
+## v3.2.0 upgrade and lever A/B (2026-12-08, 300 W, live traffic on the card)
+Image `ghcr.io/jpezzulli/sglang-rtxpro6000:v3.2.0@sha256:ed9014de1bed79554b58a1309557b68343340f0079a5f61354b31e7962457281`
+(index digest; pre-pulled with a `talosctl image pull --namespace cri` loop, 2 attempts). Both sed anchors
+(`--enable-metrics `, `--max-running-requests "$MAX_RUNNING_REQUESTS"`) are unchanged in 3.2; NIXL=off guard fine.
+Same CUDA 13.3 toolchain as 3.1.7 on driver 580.167.08: no smoke re-run needed.
+- **Host RAM: 3.2 needs ~2 GB more at boot.** HiCache 10 failed the 10 GiB-reserve check twice
+  (mamba host pool 2.18 GB vs 1.88 free; then QSA 0.46 GB vs -0.05 free). **HiCache is 8 now** (host KV
+  449,792 tokens / 5.99 GB). So raising HiCache (old lever 6) is off the table without freeing node RAM.
+- Load: weights 84 s (fastsafetensors; 3.1.7 ~175 s), ready ~3 min after container start.
+- `MAX_TOTAL_TOKENS` unset: auto pool **1,051,136** fp8 tokens (1,049,536 with 15 running), ~3.5 GB VRAM left
+  after graphs; no OOM under C12/C15 sweeps. (Upstream's 1,140,672 is at 24 slots, we hold 60.)
+- `SGLANG_OPT_MAMBA_SKIP_DECODE_LOCK=1`: ratio 5 -> 4, **15 running at 60 slots** (`effective_max_running_requests_per_dp` 15),
+  no "Can not alloc mamba cache" (sgl #43204 fixed by #47680). Collective prod concurrency 12 -> 15.
+- `--enable-int8-mamba-checkpoint`: **not usable** - 3.2 raises ValueError with `--enable-hierarchical-cache`
+  (host-offload path is not int8-aware). Only an option if HiCache is dropped.
+- `PENNY_MTP_POLICY`: tiered (default) = W8 at C1 and W4 at batch >= 2, so it equals fixed-w4 under load.
+  adaptive C8 585/585, C12 678/677 (steadiest, C1 decode ~220 tok/s); fixed-w4 C8 609/373, C12 703/656.
+  **Kept adaptive.**
+- Tool calls: issue #213 (a string argument containing a literal `</parameter>` is cut there by the
+  qwen3_coder parser) reproduces on BOTH 3.1.7 and 3.2.0 - pre-existing, not a 3.2 regression.
+
+conc_sweep.py (2000-token prompts, 512 out, aggregate tok/s; live traffic skews single waves):
+
+| config | C1 | C6 | C8 | C12 | C15 |
+|---|---|---|---|---|---|
+| v3.1.7, 12 running, cap 1.0M | 119 | 242 | - | 277 | - |
+| v3.2.0, HiCache 8, cap 1.0M | ~146 | 469 | 372 | 447 | - |
+| + auto KV pool | 153 | 512 | - | 686 | - |
+| + skip-decode-lock, 15 running | 106-150 | 508 | 409 | 638-676 | 611 |
+| + MTP adaptive (final) | 127 | - | 585 | 678 | - |
 
 ## Order of operations
 1. RadixArk download to HDD staging (`flashnext-radixark-download-*`), then retire that Job to `.hold`.
