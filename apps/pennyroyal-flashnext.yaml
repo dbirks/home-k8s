@@ -4,6 +4,10 @@
 # (apps/qwen38-27b-vllm.yaml) becomes primary again, scale it to 1 and this to 0 first, and swap the
 # Collective backend back.
 #
+# Upgrade 2026-12-08: v3.1.7 -> v3.2.0 (SM12x NVFP4 MoE runner, wide-verify + grouped QSA, fastsafetensors).
+#   Rollback = put back ghcr.io/jpezzulli/sglang-rtxpro6000:v3.1.7@sha256:135cd55bc1d399631c62365135338d8904cbf9734c1602b9787b90b19b847a8d
+#   (same args block; both sed anchors are byte-identical in 3.2). Results: pennyroyal-flashnext skill.
+#
 # Upgrade 2026-11-23: v2.5.3 -> v3.1.7. From:
 #   ghcr.io/jpezzulli/sglang-rtxpro6000:v2.5.3@sha256:81d4d3d19b21e30b895f57e3628a8dd82c02a52c17e6234f5f3ea7836fd31fb3
 # Rollback = put the v2.5.3 digest back AND restore the old sed-strip args block (2.5.3 has no NIXL env),
@@ -97,7 +101,7 @@ spec:
             - { name: nixl, mountPath: /nixl }
       containers:
         - name: sglang
-          image: ghcr.io/jpezzulli/sglang-rtxpro6000:v3.1.7@sha256:135cd55bc1d399631c62365135338d8904cbf9734c1602b9787b90b19b847a8d
+          image: ghcr.io/jpezzulli/sglang-rtxpro6000:v3.2.0@sha256:ed9014de1bed79554b58a1309557b68343340f0079a5f61354b31e7962457281
           # NO PROMPT DATA ON DISK (user requirement, ZDR #98). v3.1.7 supports this EXPLICITLY:
           # setting NIXL=off (below) makes the recipe drop the `--hicache-storage-backend nixl` /
           # `--hicache-storage-prefetch-policy timeout` / `--hicache-storage-backend-extra-config`
