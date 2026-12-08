@@ -1,6 +1,6 @@
 ---
 name: qwen38-27b-radiance
-description: Run StillDeadcode Radiance 2.4.1 on the bigly AMD worker's two Radeon AI PRO R9700s, one model per card - Qwen3.8-27B IQ6R-V4 (apps/qwen38-27b-radiance.yaml, Collective qwen3-8-27b) and Inkling 2 Mini IQ4R-V4 (apps/inkling2-mini-radiance.yaml, Collective inkling-2-mini), issue 175 - weight staging, config keys the pinned image actually accepts, pod security on Talos, P2P and PCIe facts, how to benchmark TP2 against one card, and host-RAM limits. Use when operating, tuning, benchmarking, upgrading or rolling back the AMD Radiance engine, or adding it to the LLM Collective.
+description: Run StillDeadcode Radiance 2.5.0 on the bigly AMD worker's two Radeon AI PRO R9700s, one model per card - Qwen3.8-27B IQ6R-V4 (apps/qwen38-27b-radiance.yaml, Collective qwen3-8-27b) and Inkling 2 Mini IQ4R-V4 (apps/inkling2-mini-radiance.yaml, Collective inkling-2-mini), issue 175 - weight staging, config keys the pinned image actually accepts, pod security on Talos, P2P and PCIe facts, how to benchmark TP2 against one card, and host-RAM limits. Use when operating, tuning, benchmarking, upgrading or rolling back the AMD Radiance engine, or adding it to the LLM Collective.
 ---
 
 # Radiance on bigly (2x R9700): Qwen3.8-27B on one card, Inkling 2 Mini on the other
@@ -15,7 +15,13 @@ description: Run StillDeadcode Radiance 2.4.1 on the bigly AMD worker's two Rade
   so the two loads never overlap.
 - No API key (cluster-internal; admin routes stay loopback-only without one).
 
-## Pins (verified 2026-12-01)
+## Pins
+- **Qwen runs `docker.io/stilldeadcode/radiance:2.5.0@sha256:8d34f9ae...` since 2026-12-08** (same pin as MedGemma on
+  the other card; 2.4.1 was amd64 `sha256:31011253...`). Skip 2.6.0 for now: no changelog, open R9700 regressions #900/#964.
+  2.4.1 -> 2.5.0 measured on the same card, same config (cold, 400 output tokens, reasoning none):
+  1 request 51-60 -> **63-65 tok/s**; 4 requests ~122 -> **211-215 tok/s aggregate**; load 16.9 s; needles 5/5 at
+  233,495 tokens; tool calls OK. Rollback = the 2.4.1 digest (and `kv-cache-dtype: i8`, see KV below).
+- (verified 2026-12-01, 2.4.1 era:)
 - Image `docker.io/stilldeadcode/radiance:2.4.1`: index `sha256:35eeee19...`, amd64 manifest `sha256:31011253...`.
   Check with the registry API (no skopeo here):
   ```bash
@@ -76,7 +82,12 @@ Measured on bigly; cold prompts, 256 output tokens.
 A lone card does not care about the x4 slot. `tp-attn-split: rows` is refused for this model.
 
 ### KV per card
-i8 is the only KV dtype for this model: i6r, i4r and fp8 are refused at load, even though `--check` passes them.
+**Live: `kv-cache-dtype: i6r` (2026-12-08, needs Radiance >= 2.5.0, #771).** Same 9.37 GiB KV budget now backs 34% of
+the 4 x 262,144 worst case (1.3 full sessions, ~356K tokens) instead of 25% (1.0 session, ~262K) at i8: +35%.
+Checked: 12/12 short math/fact/code set (reasoning low), needles 5/5 at 233,495 tokens (cold 180 s), decode
+unchanged (1 request 65 tok/s, 4 requests 211 aggregate). i4r was not tried (would grow the pool more; needs its own
+quality check). Under 2.4.1, i8 was the only KV dtype: i6r, i4r and fp8 were refused at load even though `--check` passed them.
+Numbers below are the 2.4.1 / i8 measurements.
 Measured tokens per card:
 - base: 223K
 - vision tower in RAM: +36K
