@@ -1,0 +1,60 @@
+# Pennyroyal (Qwen3.8-Flash-Next) — OFFLINE / EMERGENCY DIRECT ACCESS
+#
+# Why: the normal path to this engine is the LLM Collective contributor
+# (apps/llm-collective-contributor.yaml -> http://pennyroyal-flashnext.default.svc.cluster.local:8001),
+# which needs the gateway, the collective's egress and this node's internet. When any of that is down we
+# still want the primary coding model, so expose the engine on the LAN and on the tailnet, no auth
+# (SGLang serves without an API key; auth stays at the Collective for the normal path).
+#
+# Two doors, one Deployment (the engine itself is apps/pennyroyal-flashnext.yaml):
+#   1. LAN LoadBalancer 10.0.0.204:8001  — works with the internet fully DOWN. Fixed MetalLB IP on
+#      main-pool (10.0.0.200-205; .200/.201 ingress-nginx, .202 pihole, .203 frigate WebRTC, .205 free)
+#      so it does NOT depend on the DHCP-drifting node IP. externalTrafficPolicy: Local keeps it on the
+#      one node that actually has the GPU.
+#   2. Tailnet Ingress pennyroyal.beluga-wyvern.ts.net — for when you are off-site (or only the
+#      collective is broken). Needs internet, so it is NOT the disaster door.
+#
+# Serve name is `pennyroyal` (hard-coded by the upstream recipe as --served-model-name), NOT the
+# Collective alias `qwen3-8-flash-next`. Context 524,288, vision on, no API key.
+#
+# Verify after Flux syncs:
+#   curl -s http://10.0.0.204:8001/v1/models
+#   curl -s https://pennyroyal.beluga-wyvern.ts.net/v1/models
+# Pi side: providers `home-lan` / `home-tailnet` in ~/.pi/agent/models.json (see the
+# pennyroyal-flashnext skill).
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: pennyroyal-direct
+  namespace: default
+  annotations:
+    metallb.io/loadBalancerIPs: 10.0.0.204
+spec:
+  type: LoadBalancer
+  selector: { app: pennyroyal-flashnext }
+  externalTrafficPolicy: Local
+  ports:
+    - { name: http, port: 8001, targetPort: 8001 }
+---
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: pennyroyal-ts
+  namespace: default
+spec:
+  ingressClassName: tailscale
+  tls:
+    - hosts:
+        - pennyroyal
+  rules:
+    - host: pennyroyal
+      http:
+        paths:
+          - path: /
+            pathType: Prefix
+            backend:
+              service:
+                name: pennyroyal-flashnext
+                port:
+                  number: 8001
