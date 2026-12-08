@@ -9,6 +9,16 @@
 # HAMi gpumem only limits CUDA, so 2000 here is accounting, not enforcement (see lfm3-omni / qwen3-asr notes).
 #
 # NOT on the LLM Collective and replaces nothing. ClusterIP only, no auth (same stance as qwen3-asr-crisp).
+#
+# MEASURED 2026-12-08 vs qwen3-asr-crisp (same clips, scratch nemo_ab.py; skill nemotron-asr):
+#   word-sim, 122 s TTS clip       raw 0.978 vs 0.935; numbers/units removed 0.975 vs 0.984 (crisp writes "24 GB",
+#                                  Nemotron "twenty four gigabyte" = the reference text; Nemotron mishears "Radeon")
+#   latency 122 s / 30 s / 1.4 s   13.5 s (RTF 0.11) / 3.37 s / 0.19 s   vs   10.1 s / 2.91 s / 0.16 s
+#   4x / 8x parallel 30 s clips    13.5 s / 27.0 s wall (serialized)      vs   12.8 s / 25.0 s (serialized)
+#   formats                        wav/mp3 ok; webm and m4a -> 422        vs   all ok
+#   VRAM                           ~0.9 GiB (card 5.3 of 8 GiB with crisp at 4.3)
+# Verdict: no win over crisp on this card (batching, its big advantage, is broken on Vulkan/Pascal); kept
+# running only as a cheap side-by-side. Park = replicas 0.
 # Remove: delete this file (the PVC lives in apps/nemotron-asr-models-pvc.yaml).
 ---
 apiVersion: apps/v1
@@ -62,25 +72,40 @@ spec:
       containers:
         - name: nemo-speech
           image: ghcr.io/ggml-org/llama.cpp:server-vulkan-b12030@sha256:dfb1ba32020a962b4aba4eab5de587907b044daff0d043b3652e15ca3b8895a1
-          # Trial wrapper: if serve dies, keep the container up (sleep) so variants can be tried with kubectl exec
-          # instead of a commit per attempt. 2026-12-08: with default batching, Vulkan0 on the GTX 1070 aborted at
-          # warmup in ggml-cpu mul_mat (GGML_ASSERT ne1 == ne11) from CacheAwareEncoder::EncoderBatcher.
-          command: ["/bin/bash", "-c"]
+          command: ["/data/nemo-speech-0.3.1-linux-x86_64-vulkan/bin/nemo-speech"]
           args:
-            - |
-              /data/nemo-speech-0.3.1-linux-x86_64-vulkan/bin/nemo-speech serve \
-                --asr-model /data/nemotron-3.5-asr-streaming-0.6b.q8_0.gguf \
-                --device vulkan:0 --host 0.0.0.0 --port 8080 --threads 8 --no-ui --access-log \
-                $NEMO_EXTRA_ARGS
-              echo "[trial] nemo-speech exited rc=$?; sleeping for debugging" >&2
-              exec sleep infinity
+            - serve
+            - --asr-model
+            - /data/nemotron-3.5-asr-streaming-0.6b.q8_0.gguf
+            - --device
+            - vulkan:0
+            - --host
+            - 0.0.0.0
+            - --port
+            - "8080"
+            - --threads
+            - "8"
+            - --no-ui
+            - --access-log
+            # REQUIRED on this card: the batched encoder (default for serve) aborts at warmup on Vulkan0/Pascal
+            # (GGML_ASSERT ne1 == ne11 in ggml-cpu mul_mat from CacheAwareEncoder::EncoderBatcher; also with
+            # max_batch_size=4). CPU batching works. Without batching requests run one at a time.
+            - --asr.batching.enabled=false
           env:
             - { name: LD_LIBRARY_PATH, value: /data/nemo-speech-0.3.1-linux-x86_64-vulkan/lib }
-            - { name: NEMO_EXTRA_ARGS, value: "--asr.batching.enabled=false" }
             - { name: NVIDIA_DRIVER_CAPABILITIES, value: "all" }          # graphics = the Vulkan ICD
             - { name: VK_ICD_FILENAMES, value: /etc/vulkan/icd.d/nvidia_icd.json }
           ports:
             - { name: http, containerPort: 8080 }
+          startupProbe:
+            httpGet: { path: /ready, port: http }
+            periodSeconds: 10
+            failureThreshold: 60
+          livenessProbe:
+            httpGet: { path: /health, port: http }
+            periodSeconds: 30
+            timeoutSeconds: 10
+            failureThreshold: 4
           readinessProbe:
             httpGet: { path: /ready, port: http }
             periodSeconds: 15
