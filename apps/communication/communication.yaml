@@ -381,6 +381,22 @@ spec:
     requests:
       storage: 100Mi
 ---
+# Node toolchain volume (ADR-0093): the single-user Nix store (subPath nix,
+# mounted at /nix) and the mise data/cache tree (subPath toolchains, mounted at
+# /toolchains). One per node; the worker prepares chat environments into it and
+# chat pods mount it read-only. Seeded once by the nix-seed init container.
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: communication-toolchains
+  namespace: default
+spec:
+  accessModes: [ReadWriteOnce]
+  storageClassName: local-path
+  resources:
+    requests:
+      storage: 40Gi
+---
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -464,6 +480,35 @@ spec:
           volumeMounts:
             - {name: claude-credentials-src, mountPath: /claude-src, readOnly: true}
             - {name: claude-config, mountPath: /claude-config}
+        # ADR-0093: seed the node toolchain volume from the nixos/nix image once
+        # (marker written last, so a cut-short seed is redone). Root only for
+        # the chown to uid 10001; capabilities trimmed to what the copy needs.
+        - name: nix-seed
+          image: docker.io/nixos/nix:2.36.0@sha256:746280551ddc1c72177d1a597c05eacac86dfaa18d5d649bf86411278bcd5470
+          securityContext:
+            runAsUser: 0
+            runAsNonRoot: false
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: {drop: [ALL], add: [CHOWN, DAC_OVERRIDE, FOWNER]}
+          command: ["sh", "-ec"]
+          args:
+            - |
+              if [ ! -e /seed/.communication-seeded ]; then
+                cp -a /nix/. /seed/
+                chown -R 10001:10001 /seed
+                touch /seed/.communication-seeded
+              fi
+              mkdir -p /seed/var/nix/gcroots/per-user/10001
+              chown 10001:10001 /seed/var/nix/gcroots/per-user/10001
+              mkdir -p /seed-toolchains/mise /seed-toolchains/mise-cache
+              chown 10001:10001 /seed-toolchains/mise /seed-toolchains/mise-cache
+          resources:
+            requests: {cpu: 10m, memory: 32Mi}
+            limits: {cpu: "1", memory: 1Gi}
+          volumeMounts:
+            - {name: toolchains, mountPath: /seed, subPath: nix}
+            - {name: toolchains, mountPath: /seed-toolchains, subPath: toolchains}
       containers:
         - name: worker
           # No args: the image's ENTRYPOINT is /usr/local/bin/communication and
@@ -519,6 +564,20 @@ spec:
             # for Codex, GitHub for templates that push and open draft PRs. Pi's Collective host is
             # added by the worker from COMMUNICATION_PI_BASE_URL.
             - {name: COMMUNICATION_AGENT_EGRESS_ALLOW, value: "api.anthropic.com,chatgpt.com,api.openai.com,auth.openai.com,github.com,api.github.com"}
+            # ADR-0093 §5: single-user Nix, no daemon; nono isolates the step, so
+            # Nix's own sandbox is off. Substitute from cache.nixos.org only, signed.
+            - name: NIX_CONFIG
+              value: |-
+                build-users-group =
+                sandbox = false
+                sandbox-fallback = false
+                substituters = https://cache.nixos.org
+                trusted-public-keys = cache.nixos.org-1:6NCHdD59X431o0gWypbMrAURkbJ16ZPMQFGspcDShjY=
+                require-sigs = true
+                accept-flake-config = false
+                experimental-features = nix-command flakes
+            - {name: COMMUNICATION_NIX_BIN, value: /nix/var/nix/profiles/default/bin/nix}
+            - {name: COMMUNICATION_TOOLCHAINS_PVC, value: communication-toolchains}
           volumeMounts:
             - {name: workspaces, mountPath: /workspaces}
             - {name: repos, mountPath: /repos}
@@ -534,6 +593,8 @@ spec:
             - {name: claude-token, mountPath: /run/claude-token, readOnly: true}
             - {name: pi-key, mountPath: /run/pi-key, readOnly: true}
             - {name: codex-home, mountPath: /harness/codex}
+            - {name: toolchains, mountPath: /nix, subPath: nix}
+            - {name: toolchains, mountPath: /toolchains, subPath: toolchains}
           resources:
             requests: {cpu: 250m, memory: 512Mi}
             limits: {memory: 4Gi}
@@ -572,6 +633,8 @@ spec:
             defaultMode: 0440
         - name: codex-home
           persistentVolumeClaim: {claimName: communication-codex-home}
+        - name: toolchains
+          persistentVolumeClaim: {claimName: communication-toolchains}
         - name: pi-key
           secret:
             secretName: communication-worker-secrets
