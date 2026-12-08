@@ -13,18 +13,6 @@
 # this Job never prunes the weights. LFS sha256 from the HF API; the small files were hashed from the pinned
 # revision, 2026-10-22.
 ---
-apiVersion: v1
-kind: PersistentVolumeClaim
-metadata:
-  name: qwen38-27b-models-hdd
-  namespace: default
-spec:
-  accessModes: ["ReadWriteOnce"]
-  storageClassName: local-path-hdd
-  resources:
-    requests:
-      storage: 40Gi
----
 apiVersion: batch/v1
 kind: Job
 metadata:

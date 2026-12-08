@@ -10,18 +10,6 @@
 #
 # SPACE: /var (NVMe) had ~239 GB free on 2026-11-05; this needs ~58 GB. local-path does not enforce the size.
 ---
-apiVersion: v1
-kind: PersistentVolumeClaim
-metadata:
-  name: ripple-65b-models-ssd
-  namespace: default
-spec:
-  accessModes: ["ReadWriteOnce"]
-  storageClassName: local-path
-  resources:
-    requests:
-      storage: 70Gi
----
 apiVersion: batch/v1
 kind: Job
 metadata:

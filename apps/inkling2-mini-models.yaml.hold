@@ -14,18 +14,6 @@
 # Standalone PVC so retiring this Job never prunes the weights. LFS sha256 from the HF API; the small files
 # were hashed from the pinned revision, 2026-11-21.
 ---
-apiVersion: v1
-kind: PersistentVolumeClaim
-metadata:
-  name: inkling2-mini-models-hdd
-  namespace: default
-spec:
-  accessModes: ["ReadWriteOnce"]
-  storageClassName: local-path-hdd
-  resources:
-    requests:
-      storage: 30Gi             # 20.2 GB + slack; local-path does not enforce it
----
 apiVersion: batch/v1
 kind: Job
 metadata:

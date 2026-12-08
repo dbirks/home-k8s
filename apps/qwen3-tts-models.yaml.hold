@@ -8,18 +8,6 @@
 # ~4.5GB per model loads in well under a minute from the HDD. Standalone PVC (incident lesson):
 # retiring this Job must never prune the weights. CPU-only, holds no GPU.
 ---
-apiVersion: v1
-kind: PersistentVolumeClaim
-metadata:
-  name: qwen3-tts-models-hdd
-  namespace: default
-spec:
-  accessModes: ["ReadWriteOnce"]
-  storageClassName: local-path-hdd
-  resources:
-    requests:
-      storage: 30Gi
----
 apiVersion: batch/v1
 kind: Job
 metadata:

@@ -10,18 +10,6 @@
 # as the v2 Job: temp dir -> checksum -> rename, and skip once the marker exists (Flux re-creates the
 # Job after its TTL).
 ---
-apiVersion: v1
-kind: PersistentVolumeClaim
-metadata:
-  name: qwen38-ninfer-model-v3
-  namespace: default
-spec:
-  accessModes: ["ReadWriteOnce"]
-  storageClassName: local-path
-  resources:
-    requests:
-      storage: 30Gi
----
 apiVersion: batch/v1
 kind: Job
 metadata:
