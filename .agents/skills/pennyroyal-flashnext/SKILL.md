@@ -138,6 +138,12 @@ Same CUDA 13.3 toolchain as 3.1.7 on driver 580.167.08: no smoke re-run needed.
   Re-try only after freeing node RAM (move memory-heavy pods off talos-210-73x) - then step 10 -> 13 and re-check.
 - **Final-config soak, 2026-12-08 03:34-03:41 (6.5 min, real Collective traffic, 30 s samples):** 0 restarts,
   Ready throughout, 0 error/traceback/OOM log lines; up to 3 running / 3 queued, gen 185-547 tok/s, KV usage <= 0.32.
+- **Soak honesty note:** the per-step windows on 2026-12-08 were ~7 min commit-to-commit (02:40 3.2.0, 03:00 auto-KV,
+  03:07 skip-decode-lock, 03:15 adaptive, 03:22 fixed-w4, 03:27 keep adaptive), of which ~3 min was boot, so each
+  intermediate config served real traffic ~3-4 min, not 5+. The kept levers are cumulative, and the final pod (all of
+  them, started 08:29:54Z) ran 12+ min with 0 restarts; its only error-matching log lines are the known boot warnings
+  (context_length 524288 > derived 262144, mrope rope_parameters keys) present on 3.1.7 too. If a lever is ever suspected,
+  re-soak it in isolation for 10+ min.
 - Load: weights 84 s (fastsafetensors; 3.1.7 ~175 s), ready ~3 min after container start.
 - `MAX_TOTAL_TOKENS` unset: auto pool **1,051,136** fp8 tokens (1,049,536 with 15 running), ~3.5 GB VRAM left
   after graphs; no OOM under C12/C15 sweeps. (Upstream's 1,140,672 is at 24 slots, we hold 60.)
