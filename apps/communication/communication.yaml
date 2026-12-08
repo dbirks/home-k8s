@@ -545,7 +545,7 @@ spec:
         - name: worker
           # No args: the image's ENTRYPOINT is /usr/local/bin/communication and
           # its CMD is already ["worker"].
-          image: ghcr.io/dbirks/communication-worker:main@sha256:98d38f098d5050e5f760ac3724c41df0efd3eaec684aa2da6ef640a2e6aaab1a # {"$imagepolicy": "flux-system:communication-worker"}
+          image: ghcr.io/dbirks/communication-worker:main@sha256:ecc2236af912fa8f7463cd61545e725e7d63077ee6c220a7eb44691272c6ba53 # {"$imagepolicy": "flux-system:communication-worker"}
           securityContext:
             allowPrivilegeEscalation: false
             capabilities: {drop: [ALL]}
