@@ -133,6 +133,11 @@ Same CUDA 13.3 toolchain as 3.1.7 on driver 580.167.08: no smoke re-run needed.
 - **Host RAM: 3.2 needs ~2 GB more at boot.** HiCache 10 failed the 10 GiB-reserve check twice
   (mamba host pool 2.18 GB vs 1.88 free; then QSA 0.46 GB vs -0.05 free). **HiCache is 8 now** (host KV
   449,792 tokens / 5.99 GB). So raising HiCache (old lever 6) is off the table without freeing node RAM.
+- **Lever 6 (bigger HiCache) result, 2026-12-08: ROLLED BACK.** Tried in effect: 3.2 at HiCache 10 (the floor of the
+  13-16 GB ask) failed the boot host-reserve check twice, so anything larger cannot boot either; reverted to 8.
+  Re-try only after freeing node RAM (move memory-heavy pods off talos-210-73x) - then step 10 -> 13 and re-check.
+- **Final-config soak, 2026-12-08 03:34-03:41 (6.5 min, real Collective traffic, 30 s samples):** 0 restarts,
+  Ready throughout, 0 error/traceback/OOM log lines; up to 3 running / 3 queued, gen 185-547 tok/s, KV usage <= 0.32.
 - Load: weights 84 s (fastsafetensors; 3.1.7 ~175 s), ready ~3 min after container start.
 - `MAX_TOTAL_TOKENS` unset: auto pool **1,051,136** fp8 tokens (1,049,536 with 15 running), ~3.5 GB VRAM left
   after graphs; no OOM under C12/C15 sweeps. (Upstream's 1,140,672 is at 24 slots, we hold 60.)
