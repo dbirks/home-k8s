@@ -147,8 +147,11 @@ spec:
             # #178: online rowwise FP8 automatic eligibility; restore explicit false to roll back.
             - { name: SGLANG_MM_PREPROCESS_DEVICE, value: cpu }
             - { name: SGLANG_FORWARD_UNKNOWN_TOOLS, value: "true" }
-            - { name: MAX_RUNNING_REQUESTS, value: "12" }              # 2026-12-02 (#178): C12 push after RAM upgrade (was 6/24 = effective 4)
-            - { name: MAX_MAMBA_CACHE_SIZE, value: "60" }              # caps running requests at this // 5 (extra_buffer + overlap): 60 // 5 = 12
+            - { name: MAX_RUNNING_REQUESTS, value: "15" }              # 2026-12-08: 15 with SKIP_DECODE_LOCK (ratio 5->4, 60//4); was 12 (2026-12-02 #178), 6/24 = effective 4 before
+            # 2026-12-08: sgl #43204 ("Can not alloc mamba cache") was fixed by #47680; 3.2 drops the base ratio 3->2 under this flag.
+            # Rollback = delete this line and set MAX_RUNNING_REQUESTS back to 12.
+            - { name: SGLANG_OPT_MAMBA_SKIP_DECODE_LOCK, value: "1" }
+            - { name: MAX_MAMBA_CACHE_SIZE, value: "60" }              # caps running requests at this // ratio (extra_buffer + overlap = 5, 4 with SKIP_DECODE_LOCK): 60 // 4 = 15
             # 2026-10-26: 1,000,000 fp8 tokens (explicit cap; v3.1.7 recipe sizes the pool automatically
             # from free memory when this is unset — keep the explicit cap anyway: boot left ~4 GB VRAM free
             # after graphs at the v2.5.3 cap of 824,384, upstream qualified 1,000,000). The quality-neutral
