@@ -1,0 +1,23 @@
+apiVersion: v1
+kind: Secret
+metadata:
+    name: communication-agents-ghcr-pull
+    namespace: communication-agents
+type: kubernetes.io/dockerconfigjson
+data:
+    .dockerconfigjson: ENC[AES256_GCM,data:BRUMO99d8JB53HBOQDWg/Rpy/mxJZqqczCVAJSjcY0gdn4LKCBnOUD/hWR1cKlHuJthTd6SUa8GOE+r7TzjpDTatyDC7D/x2h/bqA6Xld6qqgg4Gpp+aFg+3eWAHYFRtL4Pl1jp+vJWic7DGhm05P2VgxfGaSuWlYfZIYDAzZj4RygddJvI01k4as7sGZ0iAMcOB5HSN4GTpspQGyzlYfhPCvcCjK9b+QOqNjWlLQbsAIedNBpYdfYfNXI+lBv7Uu5UgWXLJ9PUwSK7avsdMTZbcNiZGoVWhlF4XTzHOqwyX5vUq,iv:6Vs5bIZYv9BMeIYgsgB/z29BEQFTW9jQvzSgKYbtMmw=,tag:d/YQ+F+ZRu0xAusZXbdq0A==,type:str]
+sops:
+    age:
+        - enc: |
+            -----BEGIN AGE ENCRYPTED FILE-----
+            YWdlLWVuY3J5cHRpb24ub3JnL3YxCi0+IFgyNTUxOSBSL3dnZ25QbEpxTXoyL3dO
+            ZnRCZ1JFNzdaaUZtbDRDVTljeFJ5U21tUkZJCmtEbTFuTmFTdXlkU0MrZTErcVhm
+            Wm1uNFd3VXFhKzJjVmdBbU95SkNmWTQKLS0tIEVQQ2d5NzFYeTBrQTR3V1RkRzZG
+            aVhNbEExb2krc05EYmlRWXpJQy94ejgK8aLF7TZArylj781fYtEEiZwipTRfkdId
+            6w4eY1txKk5h7mb5gC+yChDOYVq/5DEplrxKdUZJpsmKIu5uUrtPMw==
+            -----END AGE ENCRYPTED FILE-----
+          recipient: age17wuzt6mcky73hyllpkwsegs7ryqph6ygc2q3esqhzsu8rfpgtyyqm3zr49
+    encrypted_regex: ^(data|stringData)$
+    lastmodified: "2026-12-08T10:47:12Z"
+    mac: ENC[AES256_GCM,data:EyC6GkK3cRKWSFbaN8oUV0v4S6unU8qD7KzjSqHvn8ip1IWNJb3O6Nz9mXBCxIK0VT4+O+GNmrEI1giVLU05r2jxgvr76bTfv43SlkLzmecmKr0YIlm6EOZjv0OEsW/ehc+wKMfSCbN79I1EcOyFDszdZzccAVNGTXsjUlIZVcI=,iv:ZLN4Z1IDx7zLrEvG7AesZxDmjnfbmvnycaTeFXY4fO4=,tag:IvD0jOCjVubWWNZ8mWoVcw==,type:str]
+    version: 3.13.3

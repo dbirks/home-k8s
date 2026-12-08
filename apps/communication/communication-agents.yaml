@@ -1,0 +1,165 @@
+# ── chat agent pods (ADR-0082 kubernetes launcher, ADR-0092 one pod per chat) ──
+# The worker (namespace default) creates one pod per chat here. Each pod
+# mounts only its own chat's subtrees of the worker's /workspaces and /repos,
+# plus the node toolchain volume read-only (ADR-0093). The worker's volumes are
+# local-path PVCs in default, which pods in this namespace cannot mount, so the
+# same node directories are re-exposed here as `local` PVs pinned to the
+# worker's node, each pre-bound to exactly one claim (claimRef) so nothing
+# else can take them. Reclaim policy Retain: deleting a claim here must never
+# delete the worker's data.
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: communication-agents
+  labels:
+    pod-security.kubernetes.io/enforce: restricted
+    pod-security.kubernetes.io/warn: restricted
+---
+# Agent pods run under the namespace's default ServiceAccount with no token
+# mounted; the account exists only to carry the image pull secret.
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: default
+  namespace: communication-agents
+automountServiceAccountToken: false
+imagePullSecrets:
+  - name: communication-agents-ghcr-pull
+---
+apiVersion: v1
+kind: PersistentVolume
+metadata:
+  name: communication-agents-workspaces
+spec:
+  capacity: {storage: 20Gi}
+  accessModes: [ReadWriteOnce]
+  persistentVolumeReclaimPolicy: Retain
+  storageClassName: ""
+  claimRef: {namespace: communication-agents, name: communication-workspaces}
+  local:
+    path: /var/lib/local-path-provisioner/pvc-c52fd875-bc2e-4062-9a7c-b2bc75ff5bf0_default_communication-workspaces-v2
+  nodeAffinity:
+    required:
+      nodeSelectorTerms:
+        - matchExpressions:
+            - {key: kubernetes.io/hostname, operator: In, values: [talos-210-73x]}
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: communication-workspaces
+  namespace: communication-agents
+spec:
+  accessModes: [ReadWriteOnce]
+  storageClassName: ""
+  volumeName: communication-agents-workspaces
+  resources:
+    requests: {storage: 20Gi}
+---
+apiVersion: v1
+kind: PersistentVolume
+metadata:
+  name: communication-agents-repos
+spec:
+  capacity: {storage: 10Gi}
+  accessModes: [ReadWriteOnce]
+  persistentVolumeReclaimPolicy: Retain
+  storageClassName: ""
+  claimRef: {namespace: communication-agents, name: communication-repos}
+  local:
+    path: /var/lib/local-path-provisioner/pvc-87e34e14-fd7e-4bdc-b0ea-b4f66fe50861_default_communication-repos-v2
+  nodeAffinity:
+    required:
+      nodeSelectorTerms:
+        - matchExpressions:
+            - {key: kubernetes.io/hostname, operator: In, values: [talos-210-73x]}
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: communication-repos
+  namespace: communication-agents
+spec:
+  accessModes: [ReadWriteOnce]
+  storageClassName: ""
+  volumeName: communication-agents-repos
+  resources:
+    requests: {storage: 10Gi}
+---
+apiVersion: v1
+kind: PersistentVolume
+metadata:
+  name: communication-agents-toolchains
+spec:
+  capacity: {storage: 40Gi}
+  accessModes: [ReadWriteOnce]
+  persistentVolumeReclaimPolicy: Retain
+  storageClassName: ""
+  claimRef: {namespace: communication-agents, name: communication-toolchains}
+  local:
+    path: /var/lib/local-path-provisioner/pvc-f84b57eb-b494-4d8b-a6fb-fa69f6cd6300_default_communication-toolchains
+  nodeAffinity:
+    required:
+      nodeSelectorTerms:
+        - matchExpressions:
+            - {key: kubernetes.io/hostname, operator: In, values: [talos-210-73x]}
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: communication-toolchains
+  namespace: communication-agents
+spec:
+  accessModes: [ReadWriteOnce]
+  storageClassName: ""
+  volumeName: communication-agents-toolchains
+  resources:
+    requests: {storage: 40Gi}
+---
+# The worker's own identity (namespace default). Its token is mounted only
+# into the worker container; agent processes never run there under the
+# kubernetes launcher.
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: communication-worker
+  namespace: default
+---
+# Mirrors the chart's Role (deploy/helm/communication/templates/rbac.yaml in
+# the communication repo): pods and their exec/log, the per-pod Secrets
+# (patch adopts each by ownerReference), events for scheduling failures.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: communication-worker
+  namespace: communication-agents
+rules:
+  - apiGroups: [""]
+    resources: ["pods"]
+    verbs: ["create", "get", "list", "watch", "delete"]
+  - apiGroups: [""]
+    resources: ["pods/exec"]
+    verbs: ["create"]
+  - apiGroups: [""]
+    resources: ["pods/log"]
+    verbs: ["get"]
+  - apiGroups: [""]
+    resources: ["secrets"]
+    verbs: ["create", "get", "patch", "delete"]
+  - apiGroups: [""]
+    resources: ["events"]
+    verbs: ["list"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: communication-worker
+  namespace: communication-agents
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: communication-worker
+subjects:
+  - kind: ServiceAccount
+    name: communication-worker
+    namespace: default
