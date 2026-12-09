@@ -171,7 +171,7 @@ metadata:
   name: qwen4-gizlang
   namespace: default
 spec:
-  replicas: 0   # TRIAL, parked until the A/B: set 1 together with qwen4-35b-vllm replicas 0 (whole card)
+  replicas: 1   # A/B 2026-12-09 vs run G (qwen4-35b-vllm at 0). Rollback: this 0, qwen4-35b-vllm 1
   strategy: { type: Recreate }
   selector:
     matchLabels: { app: qwen4-gizlang }
