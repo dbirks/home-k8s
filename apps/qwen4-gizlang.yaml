@@ -250,7 +250,7 @@ spec:
             - { name: dshm, mountPath: /dev/shm }
       volumes:
         - name: data
-          persistentVolumeClaim: { claimName: qwen4-gizlang, readOnly: true }
+          persistentVolumeClaim: { claimName: qwen4-gizlang }   # ro is enforced per mount (/data readOnly); a source-level ro made the whole PV ro
         - name: scripts
           configMap: { name: qwen4-gizlang-jail }
         - name: data-rw
