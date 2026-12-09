@@ -186,6 +186,12 @@ spec:
       enableServiceLinks: false
       terminationGracePeriodSeconds: 30
       initContainers:
+        # gizlang's HOME cache (repacked vision weights ~0.85 GB + CUDA JIT + tuned kernels, measured 12-09) outgrew a 1Gi
+        # emptyDir and a cold start spends minutes tuning 104 kernels, so it persists in ONE writable PVC subdirectory.
+        - name: prep-cache
+          image: docker.io/library/debian:bookworm-slim@sha256:e67eeead736ff7bbe258ef088bff683635c561b1fcfefad0806c1df4ab49ce0e
+          command: ["sh", "-c", "mkdir -p /data/cache-home && chown 1000:1000 /data/cache-home"]
+          volumeMounts: [{ name: data-rw, mountPath: /data }]
         - name: jail
           image: docker.io/nicolaka/netshoot:v0.14@sha256:7f08c4aff13ff61a35d30e30c5c1ea8396eac6ab4ce19fd02d5a4b3b5d0d09a2
           command: ["sh", "/scripts/jail.sh", "serve"]
@@ -230,7 +236,7 @@ spec:
           startupProbe:
             tcpSocket: { port: http }
             periodSeconds: 10
-            failureThreshold: 90
+            failureThreshold: 540   # cold start = weight read + kernel tuning (104 kernels, first boot 12-09 ~15 min)
           readinessProbe:
             tcpSocket: { port: http }
             periodSeconds: 10
@@ -239,7 +245,7 @@ spec:
             requests: { cpu: "2", memory: 16Gi }
           volumeMounts:
             - { name: data, mountPath: /data, readOnly: true }
-            - { name: home, mountPath: /tmp/home }
+            - { name: data-rw, mountPath: /tmp/home, subPath: cache-home }   # the ONLY writable path on the PVC
             - { name: tmp, mountPath: /tmp }
             - { name: dshm, mountPath: /dev/shm }
       volumes:
@@ -247,8 +253,8 @@ spec:
           persistentVolumeClaim: { claimName: qwen4-gizlang, readOnly: true }
         - name: scripts
           configMap: { name: qwen4-gizlang-jail }
-        - name: home
-          emptyDir: { sizeLimit: 1Gi }
+        - name: data-rw
+          persistentVolumeClaim: { claimName: qwen4-gizlang }
         - name: tmp
           emptyDir: { sizeLimit: 4Gi }
         - name: dshm
