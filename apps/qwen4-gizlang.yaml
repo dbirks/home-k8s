@@ -171,7 +171,7 @@ metadata:
   name: qwen4-gizlang
   namespace: default
 spec:
-  replicas: 1   # A/B 2026-12-09 vs run G (qwen4-35b-vllm at 0). Rollback: this 0, qwen4-35b-vllm 1
+  replicas: 0   # PARKED after the 12-09 A/B: C1 ~2x run G, C6 +3..26%, 6x32K +9%, 453,824 tok/slot, 0 egress. Revive: this 1 + qwen4-35b-vllm 0
   strategy: { type: Recreate }
   selector:
     matchLabels: { app: qwen4-gizlang }

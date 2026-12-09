@@ -30,7 +30,7 @@ metadata:
   namespace: default
   labels: { app.kubernetes.io/name: qwen4-35b-vllm }
 spec:
-  replicas: 0                                    # A/B 2026-12-09: Gizlang trial (apps/qwen4-gizlang.yaml) holds the card; set back to 1 (run G) to roll back
+  replicas: 1                                    # LIVE: RUN G. Gizlang A/B 2026-12-09 (apps/qwen4-gizlang.yaml) rolled back, see #181
   strategy: { type: Recreate }                   # one 5090; never surge a second copy
   selector:
     matchLabels: { app.kubernetes.io/name: qwen4-35b-vllm }
