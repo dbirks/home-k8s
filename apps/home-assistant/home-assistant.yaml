@@ -142,7 +142,7 @@ spec:
           resources:
             requests:
               cpu: 250m
-              memory: 512Mi
+              memory: 64Mi   # main node: Pennyroyal's Guaranteed 76Gi leaves ~117Mi of REQUEST room (real free RAM ~14Gi, 12-09)
             limits:
               memory: 2Gi
           startupProbe:

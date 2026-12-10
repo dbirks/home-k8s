@@ -1,0 +1,311 @@
+# OpenThread Border Router (OTBR) on the SONOFF Dongle Plus MG24 — issue #185, section 3.
+#
+# PARKED AT replicas: 0 — ENABLE AFTER THE PROBE CONFIRMS OPENTHREAD RCP FIRMWARE.
+# The dongle's current firmware is unknown (almost certainly SONOFF's factory Zigbee/EZSP NCP,
+# which speaks a different protocol than OTBR wants). Run apps/home-assistant/thread-radio-probe.yaml
+# first; only flip replicas to 1 once `probe` reports `spinel` at 460800. Pointing OTBR at an
+# EZSP radio does not degrade gracefully — it times out on the Spinel RESET and exits (see
+# https://github.com/home-assistant/addons/issues/4776 for the exact symptom).
+#
+## Image
+# Official upstream, not the Home Assistant add-on wrapper:
+#   openthread/border-router:v2026.12.0@sha256:4798f4c0ddc8f80160e2fec36d3594e0910fe4f6d6e869ef3164b77acc2b0b3c
+# Docs that name this image: https://openthread.io/guides/border-router/build-docker
+# Build: https://github.com/openthread/ot-br-posix/blob/main/etc/docker/border-router/Dockerfile
+#   published by .github/workflows/docker-border-router.yml, which pushes `stable`, the
+#   `v<YYYY.MM.0>` release tag and `latest`; `v2026.12.0` == `stable` (same index digest, checked
+#   against the registry API: docker-content-digest sha256:4798f4c0…, multi-arch amd64/arm64/arm-v7).
+# The env/CLI contract below was read from /etc/s6-overlay/s6-rc.d/otbr-agent/run INSIDE the
+# pinned image (not from the HA add-on's option names, which differ):
+#   OT_RCP_DEVICE, OT_INFRA_IF, OT_THREAD_IF, OT_LOG_LEVEL, OT_VENDOR_NAME, OT_VENDOR_MODEL,
+#   OT_REST_LISTEN_ADDR (default 127.0.0.1), OT_REST_LISTEN_PORT (default 8081),
+#   OTBR_NFTABLES (image marker says 0 => legacy ipset/ip6tables path).
+# HA's add-on is a different build with different option names; deliberately not copied.
+#
+## Why hostNetwork (the honest reason, not laziness)
+# OTBR is not a service, it is a *router for a second link on this host's LAN segment*. It has to:
+#   1. create a TUN netdev (wpan0) on the host and give it the Thread prefixes;
+#   2. forward + NAT between the LAN NIC and wpan0, including host-generated Router Advertisements
+#      carrying the Thread On-Mesh Prefix;
+#   3. answer/solicit ICMPv6 Neighbor Discovery on the LAN as a first neighbour of that segment
+#      (it opens a raw ICMPv6 socket — CreateIcmp6Socket in
+#      https://github.com/openthread/ot-br-posix/blob/main/src/host/posix/infra_if.cpp);
+#   4. speak mDNS/DNS-SD multicast on the LAN to advertise `_meshcop._udp` (and browse `_trel._udp`).
+# A pod behind flannel gets none of that: link-local multicast is masqueraded by the CNI, the
+# pod's addresses are not on the LAN prefix, and Thread devices are addressed by the mesh's ULA —
+# so replies from LAN devices would never find the pod. hostNetwork is the documented deployment
+# (upstream `docker run --network=host`, and the HA app manifest sets host_network too).
+# Consequences, stated plainly: the pod bypasses NetworkPolicy, shares the host's routing table,
+# netfilter and port space, and is reachable from anything on 10.0.0.0/24.
+#
+## What enabling this changes on the host (all of it host-wide, because of hostNetwork)
+# Created by the image's own start script (verified in the image; upstream
+# etc/docker/border-router/rootfs/etc/s6-overlay/s6-rc.d/otbr-agent/run):
+#   - netdev `wpan0` (TUN, via /dev/net/tun — present on Talos, tun.ko is built in).
+#   - routes into the main table for the Thread ULA on-mesh prefix (fdxx::/64s, generated OMR/RLOC
+#     prefixes) and for the NAT64 pool 192.168.255.0/24 (baked into this build as
+#     -DOT_POSIX_NAT64_CIDR; harmless here, our LAN is 10.0.0.0/24 and pods are 10.244.0.0/16).
+#   - ipset sets otbr-ingress-deny-src{,-swap} / otbr-ingress-allow-dst{,-swap} (inet6 hash:net),
+#     ip6tables chain OT_FORWARD_INGRESS jumped to from `FORWARD -o wpan0` (inserted at position 1),
+#     an accept rule in DOCKER-USER or FORWARD authorizing -i wpan0 -o enp5s0,
+#     iptables mangle MARK 0x1001 on -i wpan0 + nat MASQUERADE on that mark (NAT64/IPv4 egress).
+#     These live in the HOST's netfilter namespace and survive a container kill (the image's
+#     `finish` script removes them only on a clean stop); otbr-agent re-creates them idempotently
+#     on the next start.
+#   - mDNS: this build uses OpenThread's in-tree mDNS publisher (built with OTBR_MDNS=openthread —
+#     there is no separate `mdns` s6 service in the image), which binds UDP 5353 on the host. If
+#     the Home Assistant container on this same node also runs hostNetwork with its own zeroconf/
+#     avahi responder, both want 5353; mDNS responders co-exist via SO_REUSEPORT but check the
+#     logs if discovery looks half-broken.
+#   - TREL (the UDP transport for Thread, enabled by the entrypoint appending `trel://enp5s0`
+#     to otbr-agent's arguments) opens a UDP socket on the LAN. Disable only by editing the
+#     entrypoint; it is what lets other border routers reach this one.
+# Added by the initContainer below (NOT persistent across a node reboot — see Talos note):
+#   - net.ipv6.conf.all.forwarding=1, net.ipv4.ip_forward=1, enp5s0 accept_ra=2,
+#     enp5s0 accept_ra_rt_info_max_plen=64. These are exactly upstream's setup-host script
+#     (https://raw.githubusercontent.com/openthread/ot-br-posix/main/etc/docker/border-router/setup-host)
+#     with INFRA_IF_NAME=enp5s0. IPv6 forwarding is host-wide: it makes this node forward IPv6
+#     between its interfaces, which is the whole point of a border router, and it is currently 0
+#     on talos-210-73x (verified). Forwarding is what lets LAN devices route into the mesh.
+#
+## Talos caveat: sysctls do not survive reboot
+# Talos owns /etc/sysctl.d and has no shell, so the upstream curl|bash setup-host script cannot
+# run here. The initContainer writes the values at every pod start. To make them permanent (the
+# clean fix), mirror a merge patch into talos/ (owned by a human, NOT by this manifest):
+#   machine:
+#     sysctls:
+#       net.ipv6.conf.all.forwarding: "1"
+#       net.ipv4.ip_forward: "1"
+#       net.ipv6.conf.enp5s0.accept_ra: "2"
+#       net.ipv6.conf.enp5s0.accept_ra_rt_info_max_plen: "64"
+# Do not run `talhelper gencommand apply` (documented live-PKI mismatch, talos/README.md).
+#
+## Radio access
+# The dongle comes in through the extended resource `devic.es/thread-radio` (infra/
+# generic-device-plugin.yaml), NOT a hostPath: exactly one pod can hold the serial port.
+# The plugin's `mountPath: /dev/ttyUSB0` pins the in-container path, which is what the spinel URL
+# below names. NOTE: issue 185 and the worker brief both guessed the domain would be `squat.ai`;
+# the deployed plugin uses its default domain `devic.es`, so that is what is requested here.
+# The host node is crw------- 0600 root:root and the mode is carried into the container, hence
+# runAsUser: 0.
+# Because count is 1, the probe Job (thread-radio-probe.yaml) must be deleted before this
+# deployment scales to 1, or the OTBR pod sits Pending on "Insufficient devic.es/thread-radio".
+#
+## Radio URL
+#   spinel+hdlc+uart:///dev/ttyUSB0?uart-baudrate=460800&uart-exclusive
+# Parameter names/semantics from upstream:
+# https://github.com/openthread/openthread/blob/main/src/posix/platform/radio_url.cpp
+#   uart-baudrate[=baudrate]   default 460800
+#   uart-flow-control          ENABLES RTS/CTS — deliberately ABSENT: it is opt-in, and the
+#                              SONOFF MG24 OpenThread RCP firmware does not honour hardware flow
+#                              control (https://github.com/home-assistant/addons/issues/4776:
+#                              rtscts=True => no answer to Spinel RESET, otbr-agent exit 1;
+#                              rtscts=False => works). Both candidate firmwares (SONOFF 2.4.4 and
+#                              the SONOFF-hosted Nerivec *_sw_flow_ builds) want 460800 with the
+#                              host NOT asserting RTS/CTS.
+#   uart-exclusive             flock/TIOCEXCL the port so nothing else can talk over OTBR.
+#   uart-init-deassert         (not set) knob to try first if the RCP never answers: deasserts
+#                              DTR/RTS at init.
+# <<CONFIRM BAUD AFTER THE PROBE>>: 460800 is what every PMG24 OpenThread RCP build is published
+# at, but it is a firmware property, not a given — the probe prints the detected rate.
+#
+## REST API / access control
+# TCP 8081 is the OTBR REST API that Home Assistant's `otbr` integration talks to. Upstream ships
+# it with NO authentication of any kind. HA, Matter server and OTBR all run hostNetwork on
+# talos-210-73x, so it binds 127.0.0.1 only and HA uses http://127.0.0.1:8081. No Service, no Ingress.
+#   - The web UI (otbr-web, port 8080) stays bound to 127.0.0.1 (image default): we don't need it
+#     and it would be another unauthenticated door.
+#
+## Verify (after flipping to replicas: 1, from the workstation)
+#   kubectl --context admin@home -n default get pods -l app=otbr -o wide        # 1/1 on talos-210-73x
+#   kubectl --context admin@home -n default logs deploy/otbr | grep -E 'Radio URL|NCP_VERSION|thread|Network'
+#     # want: "Radio URL: spinel+hdlc+uart:///dev/ttyUSB0?uart-baudrate=460800",
+#     #       NCP_VERSION containing "OPENTHREAD/…", and a formed/joined state
+#   kubectl --context admin@home exec deploy/otbr -- curl -s http://127.0.0.1:8081/node   # NetworkName/ExtPANID once formed
+#                 (the REST API does not expose the network key; /cluster shows router/leader info)
+#   kubectl --context admin@home -n default exec deploy/otbr -- /usr/sbin/ot-ctl state        # disabled|detached|candidate|leader
+#   kubectl --context admin@home -n default exec deploy/otbr -- /usr/sbin/ot-ctl dataset active -x
+#     # that dump CONTAINS the network key — a credential, keep it out of the repo and the issue
+#   dmesg-equivalent for the radio: talosctl … read /sys/class/tty/ttyUSB0/device/uevent
+# Forming the network is a deliberate, separate step (do it from HA: Settings > Thread > create
+# credentials, or `ot-ctl dataset init new` / `dataset commit active`), and the resulting
+# operational dataset is a credential — never paste it into this repo or the issue.
+#
+## IPv6 prerequisite, currently UNMET on this LAN (read before enabling)
+# Thread is IPv6-only. A border router makes a Thread mesh reachable from the LAN only if the LAN
+# itself speaks IPv6: HA (and the Matter Server) must have an IPv6 route to the mesh's on-mesh
+# prefix, which arrives as an IPv6 Router Advertisement / RIO from this border router and ultimately
+# depends on the LAN having an IPv6 prefix at all. Verified on talos-210-73x (2026-12-09, read-only:
+# `talosctl get addresses|routes`): enp5s0 has 10.0.0.194/24 + a link-local fe80:: only — no global
+# IPv6 address, no IPv6 default route, and net.ipv6.conf.all.forwarding=0. So:
+#   - OTBR will still FORM a Thread network with no LAN IPv6, and
+#   - Matter-over-Thread devices will still commission (BLE + the mesh), but
+#   - the controller on the LAN will not be able to open a session to them: the symptom is "device
+#     commissioned then immediately unreachable/offline", not a clean error.
+# Fix upstream of this manifest: give the LAN a routed IPv6 prefix (router RA/DHCPv6, or a ULA
+# pushed by RA) so the node SLAACs a global address, then re-check
+#   talosctl … get addresses | grep -v fe80   and   get routes | grep -E '::/0|default'.
+# Not something this Deployment can do for you; flagging it because it decides whether issue 185
+# works end to end.
+# To join an EXISTING mesh instead of forming one, use HA's Thread integration to push the
+# preferred network's credentials to this border router, then check `ot-ctl state` -> leader and
+# that mDNS shows `_meshcop._udp` on the LAN.
+#
+## Rollback
+#   kubectl scale/revert replicas to 0 (revert the commit — Flux does it), then clean the host:
+#   ip6tables -D FORWARD -o wpan0 -j OT_FORWARD_INGRESS; ip6tables -X OT_FORWARD_INGRESS
+#   ipset destroy otbr-ingress-deny-src{,-swap} otbr-ingress-allow-dst{,-swap}
+#   (the image's `finish` script does most of this on a clean stop; it cannot run on a kill).
+#   Keep otbr-pvc.yaml — the dataset is the thing you want back if you retry.
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: otbr
+  namespace: default
+  labels:
+    app: otbr
+    app.kubernetes.io/name: otbr
+    app.kubernetes.io/part-of: home-assistant
+spec:
+  # PARKED. See header: set to 1 only after the probe reports `spinel` firmware.
+  replicas: 0
+  # Recreate, not RollingUpdate: one radio (count 1) and one set of host netfilter/route state.
+  # Two pods overlapping would fight for the serial port and double-insert the ip6tables jump.
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app: otbr
+  template:
+    metadata:
+      labels:
+        app: otbr
+        app.kubernetes.io/name: otbr
+    spec:
+      hostNetwork: true
+      # hostNetwork pods otherwise get the host's /etc/resolv.conf (the router), which cannot
+      # resolve `home-assistant.default.svc.cluster.local`-style names.
+      dnsPolicy: ClusterFirstWithHostNet
+      # The radio is physically on this machine; the extended resource already constrains
+      # scheduling, this makes the intent explicit and keeps the PVC on the same node.
+      nodeSelector:
+        kubernetes.io/hostname: talos-210-73x
+      # s6-overlay shuts otbr-agent down cleanly (it removes its netfilter rules in `finish`).
+      terminationGracePeriodSeconds: 20
+      enableServiceLinks: false
+      securityContext:
+        runAsUser: 0
+        runAsGroup: 0
+        fsGroup: 0
+      initContainers:
+        # Upstream's setup-host script, reimplemented for a shell-less Talos node. Fails loudly
+        # (set -eu) rather than starting a border router that cannot route.
+        - name: thread-sysctls
+          # Same pinned image as the otbr container below (it ships /bin/sh), so the pod needs one
+          # digest in total. Nothing from the image runs here except the shell.
+          image: openthread/border-router@sha256:4798f4c0ddc8f80160e2fec36d3594e0910fe4f6d6e869ef3164b77acc2b0b3c
+          command: ["/bin/sh", "-c"]
+          args:
+            - |
+              set -eu
+              # /proc/sys is mounted read-only in containers; the hostPath below overrides it for
+              # /proc/sys/net and hostNetwork means we are writing the host's own netns, which
+              # CAP_NET_ADMIN authorizes. If a future runtime still says "Read-only file system",
+              # the fallback is privileged: true on THIS init container only, or (better) the
+              # Talos machine.sysctls patch in the header.
+              w() { printf '%s\n' "$2" > "/proc/sys/net/$1"; echo "set net.$1 = $2"; }
+              w ipv4/ip_forward 1
+              w ipv6/conf/all/forwarding 1
+              w ipv6/conf/enp5s0/accept_ra 2
+              w ipv6/conf/enp5s0/accept_ra_rt_info_max_plen 64
+          securityContext:
+            capabilities:
+              add: ["NET_ADMIN"]
+              drop: ["ALL"]
+            allowPrivilegeEscalation: false
+            seccompProfile: { type: RuntimeDefault }
+          volumeMounts:
+            - name: proc-sys-net
+              mountPath: /proc/sys/net
+          resources:
+            requests: { cpu: 10m, memory: 8Mi }
+            limits: { cpu: 200m, memory: 64Mi }
+      containers:
+        - name: otbr
+          image: openthread/border-router@sha256:4798f4c0ddc8f80160e2fec36d3594e0910fe4f6d6e869ef3164b77acc2b0b3c
+          imagePullPolicy: IfNotPresent
+          env:
+            # Radio. CONFIRM the baud from the probe output before enabling.
+            - name: OT_RCP_DEVICE
+              value: "spinel+hdlc+uart:///dev/ttyUSB0?uart-baudrate=460800&uart-exclusive"
+            # LAN/infrastructure interface. Verified, not guessed:
+            #   talosctl … get addresses -> enp5s0/10.0.0.194/24 on talos-210-73x
+            # (the node also has bond0/cni0/flannel.1/tunl0 — none of them carry the LAN address).
+            - name: OT_INFRA_IF
+              value: "enp5s0"
+            - name: OT_THREAD_IF
+              value: "wpan0"
+            # 7 is the image default and is extremely chatty (per-frame spinel dumps). 6 = info,
+            # enough to see the NCP version, dataset and state changes. Bump to 7 when debugging.
+            - name: OT_LOG_LEVEL
+              value: "6"
+            # Unauthenticated upstream API — see the header's access-control note.
+            - name: OT_REST_LISTEN_ADDR       # unauthenticated API: loopback only; HA shares the host network
+              value: "127.0.0.1"
+            - name: OT_REST_LISTEN_PORT
+              value: "8081"
+            # Advertised in the _meshcop._udp TXT records; HA shows it as the border-router name.
+            - name: OT_VENDOR_NAME
+              value: "home-k8s"
+            - name: OT_VENDOR_MODEL
+              value: "otbr-talos-210-73x"
+          securityContext:
+            # NET_ADMIN: create/configure wpan0 + every ipset/ip6tables/iptables call above.
+            # NET_RAW: the ICMPv6 ND socket (AF_INET6/SOCK_RAW/IPPROTO_ICMPV6 in
+            #   src/host/posix/infra_if.cpp) that publishes/refreshes the on-mesh route.
+            #   It is NOT in Kubernetes' default capability set, and the upstream docker docs
+            #   only show --cap-add=NET_ADMIN because Docker's default set still includes NET_RAW.
+            # Not added: privileged, SYS_ADMIN, IPC_LOCK. The HA app grants IPC_LOCK; nothing in
+            #   the upstream image was found to mlock, so it stays off until it is proven needed.
+            #   drop: ["ALL"] + allowPrivilegeEscalation: false + RuntimeDefault seccomp keep the
+            #   blast radius to those two caps; the remaining PodSecurity "restricted" warnings are
+            #   hostNetwork, the two hostPaths and runAsUser=0 (forced: the radio node is 0600
+            #   root:root). `default` is PSA enforce=privileged, so they are warnings only, same as
+            #   the other hostNetwork workloads here.
+            capabilities:
+              add: ["NET_ADMIN", "NET_RAW"]
+              drop: ["ALL"]
+            allowPrivilegeEscalation: false
+            seccompProfile: { type: RuntimeDefault }
+            # No liveness/readiness probes: the image exposes no health endpoint (otbr-web's 8080
+            # is loopback-only, unreachable to a tcpSocket probe aimed at the pod/node IP) and a
+            # probe against the REST API would restart a border router that is merely idle.
+            # Watch `kubectl logs` and HA's otbr integration health instead.
+          resources:
+            requests: { cpu: 50m, memory: 16Mi, devic.es/thread-radio: 1 }   # main node: Pennyroyal's Guaranteed 76Gi leaves ~117Mi of REQUEST room (real free RAM ~14Gi, 12-09)
+            limits: { cpu: "1", memory: 512Mi, devic.es/thread-radio: 1 }   # radio -> /dev/ttyUSB0 (infra/generic-device-plugin.yaml)
+          volumeMounts:
+            # /data is the image's persistence root (entrypoint makes /data/thread and symlinks
+            # it into the in-container /var/lib).
+            - name: otbr-data
+              mountPath: /data
+            # wpan0 is a TUN interface; Talos has /dev/net/tun and tun built into the kernel
+            # (verified: /sys/class/net listing + modules.builtin kernel/drivers/net/tun.ko).
+            - name: dev-net-tun
+              mountPath: /dev/net/tun
+            # The radio itself arrives via the devic.es/thread-radio extended resource — no
+            # /dev hostPath here on purpose (issue 185 section 2).
+      volumes:
+        - name: otbr-data
+          persistentVolumeClaim:
+            claimName: otbr-data
+        - name: dev-net-tun
+          hostPath:
+            path: /dev/net/tun
+            type: CharDevice
+        # Writable host sysctls for the init container only.
+        - name: proc-sys-net
+          hostPath:
+            path: /proc/sys/net
+            type: Directory

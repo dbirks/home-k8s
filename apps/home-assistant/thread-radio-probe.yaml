@@ -1,0 +1,211 @@
+# One-shot probe of the SONOFF Dongle Plus MG24 serial radio (issue #185, section 1).
+#
+# Why: the dongle's firmware is unknown — it ships from the factory as a Zigbee NCP (EZSP), and
+# OpenThread Border Router needs OpenThread RCP (spinel) firmware instead. This Job asks the radio
+# what it actually is before anything tries to drive it. Nabu Casa's universal-silabs-flasher
+# probes by talking to the running application (bootloader / cpc / ezsp / spinel / router, plus the
+# version and the baud that answered) and then stops.
+#
+# READ-ONLY BY CONSTRUCTION: the command line contains `probe` and nothing else. `flash` is not
+# reachable from this pod (see the draft flash Job commented out at the bottom of this file — it is
+# a comment, not an object, precisely so nothing reconciles it by accident).
+#
+# Device access goes through the extended resource from infra/generic-device-plugin.yaml
+# (`devic.es/thread-radio`, count 1, injected at /dev/ttyUSB0 via the plugin's mountPath) rather
+# than a hostPath, so kubelet/containerd hand this pod the char device and nothing else can claim
+# it while the probe runs. No nodeSelector on purpose: the resource exists on exactly one node, so
+# placement-by-resource is the test that the plugin works. If the pod is Pending with
+# "Insufficient devic.es/thread-radio", the DaemonSet isn't up/healthy yet — check
+#   kubectl --context admin@home -n kube-system get pods -l app.kubernetes.io/name=generic-device-plugin
+#   kubectl --context admin@home get node talos-210-73x -o jsonpath='{.status.allocatable.devic\.es/thread-radio}'
+#
+# Pinning: python:3.12-slim by digest (index, multi-arch; verified against the registry API,
+# Docker-Content-Digest sha256:5b5fe805…), pip package pinned to the current PyPI release 1.3.0
+# (uploaded 2026-11-01; https://pypi.org/pypi/universal-silabs-flasher/json, repo
+# https://github.com/NabuCasa/universal-silabs-flasher). CLI contract read from that tag's
+# flash.py/const.py, not from memory.
+#
+# Run it (Flux applies it; delete afterwards):
+#   kubectl --context admin@home -n default logs job/thread-radio-probe
+# Delete it BEFORE scaling apps/home-assistant/otbr.yaml up — the resource count is 1 and the
+# finished Job pod keeps holding the allocation until it is deleted:
+#   kubectl --context admin@home -n default delete job thread-radio-probe
+#
+# Interpreting the output:
+#   "spinel"  -> already OpenThread RCP; note the reported baud, go straight to OTBR.
+#   "ezsp"    -> factory Zigbee NCP (expected). Flash the RCP firmware (draft below).
+#   "cpc"     -> multiprotocol/CPC firmware. Also needs the RCP flash for plain OTBR.
+#   non-zero exit + "Device did not respond" -> wrong/no firmware or the port is held; re-check
+#                                                with --probe-methods spinel:460800 (the script does
+#                                                this retry automatically).
+#
+# Rollback / cleanup: kubectl delete job thread-radio-probe (or revert the commit — Flux prunes a
+# finished Job by directory). No state, nothing to restore.
+---
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: thread-radio-probe
+  namespace: default
+  labels:
+    app: thread-radio-probe
+    app.kubernetes.io/part-of: home-assistant
+spec:
+  backoffLimit: 0
+  # ttlSecondsAfterFinished deliberately UNSET: the finished pod and its logs are the entire
+  # result of this Job, so keep it until a human has read it and deleted the Job.
+  template:
+    metadata:
+      labels:
+        app: thread-radio-probe
+    spec:
+      restartPolicy: Never
+      enableServiceLinks: false
+      containers:
+        - name: probe
+          image: python:3.12-slim@sha256:5b5fe805d367f8f5a359ded6ab2652b7f9a206453ee6ee789c0045ba6ec15016
+          imagePullPolicy: IfNotPresent
+          command: ["/bin/bash", "-c"]
+          args:
+            - |
+              set -uo pipefail
+              # Overridable so a re-enumerated node (ttyUSB1) can be probed without editing this
+              # file: kubectl -n default set env job/thread-radio-probe THREAD_RADIO_DEV=/dev/ttyUSB1
+              DEV="${THREAD_RADIO_DEV:-/dev/ttyUSB0}"
+
+              echo "== what the pod can see =="
+              ls -l /dev/ttyUSB* /dev/ttyACM* 2>&1 || true
+              # /dev/serial/by-id is NOT expected here: only the allocated node is injected, at the
+              # plugin's mountPath. Printing it anyway distinguishes "no device injected" from
+              # "device injected but no firmware answered".
+              ls -l /dev/serial/by-id/ 2>&1 || true
+
+              echo "== installing universal-silabs-flasher (pinned) =="
+              pip install --quiet --no-cache-dir --disable-pip-version-check \
+                  universal-silabs-flasher==1.3.0
+              pip show universal-silabs-flasher | sed -n '1,3p'
+
+              echo "== probe $DEV (default methods: bootloader@115200, ezsp@115200/460800,"
+              echo "   spinel@460800, cpc@460800/115200/230400, router@115200) =="
+              universal-silabs-flasher --device "$DEV" probe 2>&1
+              rc=$?
+              echo "PROBE_EXIT=$rc  (0 = firmware type identified above; 1 = nothing answered)"
+
+              if [ "$rc" -ne 0 ]; then
+                  echo "== retry: assume OpenThread RCP at 460800 =="
+                  universal-silabs-flasher --device "$DEV" \
+                      --probe-methods spinel:460800 probe 2>&1
+                  rc=$?
+                  echo "PROBE_SPINEL_460800_EXIT=$rc"
+              fi
+              exit "$rc"
+          securityContext:
+            # The host node is crw------- 0600 root:root and the device plugin carries that
+            # mode/ownership into the container, so the probe has to be root.
+            runAsUser: 0
+            capabilities:
+              drop: ["ALL"]
+            allowPrivilegeEscalation: false
+            seccompProfile: { type: RuntimeDefault }
+          resources:
+            requests:
+              cpu: 100m
+              memory: 16Mi   # main node: Pennyroyal's Guaranteed 76Gi leaves ~117Mi of REQUEST room (real free RAM ~14Gi, 12-09)
+              devic.es/thread-radio: 1
+            limits:
+              cpu: 500m
+              memory: 256Mi
+              devic.es/thread-radio: 1
+
+# =====================================================================================
+# DRAFT — FLASH JOB (COMMENT ONLY, DO NOT APPLY YET). Issue #185 section 1.
+#
+# Preconditions, all of them: OTBR at replicas 0 (it is), this probe's Job deleted (the radio
+# allocation is count 1), and nothing else in the cluster using the dongle — verified 2026-12-09:
+# no Zigbee coordinator runs here (`grep -riE 'zigbee|ttyUSB' apps/` hits only these new files),
+# so replacing the factory EZSP firmware breaks nothing.
+#
+# FIRMWARE CHOSEN (stable, from SONOFF's own GitHub org, which hosts Nerivec's builds — see the
+# repo README; this is the "open-source firmware" path SONOFF points the Dongle Flasher at):
+#   file      sonoff_dongle-pmg24_openthread_rcp_2.7.2.0_GitHub-fb0446f53_460800_sw_flow.gbl
+#   url       https://raw.githubusercontent.com/SONOFF-Technologies/sonoff-dongle-series-open-source-firmware/main/firmwares/nerivec/sonoff_dongle-pmg24_openthread_rcp_2.7.2.0_GitHub-fb0446f53_460800_sw_flow.gbl
+#   version   2.7.2.0_GitHub-fb0446f53  (silabs-firmware-builder release v2025.6.2-update1, prerelease=false)
+#   size      122816 bytes
+#   sha256    a3cf53efb565b1492a1d9062a18ff3c4c0200941f79c7bfa3211f10e756d4ade
+#             (computed here with `curl -s <url> | sha256sum`; agrees with the repo's own
+#              firmwares.json manifest, which lists the same sha256/baud/flowControl)
+#   baud      460800
+#   flowctl   firmware variant "sw_flow" = software (XON/XOFF) flow control. On the HOST side this
+#             means do NOT add `uart-flow-control` to the spinel radio URL — it is opt-in and
+#             defaults off
+#             (https://github.com/openthread/openthread/blob/main/src/posix/platform/radio_url.cpp).
+#             Hardware (RTS/CTS) flow control on this dongle's RCP firmware is a known failure:
+#             https://github.com/home-assistant/addons/issues/4776 (rtscts=True -> no answer to
+#             Spinel RESET, otbr-agent exit 1; rtscts=False -> works, at 460800).
+#   manifest  https://github.com/SONOFF-Technologies/sonoff-dongle-series-open-source-firmware/blob/main/firmwares.json
+#
+# ALTERNATIVES, recorded so the next agent does not re-search:
+#   * SONOFF's own web-flash build, "OpenThread 2.4.4" (this is what dongle.sonoff.tech offers for
+#     the PMG24, mirrored by the iHost project — a third-party mirror, not iTead/SONOFF):
+#       https://raw.githubusercontent.com/iHost-Open-Source-Project/hassio-ihost-sonoff-dongle-flasher/main/firmware-build/donglepmg24_mg24_openthread_stable_2.4.4_460800.gbl
+#     version 2.4.4, 120264 bytes, sha256 b0c66bd55884758a7efb48c30b8bc5c03272ce01d5aec6ff5e92da3749aca6b7
+#     (computed here), 460800, no host-side flow control. It is the firmware #4776 above proved
+#     workable; use it only if 2.7.2.0 misbehaves.
+#   * Newer but PRERELEASE, deliberately not chosen:
+#     sonoff_dongle-pmg24_openthread_rcp_2026.6.2_3.1.2_460800_sw_flow.gbl,
+#     sha256 cf79fb150c082d0ae75df3b7ae27870aee2e1d7939da61ef53ce9f95d3cc175f (tag v2026.6.2-pre2).
+#   * Issue 185 §1 prefers flashing from a desktop with SONOFF's browser flasher
+#     (https://dongle.sonoff.tech/sonoff-dongle-flasher/) before the dongle goes near Talos. If the
+#     in-cluster RTS/DTR bootloader entry below fails, that desktop path is the fallback — it needs
+#     a human with the dongle in hand, so it is not automated here.
+#
+# Bootloader entry: `--bootloader-reset rts_dtr` — README says the Sonoff dongles enter the Gecko
+#   bootloader via RTS/DTR
+#   (https://github.com/NabuCasa/universal-silabs-flasher#flashing-firmware). Global options go
+#   BEFORE the `flash` subcommand. The tool validates the GBL and verifies the device-side checksum
+#   before and after writing, so a corrupt download is refused rather than bricking the radio.
+#
+#   ---
+#   apiVersion: batch/v1
+#   kind: Job
+#   metadata:
+#     name: thread-radio-flash
+#     namespace: default
+#   spec:
+#     backoffLimit: 0
+#     template:
+#       spec:
+#         restartPolicy: Never
+#         enableServiceLinks: false
+#         containers:
+#           - name: flash
+#             image: python:3.12-slim@sha256:5b5fe805d367f8f5a359ded6ab2652b7f9a206453ee6ee789c0045ba6ec15016
+#             command: ["/bin/bash", "-c"]
+#             args:
+#               - |
+#                 set -euo pipefail
+#                 URL='https://raw.githubusercontent.com/SONOFF-Technologies/sonoff-dongle-series-open-source-firmware/main/firmwares/nerivec/sonoff_dongle-pmg24_openthread_rcp_2.7.2.0_GitHub-fb0446f53_460800_sw_flow.gbl'
+#                 SUM='a3cf53efb565b1492a1d9062a18ff3c4c0200941f79c7bfa3211f10e756d4ade'
+#                 pip install --quiet --no-cache-dir --disable-pip-version-check \
+#                     universal-silabs-flasher==1.3.0
+#                 python -c 'import sys,urllib.request; urllib.request.urlretrieve(sys.argv[1], sys.argv[2])' "$URL" /tmp/rcp.gbl
+#                 echo "$SUM  /tmp/rcp.gbl" | sha256sum --check   # aborts the job if the download is not the pinned bytes
+#                 # Confirm what is on there now, so the log records the before/after pair:
+#                 universal-silabs-flasher --device /dev/ttyUSB0 probe || true
+#                 universal-silabs-flasher --device /dev/ttyUSB0 \
+#                     --bootloader-reset rts_dtr flash --firmware /tmp/rcp.gbl
+#                 # And after: must now identify as spinel at 460800.
+#                 universal-silabs-flasher --device /dev/ttyUSB0 \
+#                     --probe-methods spinel:460800 probe
+#             securityContext:
+#               runAsUser: 0
+#               capabilities: { drop: ["ALL"] }
+#               allowPrivilegeEscalation: false
+#               seccompProfile: { type: RuntimeDefault }
+#             resources:
+#               requests: { cpu: 100m, memory: 192Mi, devic.es/thread-radio: 1 }
+#               limits:   { cpu: 500m, memory: 384Mi, devic.es/thread-radio: 1 }
+#
+# After it succeeds: flip apps/home-assistant/otbr.yaml to replicas: 1, and keep this probe file
+# around (re-run it after any firmware update or if OTBR ever stops answering the Spinel RESET).
+# =====================================================================================

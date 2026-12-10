@@ -1,0 +1,38 @@
+# OpenThread Border Router state volume (issue #185, section 3).
+#
+# What lives here: the Thread operational dataset (network name / extended PAN ID / network
+# key / PSKc), OTBR's own BR ULA prefix and the otbr-agent settings+persist counters. Losing it
+# means losing the Thread network — every commissioned bulb would have to be factory-reset and
+# re-commissioned — so this claim is worth more than the pod that mounts it.
+#
+# Own file on purpose (recurring repo lesson, cf. apps/clef-omni-hdd-pvc.yaml): Flux prunes by
+# directory, so retiring apps/home-assistant/otbr.yaml must never be able to take the dataset
+# with it.
+#
+# Path: the upstream image persists to /data/thread. The entrypoint does
+#   mkdir -p /data/thread && ln -sft /var/lib /data/thread
+# i.e. /data (in-container) is the durable root — verified by reading
+# /etc/s6-overlay/s6-rc.d/otbr-agent/run inside the pinned image, and matching the documented
+# `--volume=/var/lib/otbr:/data` at https://openthread.io/guides/border-router/build-docker
+#
+# Size: the dataset is a few KB; 1Gi is the smallest claim that keeps local-path's
+# helper pod happy and leaves room for the settings blob to grow.
+#
+# Verify: kubectl --context admin@home -n default get pvc otbr-data          -> Bound
+#         kubectl --context admin@home -n default get pv -l ...              -> volume on talos-210-73x
+# Rollback: revert this file's commit. Nothing else references the claim while otbr.yaml is at
+#   replicas: 0, so the only cost of un-deploying it is losing a never-used 1Gi.
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: otbr-data
+  namespace: default
+  labels:
+    app: otbr
+spec:
+  accessModes: ["ReadWriteOnce"]
+  storageClassName: local-path
+  resources:
+    requests:
+      storage: 1Gi
