@@ -1,0 +1,60 @@
+# Basalt's Qwen4-35B-A3B pack (jesdga/Qwen4-35B-A3B-Basalt @ 4fb875b2, Qwen4-35B-A3B-NVFP4.basalt, 34.4 GB, Apache-2.0)
+# on the eGPU laptop's NVMe (talos-8me-tcy), for apps/qwen4-35b-basalt.yaml (#181 Basalt trial, 2026-12-10). Own file so
+# parking the engine never prunes the PVC. Pinned revision + LFS sha256; a .verified marker makes re-runs a no-op.
+# Same pattern as apps/inkling2-mini-basalt-weights.yaml. NVMe matters: Basalt reads the n-gram (PLE) table rows from
+# the SSD by default (--ple-io direct).
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: qwen4-35b-basalt-pack
+  namespace: default
+spec:
+  accessModes: ["ReadWriteOnce"]
+  storageClassName: local-path
+  resources:
+    requests:
+      storage: 40Gi
+---
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: qwen4-35b-basalt-pack-xet
+  namespace: default
+spec:
+  ttlSecondsAfterFinished: 86400
+  backoffLimit: 10
+  template:
+    spec:
+      restartPolicy: OnFailure
+      enableServiceLinks: false
+      automountServiceAccountToken: false
+      nodeSelector: { home-k8s/egpu: rtx5090 }
+      containers:
+        - name: download
+          image: python:3.12-slim
+          command: ["/bin/bash", "-c"]
+          args:
+            - |
+              set -euo pipefail
+              cd /models
+              F=Qwen4-35B-A3B-NVFP4.basalt
+              REV=4fb875b2d5464e9e0db9071a43d78f9786720b03
+              SUM=09bc931b1a7b8e2544fcc2b9d8c567f72e778fd4b4cbad0d7c21f7a74e3d07c0
+              if [ -f .verified ]; then echo "already verified"; exit 0; fi
+              pip install --no-cache-dir -q "huggingface_hub[hf_xet]==0.35.3"
+              rm -f "$F"
+              HF_XET_HIGH_PERFORMANCE=1 hf download jesdga/Qwen4-35B-A3B-Basalt "$F" --revision "$REV" --local-dir /models
+              echo "$SUM  $F" | sha256sum -c -
+              rm -rf /models/.cache
+              touch .verified && echo verified && ls -l
+          env:
+            - { name: HOME, value: /tmp }
+          resources:
+            requests: { cpu: 500m, memory: 256Mi }
+            limits: { memory: 2Gi }
+          volumeMounts:
+            - { name: pack, mountPath: /models }
+      volumes:
+        - name: pack
+          persistentVolumeClaim: { claimName: qwen4-35b-basalt-pack }
