@@ -1,0 +1,22 @@
+# Matter Server data volume (issue 185).
+# CRITICAL: /data holds the Matter fabric identity (keys/certificates), fabric
+# records for every commissioned device and the access-control state of each
+# node. Losing it means re-commissioning every bulb by hand; leaking it lets an
+# attacker impersonate the fabric. Back it up with the HA config, NEVER commit
+# anything from it into this (public) repo or a support ticket.
+# Own file: Flux prunes ./apps recursively, so it must survive Deployment edits.
+# Verify: `kubectl -n default get pvc matter-server-data` -> Bound.
+# Rollback: restore a backed-up copy of the PV directory BEFORE first start;
+# deleting the PVC orphans every commissioned device.
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: matter-server-data
+  namespace: default
+spec:
+  accessModes: ["ReadWriteOnce"]
+  storageClassName: local-path
+  resources:
+    requests:
+      storage: 2Gi

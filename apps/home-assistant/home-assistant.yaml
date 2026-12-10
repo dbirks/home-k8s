@@ -1,0 +1,191 @@
+# Home Assistant Container (issue 185) — automation brain for the IKEA
+# Matter-over-Thread lighting, running beside the Matter.js server
+# (matter-server.yaml) and the OTBR on the SONOFF dongle (otbr*.yaml, sibling).
+#
+# Why hostNetwork: HA Container has no documented way to receive mDNS/DNS-SD
+# multicast (UDP 5353) through a NATed pod network, and the Thread/Matter stack
+# needs it for discovery. Upstream calls this out for the Matter server too
+# (https://github.com/matter-js/matterjs-server/blob/main/docs/docker.md —
+# "the container installation uses host networking"). Only HA and matter-server
+# use hostNetwork here; NEITHER of them gets a device — just OTBR touches the
+# radio.
+#
+# Image: ghcr.io/home-assistant/home-assistant:2026.12.1 is the current stable
+# release (2026.12 line, published 2026-12-07;
+# https://api.github.com/repos/home-assistant/core/releases). Digest is the
+# multi-arch index for linux/amd64 resolved from the registry API.
+#
+# Verify:
+#   kubectl -n default get deploy,pod,svc -l app.kubernetes.io/name=home-assistant
+#   → pod Ready on talos-210-73x (hostNetwork → pod IP == node IP)
+#   UI over the tailnet: https://home-assistant.beluga-wyvern.ts.net
+#   (apps/home-assistant/home-assistant-tailscale-ingress.yaml); HA's own owner
+#   account is created on first visit — no HA credentials live in git.
+#   First start writes /config/configuration.yaml via the init container below;
+#   confirm it is NOT rewritten on later restarts.
+#   LAN-side check: curl -I "http://$NODE_IP:8123" (expect 302 → /onboarding).
+#   Onboarding caveat: hostNetwork also puts the UI on the LAN interface, and
+#   NetworkPolicy cannot gate host-network traffic. Before the owner account
+#   exists, HA is unprotected (upstream locks onboarding after ~10 h), so do that
+#   first step over https://home-assistant.beluga-wyvern.ts.net, not from a LAN
+#   client. Private/LAN source addresses are never IP-banned by HA's default
+#   ban logic, so the trusted_proxies seed below is about proxy header handling,
+#   not about locking yourself out of the node-local health checks.
+# Rollback: kubectl -n default delete deploy home-assistant (PVC survives).
+#   To revert to no-GitOps HA, also delete the Service and the Ingress.
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: home-assistant
+  namespace: default
+  labels:
+    app.kubernetes.io/name: home-assistant
+    app.kubernetes.io/part-of: home-assistant
+spec:
+  replicas: 1
+  # RWO local-path PVC + a hostNetwork pod that owns TCP 8123 on the node:
+  # two replicas would never schedule and would fight over the port.
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: home-assistant
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: home-assistant
+        app.kubernetes.io/part-of: home-assistant
+    spec:
+      # Matter/Thread discovery + the tailscale ingress need the pod on the LAN
+      # segment; see the header. ClusterFirstWithHostNet keeps in-cluster DNS
+      # working for HA (e.g. resolving the collective / pihole services).
+      hostNetwork: true
+      dnsPolicy: ClusterFirstWithHostNet
+      nodeSelector:
+        kubernetes.io/hostname: talos-210-73x
+      automountServiceAccountToken: false
+      # NOTE on Pod Security: `default` is labelled privileged, so the
+      # `restricted:latest` warnings kubectl prints for these two pods are
+      # advisory only (hostNetwork alone can never satisfy restricted). The
+      # containers still drop capabilities and seccomp-profile as far as each
+      # works: HA's image is designed to run as root (upstream docs run it
+      # --privileged; we deliberately do not) so it keeps its default uid 0 and
+      # nothing beyond the stock capability set; matter-server runs uid 1000.
+      #
+      # Ephemeral, first-boot-only seed of configuration.yaml. Never touches an
+      # existing config: everything after onboarding is owned by the UI / git-
+      # ignored, so re-deploying this manifest cannot clobber it.
+      initContainers:
+        - name: seed-config
+          image: docker.io/library/busybox:latest@sha256:a46257e06c82ad85242d0d38077d0a52d9896389ca60a1a59d3463db586e5fa4
+          command: ["/bin/sh", "-c"]
+          args:
+            - |
+              set -eu
+              test -s /config/configuration.yaml && exit 0
+              cat > /config/configuration.yaml <<'EOF'
+              # Seeded by apps/home-assistant/home-assistant.yaml on first boot
+              # (issue 185). Edit through the HA UI or by hand afterwards — this
+              # file is never rewritten by the pod.
+              default_config:
+
+              http:
+                # The `tailscale` ingress proxies to us from a ts-* pod (see
+                # apps/home-assistant-tailscale-ingress.yaml), so the peer address
+                # HA sees is a pod IP. Without these two settings HA rejects the
+                # request ("127.0.0.1 was denied") / mis-attributes clients.
+                # 10.244.0.0/16 is the cluster-wide pod network: each node carries
+                # a /24 inside it (kubectl get nodes -o jsonpath
+                # '{.items[*].spec.podCIDR}' → 10.244.0.0/24 … 10.244.3.0/24), and
+                # the proxy can be rescheduled to any node.
+                use_x_forwarded_for: true
+                trusted_proxies:
+                  - 10.244.0.0/16
+              EOF
+          volumeMounts:
+            - name: config
+              mountPath: /config
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: ["ALL"]
+            seccompProfile:
+              type: RuntimeDefault
+      containers:
+        - name: home-assistant
+          image: ghcr.io/home-assistant/home-assistant:2026.12.1@sha256:fabc5f84d03dec802ed41cf744f6b66440d5b02a93ab5760d30e6b18d0abd630
+          env:
+            - name: TZ
+              value: America/Indiana/Indianapolis
+          ports:
+            - name: http
+              containerPort: 8123
+              protocol: TCP
+          # Host networking means containerPort 8123 IS node:8123. Nothing else
+          # on talos-210-73x binds it (the node ports in use are the kubelet,
+          # API server and the other hostNetwork pods here); re-check with
+          # `ss -ltnp` via `talosctl read /proc/net/tcp` if a port conflict appears.
+          securityContext:
+            # Runs as the image's default (root): the entrypoint installs/repairs
+            # /config state and HA writes .storage directly. Privileges stay
+            # minimal — no CAP_SYS_ADMIN, nothing from the upstream --privileged
+            # recommendation that only exists for USB radio access we do not use.
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: ["ALL"]
+            seccompProfile:
+              type: RuntimeDefault
+          volumeMounts:
+            - name: config
+              mountPath: /config
+          resources:
+            requests:
+              cpu: 250m
+              memory: 512Mi
+            limits:
+              memory: 2Gi
+          startupProbe:
+            httpGet:
+              path: /            # 3xx counts as success; root redirects to /onboarding
+              port: http
+            periodSeconds: 10
+            failureThreshold: 60   # cold start with many integrations can take minutes
+          livenessProbe:
+            httpGet:
+              path: /
+              port: http
+            periodSeconds: 30
+            timeoutSeconds: 10
+            failureThreshold: 5
+          readinessProbe:
+            httpGet:
+              path: /
+              port: http
+            periodSeconds: 10
+            timeoutSeconds: 5
+      volumes:
+        - name: config
+          persistentVolumeClaim:
+            claimName: home-assistant-config
+---
+# ClusterIP Service for in-cluster consumers (and the tailscale ingress
+# backend). With hostNetwork the endpoints are node:8123, which kube-proxy
+# handles normally — handy if HA ever moves off host networking.
+apiVersion: v1
+kind: Service
+metadata:
+  name: home-assistant
+  namespace: default
+  labels:
+    app.kubernetes.io/name: home-assistant
+    app.kubernetes.io/part-of: home-assistant
+spec:
+  type: ClusterIP
+  selector:
+    app.kubernetes.io/name: home-assistant
+  ports:
+    - name: http
+      port: 8123
+      targetPort: http
+      protocol: TCP

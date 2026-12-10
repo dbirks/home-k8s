@@ -1,0 +1,187 @@
+# Matter.js Server (issue 185) — the Matter controller/commissioner that Home
+# Assistant drives over WebSocket. Home Assistant's Matter integration then talks
+# to it at ws://localhost:5580/ws (same host network, same node).
+#
+# CAVEAT copied from upstream, because it matters here: running the Matter server
+# as a standalone container is documented **without official Home Assistant
+# support** — "provided as-is … use it at your own risk if you know what you're
+# doing"
+# (https://github.com/matter-js/matterjs-server/blob/main/docs/docker.md). The
+# officially supported combo is HA OS + the Matter Server add-on. Expect to debug
+# mDNS/IPv6 yourself, and keep the fallback in mind (Matter server on a plain LAN
+# host, or HA OS in a bridged VM) if Thread devices never come online.
+# Also note this is the NEW TypeScript server (matter-js/matterjs-server), the
+# drop-in replacement for the Python Matter Server: same WebSocket API, same
+# /data layout — but it runs UNPRIVILEGED (uid 1000) by default, unlike the
+# Python image. Do not run both controllers against the same HA instance.
+#
+# Image: ghcr.io/matter-js/matterjs-server:1.6.1 (latest stable release,
+# published 2026-11-25; https://github.com/matter-js/matterjs-server/releases).
+# Verified via the registry API that `stable` and `latest` currently resolve to
+# the SAME digest pinned below, so the tag is a label, the digest is the pin.
+#
+# Networking / security:
+#   * hostNetwork: required for Matter/Thread — the server must send and receive
+#     multicast DNS on the LAN segment and route IPv6 into the Thread mesh
+#     (via the OTBR on this node). Pod-network NAT breaks both.
+#   * LISTEN_ADDRESS=127.0.0.1: without it the WebSocket API AND the web
+#     dashboard bind every interface, i.e. port 5580 would be open on the node's
+#     LAN address (today 10.0.0.194, DHCP — re-check) with NO authentication.
+#     The server does support
+#     restricting the bind address (env var / `--listen-address`, documented in
+#     the Security note of docs/docker.md), so we restrict it. HA reaches it over
+#     loopback; nothing else needs to. The built-in container health check probes
+#     the first LISTEN_ADDRESS entry, so an IP literal must come first — 127.0.0.1
+#     satisfies that. Matter device traffic (UDP 5540) and mDNS are unaffected:
+#     LISTEN_ADDRESS only gates the WebSocket/dashboard socket.
+#   * kubectl-based exposure check after rollout:
+#       curl -m3 http://<node-ip>:5580/   → must fail to connect
+#   * If you ever need to reach the dashboard from your workstation, do it with
+#     an SSH port-forward to the node, do NOT widen LISTEN_ADDRESS. Set
+#     DISABLE_DASHBOARD=true instead if you'd rather it not exist at all.
+#
+# Verify:
+#   kubectl -n default get deploy,pod -l app.kubernetes.io/name=matter-server
+#   kubectl -n default logs deploy/matter-server | grep -iE 'listen|5580|error'
+#     → should report binding 127.0.0.1:5580 and no permission errors on /data
+#   from the workstation, with NODE_IP from `kubectl get node -o wide`:
+#     curl -sS -m3 http://$NODE_IP:5580/  → connection refused
+#     (proves the unauthenticated API/dashboard is NOT exposed on the LAN)
+#   then in HA: Settings > Devices & services > Add Integration > Matter, choose
+#   the existing/custom server, URL ws://localhost:5580/ws. It should load fabric
+#   info; commissioning happens from the HA Companion app on a phone.
+#   /data must be owned by uid 1000: this repo's local-path volumes arrive as
+#   root:root and fsGroup is a no-op here (see the init container below and the
+#   same workaround in apps/kiwix/kiwix.yaml). Upstream's version of this fix is
+#   `chown -R 1000:1000 data` — docs/docker.md#permission-issues.
+# Rollback: kubectl -n default delete deploy matter-server. KEEP the PVC — /data
+#   holds fabric keys and every device's access-control state; deleting it means
+#   re-commissioning every bulb (and re-pairing the BILRESA remotes).
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: matter-server
+  namespace: default
+  labels:
+    app.kubernetes.io/name: matter-server
+    app.kubernetes.io/part-of: home-assistant
+spec:
+  replicas: 1
+  # Single writer of /data (fabric state) and of TCP 5580 on the host network.
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: matter-server
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: matter-server
+        app.kubernetes.io/part-of: home-assistant
+    spec:
+      hostNetwork: true
+      dnsPolicy: ClusterFirstWithHostNet
+      nodeSelector:
+        kubernetes.io/hostname: talos-210-73x
+      automountServiceAccountToken: false
+      initContainers:
+        # The image runs as uid 1000 and the server writes fabric keys into
+        # /data on first start, but local-path hands the volume over root:root
+        # and this cluster's kubelet does not apply fsGroup. Root here only to
+        # chown the volume, then straight back to unprivileged.
+        - name: fix-data-dir
+          image: docker.io/library/busybox:latest@sha256:a46257e06c82ad85242d0d38077d0a52d9896389ca60a1a59d3463db586e5fa4
+          command: ["/bin/sh", "-c", "chown -R 1000:1000 /data && chmod 700 /data"]
+          securityContext:
+            runAsUser: 0                      # init-only, for the chown; the server
+            allowPrivilegeEscalation: false   # itself never runs as root
+            capabilities:
+              drop: ["ALL"]
+              add: ["CHOWN", "FOWNER"]
+            seccompProfile:
+              type: RuntimeDefault
+          volumeMounts:
+            - name: data
+              mountPath: /data
+      containers:
+        - name: matter-server
+          image: ghcr.io/matter-js/matterjs-server:1.6.1@sha256:5591f9f65926ca4b13b34cfd9c9888cb9d9ee9f147fe0b04c8e025cbeeee0eb7
+          env:
+            # All configuration is env-based (docs/docker.md); CLI flags would
+            # override these, so none are passed.
+            - name: STORAGE_PATH
+              value: /data
+            - name: LISTEN_ADDRESS
+              value: 127.0.0.1
+            - name: PORT
+              value: "5580"
+            - name: TZ
+              value: America/Indiana/Indianapolis
+            - name: PRIMARY_INTERFACE     # node LAN NIC (talosctl get addresses, 12-09); avoids mDNS on cni0/flannel.1/veths
+              value: enp5s0
+            - name: LOG_LEVEL
+              value: info
+            # V8 old-space cap ≈ 75 % of the 1Gi container limit, per
+            # docs/docker.md#nodejs-memory-limit: with a hard container limit, an
+            # uncapped heap lets V8 grow until the kernel OOM-kills it instead of
+            # collecting. Tune only under real pressure (docs warn a plateau is
+            # normal, not a leak).
+            - name: NODE_OPTIONS
+              value: --max-old-space-size=768
+          ports:
+            - name: ws
+              containerPort: 5580
+              protocol: TCP
+          securityContext:
+            # NET_RAW is the only capability added, and it is a documented
+            # requirement, not a convenience: HA's "ping device" feature makes the
+            # server shell out to ping/ping6, and this node has
+            # net.ipv4.ping_group_range = "1 0" (verified with
+            # `talosctl read /proc/sys/net/ipv4/ping_group_range`), i.e.
+            # unprivileged ICMP is disabled for uid 1000. Upstream's stated
+            # alternative is widening that sysctl host-wide
+            # (docs/docker.md#pinging-device-fails). Still NOT privileged and no
+            # host devices are mounted — only OTBR touches the radio.
+            # Image default is uid 1000, non-root; everything else is dropped.
+            runAsNonRoot: true
+            runAsUser: 1000
+            runAsGroup: 1000
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: ["ALL"]
+              add: ["NET_RAW"]
+            seccompProfile:
+              type: RuntimeDefault
+          volumeMounts:
+            - name: data
+              mountPath: /data
+          resources:
+            requests:
+              cpu: 100m
+              memory: 256Mi
+            limits:
+              memory: 1Gi
+          startupProbe:
+            exec:
+              # bound to 127.0.0.1 only, and kubelet tcp/http probes dial the pod IP (= node LAN IP under hostNetwork)
+              command: ["node", "-e", "require('net').connect(5580,'127.0.0.1').on('connect',()=>process.exit(0)).on('error',()=>process.exit(1))"]
+            periodSeconds: 10
+            failureThreshold: 30
+          livenessProbe:
+            exec:
+              # bound to 127.0.0.1 only, and kubelet tcp/http probes dial the pod IP (= node LAN IP under hostNetwork)
+              command: ["node", "-e", "require('net').connect(5580,'127.0.0.1').on('connect',()=>process.exit(0)).on('error',()=>process.exit(1))"]
+            periodSeconds: 30
+            timeoutSeconds: 5
+            failureThreshold: 5
+          readinessProbe:
+            exec:
+              # bound to 127.0.0.1 only, and kubelet tcp/http probes dial the pod IP (= node LAN IP under hostNetwork)
+              command: ["node", "-e", "require('net').connect(5580,'127.0.0.1').on('connect',()=>process.exit(0)).on('error',()=>process.exit(1))"]
+            periodSeconds: 10
+            timeoutSeconds: 3
+      volumes:
+        - name: data
+          persistentVolumeClaim:
+            claimName: matter-server-data

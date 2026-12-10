@@ -1,0 +1,20 @@
+# Home Assistant config volume (issue 185).
+# Own file on purpose: Flux prunes ./apps recursively, so the PVC must not live
+# inside the Deployment file that could be renamed/removed while HA is parked.
+# Holds HA's whole state (integrations, automation YAML, .storage UUIDs) — include
+# it in backups; nothing here is a git secret but it does contain long-lived
+# access tokens and refresh tokens for cloud integrations.
+# Verify: `kubectl -n default get pvc home-assistant-config` -> Bound.
+# Rollback: delete the Deployment first; keep the PVC (recreating it re-onboards HA).
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: home-assistant-config
+  namespace: default
+spec:
+  accessModes: ["ReadWriteOnce"]
+  storageClassName: local-path
+  resources:
+    requests:
+      storage: 10Gi

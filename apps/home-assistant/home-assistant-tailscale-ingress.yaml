@@ -1,0 +1,37 @@
+# Home Assistant — Tailscale Ingress (issue 185). Same pattern as
+# apps/frigate-tailscale-ingress.yaml: host `home-assistant` → the tailnet-only
+# MagicDNS name home-assistant.beluga-wyvern.ts.net, served by a dedicated
+# ts-home-assistant-ts-* proxy pod with an auto-renewing Let's Encrypt cert.
+# Never reachable from the LAN or the public internet.
+#
+# HA has its own auth (owner account created on first visit, long-lived access
+# tokens stored in the PVC), so tailnet-only exposure is defence-in-depth rather
+# than the only gate. If the pod cannot reach HA because of the reverse-proxy
+# allowlist, see the trusted_proxies block seeded in home-assistant.yaml.
+#
+# Verify: `tailscale status` peer named ts-home-assistant-ts-…, then open
+# https://home-assistant.beluga-wyvern.ts.net.
+# Rollback: kubectl -n default delete ingress home-assistant-ts (the operator
+# cleans up the proxy pod and the tailnet node).
+---
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: home-assistant-ts
+  namespace: default
+spec:
+  ingressClassName: tailscale
+  tls:
+    - hosts:
+        - home-assistant
+  rules:
+    - host: home-assistant
+      http:
+        paths:
+          - path: /
+            pathType: Prefix
+            backend:
+              service:
+                name: home-assistant
+                port:
+                  name: http

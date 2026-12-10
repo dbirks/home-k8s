@@ -1,0 +1,145 @@
+# generic-device-plugin — advertise the SONOFF Thread radio as a schedulable device (issue 185)
+#
+# What this is: upstream squat/generic-device-plugin (https://github.com/squat/generic-device-plugin)
+# running as a device plugin on talos-210-73x so the SONOFF Dongle Plus MG24 (CP210x, the Thread
+# RCP for the OpenThread Border Router pod) can be handed to exactly one pod through a Kubernetes
+# extended resource instead of a privileged hostPath /dev grab. Issue 185 section 2 asked for
+# exactly this ("preferred over unrestricted /dev mount").
+#
+# Only ONE device group is advertised (`thread-radio`, count 1). Deliberately NOT copied from the
+# upstream example manifest: it also exposes /dev/ttyUSB*, /dev/ttyACM*, /dev/video0, /dev/fuse and
+# /dev/snd — a generic serial wildcard would let any pod in the cluster claim the Thread radio (or
+# fight the OTBR pod for it) and would advertise the same device on nodes that have no radio.
+#
+# Resource name: devic.es/thread-radio
+#   The default domain is `devic.es`, NOT `squat.ai` — see `const defaultDomain = "devic.es"` in
+#   https://github.com/squat/generic-device-plugin/blob/generic-device-plugin-0.2.0/config.go and the
+#   `--domain` line of the README usage block. We do not pass --domain, so consumers request
+#   `devic.es/thread-radio: 1`.
+#
+# Device path / symlink behaviour (verified against the code, not guessed):
+#   * Host path is the udev by-id symlink so it survives re-enumeration of the plain /dev/ttyUSBn
+#     number. Confirmed on the node:
+#       talosctl … ls -l /dev/serial/by-id
+#       … -> ../../ttyUSB0        (the only ttyUSB* on talos-210-73x)
+#   * The plugin matches the by-id path with fs.Glob(); an exact (non-glob) pattern is fs.Stat()'d,
+#     which follows symlinks, so the symlink itself is the match and stays the HostPath.
+#   * containerd resolves it before handing the device to the runtime: WithDevices() calls
+#     osi.ResolveSymbolicLink(device.HostPath) then oci.WithDevices(resolved, device.ContainerPath, …)
+#     (https://github.com/containerd/containerd/blob/main/internal/cri/opts/spec_linux_opts.go),
+#     so the container gets a real char-device node with the major/minor of /dev/ttyUSB0.
+#   * We therefore pin `mountPath: /dev/ttyUSB0`: the container always sees a plain UART path, which
+#     is what the OTBR spinel URL wants
+#     (`spinel+hdlc+uart:///dev/ttyUSB0?uart-baudrate=…`), and it keeps pointing at the same physical
+#     radio even if udev ever numbers it ttyUSB1. (Without mountPath the node would be mknod'ed at the
+#     full by-id path — runc does create the parent dirs, see createDeviceNode()/MkdirAllParentInRoot
+#     in https://github.com/opencontainers/runc/blob/main/libcontainer/rootfs_linux.go — so that
+#     works too; we just prefer the simple, stable name.)
+#   * Host node mode is crw------- 0600 root:root; the mode/owner are carried into the container, so
+#     the consumer pod must talk to it as root (or rely on containerd's runAsUser/device-ownership
+#     handling). Consequential for the OTBR pod, not for this plugin.
+#
+# Image pin: upstream publishes no semver image tags — Docker Hub tags are `latest` plus one
+#   per-merge-commit SHA (see https://hub.docker.com/v2/repositories/squat/generic-device-plugin/tags).
+#   Pinned below = commit 55c8dd3 (2026-12-08, current `latest` @ sha256:d057111a…, built against
+#   k8s.io/kubelet 0.37.x, which suits this cluster's v1.36 kubelets). The newest GitHub release,
+#   generic-device-plugin-0.2.0 (2026-10-19), is a Helm-chart release whose tagged commit 7626d56 is
+#   61 commits behind main; if you want strictly that build use
+#   `squat/generic-device-plugin:7626d56@sha256:11fa77056eb09661c08ab9760778eec7fded67b0119fff2536b064b28d1211c1`.
+#
+# Namespace: kube-system, like the other device plugins here (hami-device-plugin,
+#   amd-gpu-device-plugin-daemonset) and like the upstream manifest. kube-system carries no
+#   pod-security label, so `privileged` is accepted there.
+#
+# Verify (after Flux syncs):
+#   kubectl --context admin@home -n kube-system get pods -l app.kubernetes.io/name=generic-device-plugin
+#   kubectl --context admin@home get node talos-210-73x \
+#     -o jsonpath='{.status.allocatable.devic\.es/thread-radio}'   # -> "1"
+#   kubectl --context admin@home -n kube-system logs ds/generic-device-plugin   # "starting listwatch"
+#   A consumed slot disappears from allocatable and comes back when the pod is deleted. If the
+#   dongle is unplugged the plugin stays Running and simply advertises 0 devices (a missing
+#   non-optional path is not an error), so the resource vanishes from allocatable and the OTBR pod
+#   will not be schedulable until it is replugged; re-listwatch runs every 5s.
+#   hostPath /var/lib/kubelet/device-plugins matches what hami-device-plugin uses on this Talos box.
+# Rollback: revert this commit — Flux prunes the DaemonSet, kubelet drops the extended resource,
+#   and anything requesting it goes Pending. No state to clean up.
+---
+apiVersion: apps/v1
+kind: DaemonSet
+metadata:
+  name: generic-device-plugin
+  namespace: kube-system
+  labels:
+    app.kubernetes.io/name: generic-device-plugin
+spec:
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: generic-device-plugin
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: generic-device-plugin
+    spec:
+      # Upstream manifest settings kept as-is (system-node-critical, tolerations, mounts, privileged).
+      priorityClassName: system-node-critical
+      # talos-210-73x is untainted today (`kubectl get node talos-210-73x -o jsonpath='{.spec.taints}'`
+      # -> empty), so nothing here is load-bearing right now; these are upstream's, and they keep the
+      # plugin alive (and schedulable on the control plane) if a control-plane / disk-pressure /
+      # unreachable taint is ever added. nodeSelector below means they cannot pull it onto another node.
+      tolerations:
+        - operator: "Exists"
+          effect: "NoExecute"
+        - operator: "Exists"
+          effect: "NoSchedule"
+      # The radio is physically attached to this one machine; advertising it elsewhere would only
+      # produce unschedulable-in-practice pods. Also keeps other nodes' /dev untouched.
+      nodeSelector:
+        kubernetes.io/hostname: talos-210-73x
+      containers:
+        - name: generic-device-plugin
+          image: squat/generic-device-plugin:55c8dd3@sha256:d057111a08c73fb0dee609fbc24666e58d9786732f96d74e05674c989e30c441
+          imagePullPolicy: IfNotPresent
+          args:
+            - --device
+            - |
+              name: thread-radio
+              groups:
+                - count: 1
+                  paths:
+                    - path: /dev/serial/by-id/usb-SONOFF_SONOFF_Dongle_Plus_MG24_b6a89f5d078cf011b55330b9d9065118-if00-port0
+                      mountPath: /dev/ttyUSB0
+          ports:
+            # --listen default ":8080": Prometheus metrics only (no health endpoint implemented), so
+            # nothing probes it here. Scraping it needs a Service + PodMonitor — left as a follow-up.
+            - name: http
+              containerPort: 8080
+          securityContext:
+            # Upstream's own manifest and the chart both do this. The plugin only needs to register a
+            # socket under the kubelet device-plugins dir and read /dev; if that ever matters, the
+            # narrow fallback from issue 185 is hostPath + a CharDevice-scoped consumer, not privilege.
+            privileged: true
+          resources:
+            requests:
+              cpu: 50m
+              memory: 16Mi
+            limits:
+              # Upstream caps memory at 20Mi; that is tight for a Go binary with a Prometheus
+              # registry and would OOMKill the plugin (taking the Thread radio's health with it).
+              cpu: 200m
+              memory: 64Mi
+          volumeMounts:
+            - name: device-plugin
+              mountPath: /var/lib/kubelet/device-plugins
+            # Needed for discovery: the plugin globs/-stats paths against its own view of /dev, so it
+            # must see the host /dev (including /dev/serial/by-id) to find the radio at all.
+            - name: dev
+              mountPath: /dev
+      volumes:
+        - name: device-plugin
+          hostPath:
+            path: /var/lib/kubelet/device-plugins
+        - name: dev
+          hostPath:
+            path: /dev
+  updateStrategy:
+    type: RollingUpdate
