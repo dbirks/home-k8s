@@ -29,7 +29,7 @@
 #   exists, HA is unprotected (upstream locks onboarding after ~10 h), so do that
 #   first step over https://home-assistant.beluga-wyvern.ts.net, not from a LAN
 #   client. Private/LAN source addresses are never IP-banned by HA's default
-#   ban logic, so the trusted_proxies seed below is about proxy header handling,
+#   ban logic, so the .storage/http proxy seed below is about proxy header handling,
 #   not about locking yourself out of the node-local health checks.
 # Rollback: kubectl -n default delete deploy home-assistant (PVC survives).
 #   To revert to no-GitOps HA, also delete the Service and the Ingress.
@@ -83,28 +83,32 @@ spec:
           args:
             - |
               set -eu
+              # HA 2026.12 moved http: into .storage/http. A YAML http: block is
+              # migrated once into a "pending" trial that auto-reverts to defaults
+              # unless promoted in the UI within 5 min, then ignored for good (hit
+              # 2026-12-09: tailnet 400). So seed the stored STABLE slot directly.
+              # Proxies: the tailscale ingress reaches us from a ts-* pod
+              # (10.244.0.0/16, any node) or SNATed by flannel to that node's LAN IP
+              # (seen 10.0.0.103 -> 400 "untrusted proxy"), hence 10.0.0.0/24.
+              # Later changes: Settings > System > Network in the UI.
+              mkdir -p /config/.storage
+              test -s /config/.storage/http || cat > /config/.storage/http <<'EOF'
+              {"version": 3, "minor_version": 2, "key": "http", "data": {"stable": {
+                "server_port": 8123, "use_x_forwarded_for": true,
+                "trusted_proxies": ["10.244.0.0/16", "10.0.0.0/24"],
+                "cors_allowed_origins": ["https://cast.home-assistant.io"],
+                "login_attempts_threshold": -1, "ip_ban_enabled": true,
+                "ssl_profile": "intermediate_v6", "use_x_frame_options": true,
+                "ssl_peer_certificate_remote": false,
+                "created_at": "2026-12-10T00:00:00+00:00", "error": null, "error_message": null},
+                "pending": null, "yaml_migration_done": true}}
+              EOF
               test -s /config/configuration.yaml && exit 0
               cat > /config/configuration.yaml <<'EOF'
               # Seeded by apps/home-assistant/home-assistant.yaml on first boot
               # (issue 185). Edit through the HA UI or by hand afterwards — this
-              # file is never rewritten by the pod.
+              # file is never rewritten by the pod. http: lives in .storage/http.
               default_config:
-
-              http:
-                # The `tailscale` ingress proxies to us from a ts-* pod (see
-                # apps/home-assistant-tailscale-ingress.yaml), so the peer address
-                # HA sees is a pod IP. Without these two settings HA rejects the
-                # request ("127.0.0.1 was denied") / mis-attributes clients.
-                # 10.244.0.0/16 is the cluster-wide pod network: each node carries
-                # a /24 inside it (kubectl get nodes -o jsonpath
-                # '{.items[*].spec.podCIDR}' → 10.244.0.0/24 … 10.244.3.0/24), and
-                # the proxy can be rescheduled to any node.
-                use_x_forwarded_for: true
-                trusted_proxies:
-                  - 10.244.0.0/16
-                  # hostNetwork HA sees the tailscale proxy's traffic SNATed by flannel
-                  # to that node's LAN IP (seen: 10.0.0.103 -> 400 "untrusted proxy").
-                  - 10.0.0.0/24
               EOF
           volumeMounts:
             - name: config
