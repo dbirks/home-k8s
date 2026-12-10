@@ -30,7 +30,7 @@ metadata:
   namespace: default
   labels: { app.kubernetes.io/name: qwen4-35b-vllm }
 spec:
-  replicas: 1                                    # RUN I A/B (2026-12-10); run G is the fallback. Gizlang A/B 2026-12-09 lost on trust, deleted (qwen4-serving skill, #181)
+  replicas: 1                                    # LIVE: RUN I (2026-12-10), run G is the rollback. Gizlang A/B 2026-12-09 lost on trust, deleted (qwen4-serving skill, #181)
   strategy: { type: Recreate }                   # one 5090; never surge a second copy
   selector:
     matchLabels: { app.kubernetes.io/name: qwen4-35b-vllm }
@@ -62,11 +62,13 @@ spec:
           #   + the same PR 72130 overlay. Same pool (882,513), needles 5/5 at 405K, 12/12, but slower with no other traffic:
           #   C4 479 vs run G 501, C6 618 (571-643) vs 654, 6 x 32K 200 vs 217, TTFT up. Without MTP decode M <= 6, so the
           #   M 5..48 plans barely apply. Re-test once an image ships PR 72130 merged.
-          # RUN I A/B (2026-12-10 daily sweep): nightly a7969e711 (vllm 0.35.0rc1.dev714, CUDA 13.2.1, torch cu132, flashinfer
+          # RUN I = LIVE (2026-12-10 daily sweep, won the A/B): nightly a7969e711 (vllm 0.35.0rc1.dev714, CUDA 13.2.1, torch cu132, flashinfer
           #   0.7.6.post1) is the first image with PR 72950 (FlashInfer GDN prefill in place on the state cache; auto on SM12x with
           #   CUDA >= 13). PR 72130 still open: same qsa.py overlay (blob unchanged), model.py = the PR 3-way merged onto this
           #   image's file (configmap key nvidia_model_a7969e7.py). Run G baseline same day: C1 158 / C4 485 / C6 638, 6 x 32K 220.
-          #   RUN G (fallback) = nightly@sha256:4b408d611f4b4ec2956a39e3eea489c4735c602b3923a2551e0fa58c036a3af8 + subPath nvidia_model.py
+          #   Run I: pool 895,458 (+1.5% vs 882,513), C1 158 / C4 486 / C6 652, 6 x 32K 222, quality 12/12, needles 5/5 at
+          #   404,917 and 521,504 tokens, 0 preemptions. Log: "Using FlashInfer GDN prefill kernel", block 576.
+          #   ROLLBACK to RUN G = nightly@sha256:4b408d611f4b4ec2956a39e3eea489c4735c602b3923a2551e0fa58c036a3af8 + subPath nvidia_model.py
           image: docker.io/vllm/vllm-openai:nightly@sha256:a1773c2269541e59501b576d7c1b38f0e1726166b8b1620a68bd62dc41457abb
           # Entrypoint is ["vllm","serve"]. NOTE: there is NO --model-path in this build
           # (that is SGLang's spelling); vLLM takes the model as `--model` or as the
@@ -226,7 +228,7 @@ spec:
             - { name: engram-cache, mountPath: /var/lib/engram }      # unused by disk_offload (no copy-out, per [E]);
                                                                      # present so a swap to cpu_offload / a file-backed
                                                                      # experiment has somewhere to write
-            # RUN G = LIVE (2026-12-06): vLLM PR 72130 overlay (apps/qwen4-35b-vllm-pr72130.yaml): attention block 576 tokens
+            # RUN G (2026-12-06, live until run I on 12-10): vLLM PR 72130 overlay (apps/qwen4-35b-vllm-pr72130.yaml): attention block 576 tokens
             #   (was ~2,112, finer prefix-cache hits), pool 870,484 (+0.8% over F3), C1 160 / C6 636, 6 x 32K C6 219, needles 5/5
             #   at 520K, 12/12. Remove these two mounts + the volume to roll back to F3.
             - { name: pr72130, mountPath: /usr/local/lib/python3.14/dist-packages/vllm/models/qwen4_exp/common/qsa.py, subPath: common_qsa.py, readOnly: true }

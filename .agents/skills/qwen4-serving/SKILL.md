@@ -61,7 +61,9 @@ first image with PR 72087 (Triton NVFP4 QSA decode for SM12x) and PR 71869 (SM12
 | F nightly | 0.92 | 717,775 | 168 | 493 | 631 | n/a |
 | F2 nightly | 0.94 | 823,881 | 167 | 478 | 627 | 221 |
 | F3 nightly | 0.95 | 863,410 | 154 | n/a | 600 | 211 |
-| **G = F3 + PR 72130 overlay (live)** | **0.95** | **870,484** | 160 | n/a | 636 | 219 |
+| G = F3 + PR 72130 overlay (live 12-06..12-10) | 0.95 | 870,484 | 160 | n/a | 636 | 219 |
+| G re-baseline 12-10 (860K ctx) | 0.95 | 882,513 | 158 | 485 | 638 | 220 |
+| **I = nightly a7969e711 + overlay re-merged (live)** | **0.95** | **895,458** | 158 | 486 | 652 | 222 |
 
 Needles 5/5 at 520,055 tokens (26 s), math/code 12/12, no OOM. 2026-12-07: max-model-len and the Collective context raised to 860,000 (pool then reads 882,513);
 needles 5/5 at 848,597 prompt tokens (118 s, filler text + 5 keys), no OOM. One such request holds ~all of the shared pool. The nightly reserves more at the same mem-util
@@ -84,6 +86,18 @@ Find the next candidate the same way: a read-only inspect Job on the new digest 
 kernel) with the same overlay. It had the same pool and passed the same checks, but it was slower on an idle engine: C4 479 vs 501,
 C6 ~618 vs 654, and 6 x 32K 200 vs 217. PR 72560 only changes M = 5..48 tokens per step. Without MTP, our decode step is M <= 6,
 so it barely applies.
+**Run I (2026-12-10) won, now live.** Nightly a7969e711 (`nightly@sha256:a1773c22…`, CUDA 13.2.1, torch cu132) is the first
+image with PR 72950 (FlashInfer GDN prefill reads/writes the recurrent state in place, so KV sizing no longer reserves a
+per-seq prefill copy; log `Using FlashInfer GDN prefill kernel (requested=auto ...)`). Pool +1.5%, C6 +2%, rest level;
+quality 12/12, needles 5/5 at 521,504 tokens (29 s), 0 preemptions. First boot JIT-compiles the SM120 CuTe-DSL GDN kernels
+(~90 s, persisted under /vllm-cache), boot ~5 min.
+**Re-merging the overlay when upstream moved a file:** upstream `nvidia/model.py` had changed (#71846 dropped the pre-5.18
+layer-type alias, #72846 added an MTP embed import), so instead of mounting the old PR-head file we 3-way merged the PR onto
+the new image's file: fetch the file at the PR base, PR head and image commit (`gh api repos/vllm-project/vllm/contents/<f>?ref=<sha>
+-H "Accept: application/vnd.github.raw"`), `git merge-file -p new base pr > merged`, check it parses, then add it as a NEW
+ConfigMap key (`nvidia_model_a7969e7.py`) so the rollback's key stays. Also confirm the hook's caller still exists
+(`grep get_packed_hybrid_block_size vllm/platforms/interface.py` in the inspect Job).
+Rollback from I to G: image digest `4b408d61…` and subPath `nvidia_model.py` (both noted in the manifest).
 A/B method that works: re-baseline the live engine first (conc_sweep `--levels 1,4,6 --repeats 3`, then 6 x 32K `--repeats 2`).
 Check `vllm:request_success_total` afterwards: it should equal your own request count, which proves no Collective traffic
 leaked in. Before keeping the overlay on a new image, check the overlaid files' git blob SHAs, and whether upstream changed them.
