@@ -30,7 +30,7 @@ metadata:
   namespace: default
   labels: { app.kubernetes.io/name: qwen4-35b-vllm }
 spec:
-  replicas: 1                                    # LIVE: RUN G. Gizlang A/B 2026-12-09 (apps/qwen4-gizlang.yaml) rolled back, see #181
+  replicas: 1                                    # LIVE: RUN G. Gizlang A/B 2026-12-09 lost on trust, trial deleted (qwen4-serving skill, #181)
   strategy: { type: Recreate }                   # one 5090; never surge a second copy
   selector:
     matchLabels: { app.kubernetes.io/name: qwen4-35b-vllm }

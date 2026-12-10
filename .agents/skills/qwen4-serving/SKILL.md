@@ -174,3 +174,20 @@ prompts; random-word sweep prompts make every drafter look bad.
 ## Rollback
 Set `apps/qwen4-35b-sglang.yaml` replicas 0, set `apps/minicpm5-15b-nvfp4-vllm.yaml` replicas 1, uncomment the
 `minicpm5-15b-nvfp4` blocks in both contributor files. Keep both PVCs.
+
+## Gizlang trial (2026-12-09) — deleted, closed source
+
+Giz Inc.'s `gizlang` runtime serving `gizai/Qwen4-35B-A3B-Gizlang-NV4` on the 5090 was trialled for a
+run-G A/B (apps/qwen4-gizlang.yaml, now deleted). Measured, same harnesses as run G:
+
+- realsweep real prompts (tok/s): C1 **378 vs 164** (2.3x), C4 **510 vs 508**, C6 **676 vs 664**.
+- conc_sweep random words: C1 308 vs 160, C4 581 vs 501, C6 827 vs 654.
+- 6 × 32K cold: 238 vs 219. Quality 12/12; needles 5/5 at 327K tokens.
+- Context **453,824 tokens per slot × 8** (run G: ~860K for a single request).
+- **0 outbound attempts** from the binary in a sealed jail (pod-egress-jail skill).
+
+Deleted because the engine is closed source: gizstack.com/license (12-09) says "GizInfer … under their
+own terms", `gizai/gizlang` 404s, the vendor deleted the reviewed build within a day, releases are
+hourly. Nothing here depends on their goodwill — pinned tar + sha256, weights from HF without a token,
+the cluster never talks to gizstack. Reusable outcome: the **pod-egress-jail** skill. If single-stream
+speed is what mattered, test **Basalt** (MIT) instead.
