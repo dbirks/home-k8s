@@ -440,3 +440,44 @@ spec:
           resources:
             requests: { cpu: 100m, memory: 256Mi }
             limits: { memory: 2Gi }
+---
+# 2026-12-10 daily sweep (#181): vllm nightly a7969e711 (index sha256:a1773c22, amd64 3dc0e930, built 12-10T07:07Z) is the first
+# image with PR 72950 (FlashInfer GDN prefill on the state cache in place; frees the per-seq prefill state copy that KV sizing
+# reserves). PR 72130 still open, so the overlay stays, but upstream nvidia/model.py moved (blob fe1e72f1: #71846 alias drop,
+# #72846 MTP embed import), so run I mounts a 3-way merge of the PR onto it. Read-only inspect (and pre-pull): CUDA gate,
+# python path for the overlay mounts, blob SHAs, the packed-hybrid-block-size caller, and the GDN prefill backend gate.
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: qwen4-35b-vllm-nightly-a7969e71-inspect
+  namespace: default
+spec:
+  ttlSecondsAfterFinished: 86400
+  backoffLimit: 1
+  template:
+    spec:
+      restartPolicy: Never
+      enableServiceLinks: false
+      automountServiceAccountToken: false
+      nodeSelector: { home-k8s/egpu: rtx5090 }
+      containers:
+        - name: inspect
+          image: docker.io/vllm/vllm-openai:nightly@sha256:3dc0e930309e7a7806f4616a2d147666ad51fa4c41bb3c56e8a25a9dc8b9e26d
+          command: ["/bin/sh", "-c"]
+          args:
+            - |
+              env | grep -E "^(CUDA_VERSION|NVIDIA_REQUIRE_CUDA|VLLM_BUILD_COMMIT)=" || true
+              python3 - <<'PY'
+              import hashlib, os, subprocess, torch, vllm, transformers, flashinfer
+              print("torch", torch.__version__, "cuda", torch.version.cuda, "| vllm", vllm.__version__, "| transformers", transformers.__version__, "| flashinfer", flashinfer.__version__)
+              V = os.path.dirname(vllm.__file__); print("vllm dir", V)
+              for f in ["models/qwen4_exp/common/qsa.py", "models/qwen4_exp/nvidia/model.py"]:
+                  b = open(os.path.join(V, f), "rb").read()
+                  print(f, "git-blob", hashlib.sha1(b"blob %d\0" % len(b) + b).hexdigest())
+              print(subprocess.run(["grep", "-rn", "--include=*.py", "get_packed_hybrid_block_size", V], capture_output=True, text=True).stdout)
+              g = os.path.join(V, "model_executor/layers/mamba/gdn/qwen_gdn_linear_attn.py")
+              print(subprocess.run(["grep", "-n", "-iE", "flashinfer|in.place|capability|cuda", g], capture_output=True, text=True).stdout[:6000])
+              PY
+          resources:
+            requests: { cpu: 100m, memory: 256Mi }
+            limits: { memory: 2Gi }
