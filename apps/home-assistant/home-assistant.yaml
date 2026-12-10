@@ -102,6 +102,9 @@ spec:
                 use_x_forwarded_for: true
                 trusted_proxies:
                   - 10.244.0.0/16
+                  # hostNetwork HA sees the tailscale proxy's traffic SNATed by flannel
+                  # to that node's LAN IP (seen: 10.0.0.103 -> 400 "untrusted proxy").
+                  - 10.0.0.0/24
               EOF
           volumeMounts:
             - name: config
@@ -131,9 +134,12 @@ spec:
             # /config state and HA writes .storage directly. Privileges stay
             # minimal — no CAP_SYS_ADMIN, nothing from the upstream --privileged
             # recommendation that only exists for USB radio access we do not use.
+            # NET_RAW: DHCP discovery (aiodhcpwatcher raw socket; without it
+            # "Cannot watch for dhcp packets: [Errno 1] Operation not permitted").
             allowPrivilegeEscalation: false
             capabilities:
               drop: ["ALL"]
+              add: ["NET_RAW"]
             seccompProfile:
               type: RuntimeDefault
           volumeMounts:
