@@ -204,4 +204,24 @@ Deleted because the engine is closed source: gizstack.com/license (12-09) says "
 own terms", `gizai/gizlang` 404s, the vendor deleted the reviewed build within a day, releases are
 hourly. Nothing here depends on their goodwill — pinned tar + sha256, weights from HF without a token,
 the cluster never talks to gizstack. Reusable outcome: the **pod-egress-jail** skill. If single-stream
-speed is what mattered, test **Basalt** (MIT) instead.
+speed is what mattered, test **Basalt** (MIT) instead (done 2026-12-11, see below).
+
+## Basalt trial (2026-12-11) - parked, vLLM run I stays
+`apps/qwen4-35b-basalt.yaml` (replicas 0) + `apps/qwen4-35b-basalt-pack.yaml` (PVC + pinned, sha-checked download of
+`jesdga/Qwen4-35B-A3B-Basalt` `Qwen4-35B-A3B-NVFP4.basalt`, 34.4 GB). Image `ghcr.io/dbirks/basalt:v0.7.2` from the release
+archive (`gh workflow run build-basalt.yaml -f version=v0.7.2 -f sha256=<archive sha256>`; built with CUDA 13.0.2, fine on R580).
+Flags: `--max-running 6 --kv nvfp4 --max-context 1048576 --ple-io direct`, DFlash 2 drafting by default. Boot: ~30 min image
+pull the first time, then ~1 min load (19.1 GiB on the card). `chat_template_kwargs.enable_thinking:false` and
+`reasoning_effort:"none"` both turn thinking off, so the same harnesses work. Swap = replicas in both files, one commit.
+
+Measured against run I (port-forward to svc/qwen4-35b-basalt, idle engine):
+- conc_sweep random words: C1 decode 319-408 per request (vLLM 166), C4 ~538 agg (486), C6 ~653 (652).
+- realsweep real prompts: C1 ~337, C4 ~669, C6 ~780 tok/s (run G on 12-09: 164 / 508 / 664).
+- 6 x 32K cold: **96-118** agg, TTFT 14 s (vLLM 222, 6 s). Quality 12/12. Needles 5/5 at 521,504 tokens in 22 s.
+- Prefix reuse: follow-up turns on a 138K context start in 0.07-0.09 s.
+Why it lost: prompt reads are fast only while VRAM is free (`a read keeps its buffers ... and lends no cache slot`, 25K
+tok/s). Once the KV holds other conversations, a read **lends expert-cache slots** and the experts come back over the
+Thunderbolt link (PCIe probe 2.6 GB/s, `pcie_frac 0.07`): a 138K real-code prompt read at 5.7-6.1K tok/s. Six agents with
+long contexts would live in that regime. It also pins a 16 GiB RAM copy of the experts (`FileExpertSource ... page-locked`),
+leaving ~6 GiB free on the 31 GiB laptop, so `--ple-io ram` (+10.7 GiB) does not fit. Revisit for a single-user fast-chat
+role, on a card with a real PCIe slot, or if Basalt adds a no-lend prompt mode.
