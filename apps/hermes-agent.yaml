@@ -89,7 +89,11 @@ spec:
             - { name: data, mountPath: /opt/data }
       containers:
         - name: hermes
-          image: docker.io/nousresearch/hermes-agent:v0.23.1@sha256:276d44685c65c0cb2a25f190b63c65c8906f9dc76486fb1c05ae71b5826bda08
+          # v1.0.2 (2026-12-11, "Olympus" 1.0 line). Rollback: v0.23.1@sha256:276d44685c65c0cb2a25f190b63c65c8906f9dc76486fb1c05ae71b5826bda08
+          # plus the /opt/data tarball taken before the upgrade (hermes-agent skill). 1.0 notes that touch us: dashboard
+          # chats now run in the gateway (dashboard.sessions default), the redesigned Webapp is served by the same 9119
+          # server behind the same OIDC gate, /reload-mcp -> /reload mcp, subagents have no step cap by default.
+          image: docker.io/nousresearch/hermes-agent:v1.0.2@sha256:08cb9e4a747055943ab6e7d9c3940c1a622cd032e7bf2f0c63cf9afcb080158a
           args: ["gateway", "run"]
           env:
             - { name: HERMES_DASHBOARD, value: "1" }
