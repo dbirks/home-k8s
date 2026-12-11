@@ -30,7 +30,7 @@ metadata:
   namespace: default
   labels: { app.kubernetes.io/name: qwen4-35b-vllm }
 spec:
-  replicas: 0                                    # BASALT TRIAL 2026-12-11 (apps/qwen4-35b-basalt.yaml); back to 1 = RUN I (2026-12-10), run G is the rollback. Gizlang A/B 2026-12-09 lost on trust, deleted (qwen4-serving skill, #181)
+  replicas: 1                                    # LIVE: RUN I (2026-12-10), run G is the rollback. Basalt trial 2026-12-11 parked (apps/qwen4-35b-basalt.yaml, qwen4-serving skill) Gizlang A/B 2026-12-09 lost on trust, deleted (qwen4-serving skill, #181)
   strategy: { type: Recreate }                   # one 5090; never surge a second copy
   selector:
     matchLabels: { app.kubernetes.io/name: qwen4-35b-vllm }

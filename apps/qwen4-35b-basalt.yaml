@@ -32,7 +32,12 @@ metadata:
   labels:
     app.kubernetes.io/name: qwen4-35b-basalt
 spec:
-  replicas: 1                     # TRIAL RUNNING 2026-12-11: flip together with apps/qwen4-35b-vllm.yaml (one 5090)
+  replicas: 0                     # PARKED after the 2026-12-11 trial; flip together with apps/qwen4-35b-vllm.yaml (one 5090)
+  # Trial vs vLLM run I (same harnesses, idle engine): 1 request ~2x decode (random words 319-408 vs 166; real prompts
+  #   ~337 vs 164), 4/6 at once +10-18% on real prompts (669 / 780), quality 12/12, needles 5/5 at 521,504 tokens in 22 s,
+  #   warm follow-up turns 0.07-0.09 s. LOST on cold long prompts: 6 x 32K = 96-118 vs 222 tok/s (TTFT 14 s vs 6 s), and a
+  #   138K real-code prompt read at 5.7-6.1K tok/s once KV held other conversations ("a read lends cache slots", experts
+  #   come back over the 2.6 GB/s Thunderbolt link). Also pins 16 GiB of host RAM (expert RAM copy): laptop left ~6 GiB free.
   strategy:
     type: Recreate
   selector:
