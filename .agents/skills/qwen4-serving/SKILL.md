@@ -225,3 +225,18 @@ Thunderbolt link (PCIe probe 2.6 GB/s, `pcie_frac 0.07`): a 138K real-code promp
 long contexts would live in that regime. It also pins a 16 GiB RAM copy of the experts (`FileExpertSource ... page-locked`),
 leaving ~6 GiB free on the 31 GiB laptop, so `--ple-io ram` (+10.7 GiB) does not fit. Revisit for a single-user fast-chat
 role, on a card with a real PCIe slot, or if Basalt adds a no-lend prompt mode.
+
+### Basalt: the "everything stays in VRAM" flag set (from the v0.7.2 docs + source, NOT yet run)
+`--max-running 6 --max-context 131072 --kv nvfp4 --vram-elastic --expert-cache 10240 --prefill 8192 --ple-io direct`
+(optional `--resident-budget-gib 1` to shrink the 16 GiB pinned RAM copy; 0 is rejected).
+- `--vram-elastic` turns elastic KV off: each slot holds its whole context up front, so the KV never borrows expert slots.
+  Docs table says Flash-Next only, but the code applies it to Qwen4 too; untested here.
+- Elastic KV kicks in above 4,096 tokens per slot once there is more than one slot (not 32,768); the "idle KV to RAM after 15 s"
+  is 15 busy-seconds and only fires under VRAM pressure, so with no pressure nothing leaves the card.
+- Prompt reads get their own buffers only if free VRAM covers reserve + 1 GiB + the chunk; else they lend expert slots
+  (no switch to forbid it). `--prefill 8192` roughly halves the chunk buffers (~3.5 GiB at 16K).
+- Budget: ~31.3 usable - 19.1 weights - 1.5 drafter/graphs - 0.7 reserve - 1.0 read headroom - ~2 chunk = ~7 GiB KV;
+  ~8.5 KB/token incl. the drafter -> ~820-950K tokens. 6 x 131,072 is tight; fall back to 6 x 98,304.
+- Proof in logs: experts `100%`, `kv` line not `elastic`, every read says `lends no cache slot`, `done` lines `hit=100%`
+  with no pcie share, `/metrics` pcie_rx_mb flat. Never: `a read lends cache slots`, `idle conversation ... to RAM`.
+- Always over the link regardless: PLE n-gram rows (`--ple-io direct`), DFlash2 rows outside its vocab list, small state checkpoints.
