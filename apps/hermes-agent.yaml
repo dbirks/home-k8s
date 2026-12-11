@@ -16,8 +16,8 @@
 # Hermes' docs say confidential clients are unsupported, but v0.22.5's code layers client_secret on top of
 # PKCE (HERMES_DASHBOARD_OIDC_CLIENT_SECRET), and tsidp only issues confidential clients — so it is direct,
 # no proxy. Any tsidp identity (= tailnet user) can log in; Hermes has no allowlist, so the tailnet ACL is
-# the user boundary. The dashboard binds 0.0.0.0 (in-pod), which force-engages the auth gate (fail closed).
-# The OpenAI-compatible API server (8642) stays off; only 9119 is exposed, via hermes-dashboard-tailscale-ingress.
+# the user boundary. The Webapp (gateway, since 1.0) binds 0.0.0.0 in-pod, which force-engages the auth gate (fail closed).
+# The OpenAI-compatible API server listens on 127.0.0.1:8642 only (in-pod); only 9119 is exposed, via hermes-dashboard-tailscale-ingress.
 #
 # Server-side OIDC calls go to the tailnet-only issuer, which pods can't resolve: hostAliases maps it to the
 # idp egress ClusterIP (infra/tailscale-egress-idp.yaml; re-check if that egress is ever recreated).
@@ -96,9 +96,10 @@ spec:
           image: docker.io/nousresearch/hermes-agent:v1.0.2@sha256:08cb9e4a747055943ab6e7d9c3940c1a622cd032e7bf2f0c63cf9afcb080158a
           args: ["gateway", "run"]
           env:
-            - { name: HERMES_DASHBOARD, value: "1" }
-            - { name: HERMES_DASHBOARD_HOST, value: "0.0.0.0" }
-            - { name: HERMES_DASHBOARD_PORT, value: "9119" }
+            # 1.0: the old s6 dashboard slot is deprecated; the GATEWAY now serves the Webapp (and the classic
+            # dashboard API) on 9119 from config.yaml webapp.{enabled,host,port,public_url} (set by hand, see the
+            # skill). HERMES_DASHBOARD is unset so the s6 slot stays down. Rollback: HERMES_DASHBOARD=1 + webapp.enabled false.
+            # The HERMES_DASHBOARD_OIDC_* vars still configure the self-hosted OIDC gate for the gateway's server.
             - { name: HERMES_DASHBOARD_PUBLIC_URL, value: "https://hermes.beluga-wyvern.ts.net" }
             - { name: HERMES_DASHBOARD_OIDC_ISSUER, value: "https://idp.beluga-wyvern.ts.net" }
             - { name: HERMES_DASHBOARD_OIDC_CLIENT_ID, value: "49e3c44121567a4fab67116283f88af4" }   # tsidp client "hermes"
