@@ -1,0 +1,123 @@
+# Qwen4-35B-A3B on Basalt (github.com/jesdga95/basalt, MIT, C++ engine for Blackwell) on the laptop's Thunderbolt RTX 5090
+# (talos-8me-tcy), issue 181. TRIAL 2026-12-10/11 against the live vLLM run I (apps/qwen4-35b-vllm.yaml): both take the
+# whole card, so exactly one of the two may be at replicas 1. Not wired into the Collective during the trial; test it over
+# a port-forward to svc/qwen4-35b-basalt.
+# Image: Basalt v0.7.2 release archive (built with CUDA 13.0.2, needs driver >= 580.95.05, glibc 2.38) on the CUDA 13.0.2
+#   runtime (build/basalt + .github/workflows/build-basalt.yaml, archive sha256 2fea0afd...).
+# Pack: jesdga/Qwen4-35B-A3B-Basalt Qwen4-35B-A3B-NVFP4.basalt (apps/qwen4-35b-basalt-pack.yaml): NVFP4 routed experts,
+#   int8 dense rows, FP8 hyper-connections, IQ4_NL n-gram (PLE) table, MTP + RadixArk DFlash 2 drafters inside.
+# Flags (docs/models/qwen4-35b-a3b.md @ v0.7.2):
+#   --max-running 6        6 requests at once like vLLM's max-num-seqs 6 (default is 1); slots draw on one KV pool.
+#   --kv nvfp4             7.0 KB/token (int8 11.8); the docs: at 1,048,576 cells every expert stays in VRAM on a 5090.
+#   --max-context 1048576  the pool every running request shares.
+#   --ple-io direct        (default) PLE rows read from the NVMe PVC: no locked RAM (ram would lock +10.7 GiB of 31).
+#   drafting               DFlash 2 by default (--spec 8).
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: qwen4-35b-basalt
+  namespace: default
+spec:
+  selector:
+    app.kubernetes.io/name: qwen4-35b-basalt
+  ports:
+    - { name: http, port: 8000, targetPort: 8000 }
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: qwen4-35b-basalt
+  namespace: default
+  labels:
+    app.kubernetes.io/name: qwen4-35b-basalt
+spec:
+  replicas: 1                     # TRIAL RUNNING 2026-12-11: flip together with apps/qwen4-35b-vllm.yaml (one 5090)
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: qwen4-35b-basalt
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: qwen4-35b-basalt
+    spec:
+      runtimeClassName: nvidia
+      enableServiceLinks: false
+      automountServiceAccountToken: false
+      nodeSelector: { home-k8s/egpu: rtx5090 }
+      terminationGracePeriodSeconds: 60
+      initContainers:
+        - name: wait-pack
+          image: python:3.12-slim
+          command: ["sh", "-c", "until [ -f /models/.verified ]; do echo waiting for pack; sleep 15; done"]
+          resources:
+            requests: { cpu: 10m, memory: 16Mi }
+            limits: { memory: 64Mi }
+          volumeMounts:
+            - { name: pack, mountPath: /models, readOnly: true }
+      containers:
+        - name: main
+          image: ghcr.io/dbirks/basalt:v0.7.2@sha256:d47bad83c4ee68a5cd89b08bd7d34dcbde21e419e8c59b15d1009fa45857abd5
+          args:
+            - "/models/Qwen4-35B-A3B-NVFP4.basalt"
+            - "--alias"
+            - "qwen4-35b-a3b"
+            - "--host"
+            - "0.0.0.0"
+            - "--port"
+            - "8000"
+            - "--allowed-host"
+            - "qwen4-35b-basalt.default.svc.cluster.local"
+            - "--allowed-host"
+            - "qwen4-35b-basalt"
+            - "--allowed-host"
+            - "127.0.0.1"
+            - "--allowed-host"
+            - "localhost"
+            - "--gpu"
+            - "0"
+            - "--max-running"
+            - "6"
+            - "--kv"
+            - "nvfp4"
+            - "--max-context"
+            - "1048576"
+            - "--ple-io"
+            - "direct"
+          env:
+            - { name: NVIDIA_VISIBLE_DEVICES, value: "all" }
+            - { name: CUDA_DISABLE_CONTROL, value: "true" }
+          ports:
+            - containerPort: 8000
+          startupProbe:
+            httpGet: { path: /health, port: 8000 }
+            periodSeconds: 10
+            timeoutSeconds: 5
+            failureThreshold: 120
+          livenessProbe:
+            httpGet: { path: /health, port: 8000 }
+            periodSeconds: 20
+            timeoutSeconds: 10
+            failureThreshold: 6
+          readinessProbe:
+            httpGet: { path: /health, port: 8000 }
+            periodSeconds: 10
+            timeoutSeconds: 5
+          resources:
+            limits: { nvidia.com/gpu: "1", nvidia.com/gpumem-percentage: "100", cpu: "6", memory: 24Gi }
+            requests: { cpu: "2", memory: 6Gi }
+          volumeMounts:
+            - { name: pack, mountPath: /models, readOnly: true }
+            - { name: home, mountPath: /data }
+            - { name: dshm, mountPath: /dev/shm }
+      volumes:
+        - name: pack
+          persistentVolumeClaim:
+            claimName: qwen4-35b-basalt-pack
+            readOnly: true
+        - name: home
+          emptyDir: { sizeLimit: 4Gi }
+        - name: dshm
+          emptyDir: { medium: Memory, sizeLimit: 2Gi }
