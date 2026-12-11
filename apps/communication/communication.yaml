@@ -578,6 +578,8 @@ spec:
             - {name: HOME, value: /home/worker}
             - {name: COMMUNICATION_AGENT_GIT_NAME, value: "Communication Worker"}
             - {name: COMMUNICATION_AGENT_GIT_EMAIL, value: worker@communication.invalid}
+            # ADR-0095: serve's address as agent sandboxes reach it (project orchestrator session tools).
+            - {name: COMMUNICATION_ORCHESTRATOR_URL, value: "http://communication.default.svc.cluster.local"}
             - {name: COMMUNICATION_MODEL_CHAT_BASE_URL, value: "https://llm-collective.e-gineering.com/v1"}
             - {name: COMMUNICATION_MODEL_CHAT_MODELS, value: david-birks/qwen3-8-flash-next}
             # Where the claude launcher finds its login (launchers.go AuthEnvVars);
