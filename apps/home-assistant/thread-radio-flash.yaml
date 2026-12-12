@@ -5,7 +5,7 @@
 # v2025.6.2-update1 stable, served from SONOFF's own firmware repo). Rollback to Zigbee: the same Job with
 # the ..._zigbee_ncp_8.2.2.0_460800_sw_flow.gbl from the same manifest.
 #
-# Read the result:  kubectl --context admin@home -n default logs job/thread-radio-flash
+# Read the result:  kubectl --context admin@home -n default logs job/thread-radio-flash2
 #   must end with the spinel probe succeeding at 460800.
 # REMOVE THIS FILE FROM GIT once it has succeeded (before or with otbr replicas: 1): the radio resource
 # count is 1, and a Job left in git would be re-created by Flux and re-flash the radio.
@@ -14,17 +14,17 @@
 apiVersion: batch/v1
 kind: Job
 metadata:
-  name: thread-radio-flash
+  name: thread-radio-flash2
   namespace: default
   labels:
-    app: thread-radio-flash
+    app: thread-radio-flash2
     app.kubernetes.io/part-of: home-assistant
 spec:
   backoffLimit: 0
   template:
     metadata:
       labels:
-        app: thread-radio-flash
+        app: thread-radio-flash2
     spec:
       restartPolicy: Never
       enableServiceLinks: false
@@ -54,5 +54,5 @@ spec:
             allowPrivilegeEscalation: false
             seccompProfile: { type: RuntimeDefault }
           resources:
-            requests: { cpu: 100m, memory: 128Mi, devic.es/thread-radio: 1 }   # main node has ~0.9 GiB of request room
+            requests: { cpu: 100m, memory: 16Mi, devic.es/thread-radio: 1 }   # main node REQUESTS are 99.98% booked (Pennyroyal 76Gi Guaranteed); real free RAM is ~14 GiB, the limit covers pip
             limits: { cpu: 500m, memory: 384Mi, devic.es/thread-radio: 1 }
