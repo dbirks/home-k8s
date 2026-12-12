@@ -1,0 +1,26 @@
+# IPv6 routing sysctls for the OpenThread Border Router (OTBR) on talos-210-73x (issue #185, 2026-12-12).
+# MAIN NODE ONLY (the SONOFF Thread radio and the hostNetwork OTBR / matter-server / Home Assistant live here).
+#
+# Why: OTBR is a router between the LAN (enp5s0) and the Thread mesh (wpan0). The kernel must
+#   - forward IPv6 (all.forwarding=1; IPv4 forwarding is already 1 for Kubernetes),
+#   - keep accepting Router Advertisements on the LAN NIC even with forwarding on (accept_ra=2;
+#     forwarding=1 otherwise makes the kernel ignore RAs),
+#   - install the /64 Thread routes that border routers announce as RA Route Information Options
+#     (accept_ra_rt_info_max_plen=64; the default 0 ignores them).
+# This is upstream ot-br-posix's own setup-host set
+# (https://github.com/openthread/ot-br-posix/blob/main/etc/docker/border-router/setup-host) and the
+# matter.js server OS requirements (https://github.com/matter-js/matterjs-server/blob/main/docs/os_requirements.md).
+# Flannel here is IPv4-only and kube-proxy runs nftables mode, so nothing else touches these.
+# Caveat (matter.js docs): with forwarding on, the kernel skips RFC 4191 router reachability probing.
+#
+# Sysctls apply live: no reboot needed. Applied with a merge-style patch (talos/README.md: never
+# `talhelper gencommand apply`):
+#   talosctl --talosconfig _newconfig/talosconfig -e $NODE_IP -n $NODE_IP patch mc --patch @talos/patches/thread-border-router-sysctls.yaml
+# Rollback: patch the four keys back to forwarding 0 / accept_ra 2 / max_plen 0 (or remove them with a
+# JSON6902 remove op).
+machine:
+  sysctls:
+    net.ipv6.conf.all.forwarding: "1"
+    net.ipv4.ip_forward: "1"
+    net.ipv6.conf.enp5s0.accept_ra: "2"
+    net.ipv6.conf.enp5s0.accept_ra_rt_info_max_plen: "64"

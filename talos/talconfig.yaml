@@ -57,6 +57,7 @@ nodes:
       - "@./patches/hdd-storage.yaml"
       - "@./patches/kubelet-max-pods.yaml"
       - "@./patches/yama-ptrace-scope.yaml"
+      - "@./patches/thread-border-router-sysctls.yaml"   # #185 OTBR IPv6 routing (main node only)
   # GTX 1070 (Pascal) worker, 2026-10-17. Actually rendered from _newconfig/worker.yaml by
   # talos/render-dave-droid.sh + talos/patches/dave-droid-worker.yaml (talsecret.sops.yaml not made yet).
   - hostname: dave-droid
