@@ -10,7 +10,7 @@
 # use hostNetwork here; NEITHER of them gets a device — just OTBR touches the
 # radio.
 #
-# Image: ghcr.io/home-assistant/home-assistant:2026.12.1 is the current stable
+# Image: ghcr.io/home-assistant/home-assistant:2026.12.2 (2026-12-10 critical security release) is the current stable
 # release (2026.12 line, published 2026-12-07;
 # https://api.github.com/repos/home-assistant/core/releases). Digest is the
 # multi-arch index for linux/amd64 resolved from the registry API.
@@ -121,7 +121,7 @@ spec:
               type: RuntimeDefault
       containers:
         - name: home-assistant
-          image: ghcr.io/home-assistant/home-assistant:2026.12.1@sha256:fabc5f84d03dec802ed41cf744f6b66440d5b02a93ab5760d30e6b18d0abd630
+          image: ghcr.io/home-assistant/home-assistant:2026.12.2@sha256:03c0f60f78b6957be16883a996aca11ba3b8bb9cdde4110e6f926a85cdcb2c6d
           env:
             - name: TZ
               value: America/Indiana/Indianapolis

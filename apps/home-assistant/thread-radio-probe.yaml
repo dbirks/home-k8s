@@ -41,81 +41,84 @@
 #
 # Rollback / cleanup: kubectl delete job thread-radio-probe (or revert the commit — Flux prunes a
 # finished Job by directory). No state, nothing to restore.
----
-apiVersion: batch/v1
-kind: Job
-metadata:
-  name: thread-radio-probe
-  namespace: default
-  labels:
-    app: thread-radio-probe
-    app.kubernetes.io/part-of: home-assistant
-spec:
-  backoffLimit: 0
-  # ttlSecondsAfterFinished deliberately UNSET: the finished pod and its logs are the entire
-  # result of this Job, so keep it until a human has read it and deleted the Job.
-  template:
-    metadata:
-      labels:
-        app: thread-radio-probe
-    spec:
-      restartPolicy: Never
-      enableServiceLinks: false
-      containers:
-        - name: probe
-          image: python:3.12-slim@sha256:5b5fe805d367f8f5a359ded6ab2652b7f9a206453ee6ee789c0045ba6ec15016
-          imagePullPolicy: IfNotPresent
-          command: ["/bin/bash", "-c"]
-          args:
-            - |
-              set -uo pipefail
-              # Overridable so a re-enumerated node (ttyUSB1) can be probed without editing this
-              # file: kubectl -n default set env job/thread-radio-probe THREAD_RADIO_DEV=/dev/ttyUSB1
-              DEV="${THREAD_RADIO_DEV:-/dev/ttyUSB0}"
-
-              echo "== what the pod can see =="
-              ls -l /dev/ttyUSB* /dev/ttyACM* 2>&1 || true
-              # /dev/serial/by-id is NOT expected here: only the allocated node is injected, at the
-              # plugin's mountPath. Printing it anyway distinguishes "no device injected" from
-              # "device injected but no firmware answered".
-              ls -l /dev/serial/by-id/ 2>&1 || true
-
-              echo "== installing universal-silabs-flasher (pinned) =="
-              pip install --quiet --no-cache-dir --disable-pip-version-check \
-                  universal-silabs-flasher==1.3.0
-              pip show universal-silabs-flasher | sed -n '1,3p'
-
-              echo "== probe $DEV (default methods: bootloader@115200, ezsp@115200/460800,"
-              echo "   spinel@460800, cpc@460800/115200/230400, router@115200) =="
-              universal-silabs-flasher --device "$DEV" probe 2>&1
-              rc=$?
-              echo "PROBE_EXIT=$rc  (0 = firmware type identified above; 1 = nothing answered)"
-
-              if [ "$rc" -ne 0 ]; then
-                  echo "== retry: assume OpenThread RCP at 460800 =="
-                  universal-silabs-flasher --device "$DEV" \
-                      --probe-methods spinel:460800 probe 2>&1
-                  rc=$?
-                  echo "PROBE_SPINEL_460800_EXIT=$rc"
-              fi
-              exit "$rc"
-          securityContext:
-            # The host node is crw------- 0600 root:root and the device plugin carries that
-            # mode/ownership into the container, so the probe has to be root.
-            runAsUser: 0
-            capabilities:
-              drop: ["ALL"]
-            allowPrivilegeEscalation: false
-            seccompProfile: { type: RuntimeDefault }
-          resources:
-            requests:
-              cpu: 100m
-              memory: 16Mi   # main node: Pennyroyal's Guaranteed 76Gi leaves ~117Mi of REQUEST room (real free RAM ~14Gi, 12-09)
-              devic.es/thread-radio: 1
-            limits:
-              cpu: 500m
-              memory: 256Mi
-              devic.es/thread-radio: 1
+# PARKED 2026-12-12: the probe ran (result: factory Zigbee EZSP NCP, 2026-12-10) and the Job object is now
+# commented out so Flux prunes it and frees devic.es/thread-radio for the flash Job and OTBR. To re-run it,
+# uncomment the block below (strip the leading "# ").
+# ---
+# apiVersion: batch/v1
+# kind: Job
+# metadata:
+#   name: thread-radio-probe
+#   namespace: default
+#   labels:
+#     app: thread-radio-probe
+#     app.kubernetes.io/part-of: home-assistant
+# spec:
+#   backoffLimit: 0
+#   # ttlSecondsAfterFinished deliberately UNSET: the finished pod and its logs are the entire
+#   # result of this Job, so keep it until a human has read it and deleted the Job.
+#   template:
+#     metadata:
+#       labels:
+#         app: thread-radio-probe
+#     spec:
+#       restartPolicy: Never
+#       enableServiceLinks: false
+#       containers:
+#         - name: probe
+#           image: python:3.12-slim@sha256:5b5fe805d367f8f5a359ded6ab2652b7f9a206453ee6ee789c0045ba6ec15016
+#           imagePullPolicy: IfNotPresent
+#           command: ["/bin/bash", "-c"]
+#           args:
+#             - |
+#               set -uo pipefail
+#               # Overridable so a re-enumerated node (ttyUSB1) can be probed without editing this
+#               # file: kubectl -n default set env job/thread-radio-probe THREAD_RADIO_DEV=/dev/ttyUSB1
+#               DEV="${THREAD_RADIO_DEV:-/dev/ttyUSB0}"
+#
+#               echo "== what the pod can see =="
+#               ls -l /dev/ttyUSB* /dev/ttyACM* 2>&1 || true
+#               # /dev/serial/by-id is NOT expected here: only the allocated node is injected, at the
+#               # plugin's mountPath. Printing it anyway distinguishes "no device injected" from
+#               # "device injected but no firmware answered".
+#               ls -l /dev/serial/by-id/ 2>&1 || true
+#
+#               echo "== installing universal-silabs-flasher (pinned) =="
+#               pip install --quiet --no-cache-dir --disable-pip-version-check \
+#                   universal-silabs-flasher==1.3.0
+#               pip show universal-silabs-flasher | sed -n '1,3p'
+#
+#               echo "== probe $DEV (default methods: bootloader@115200, ezsp@115200/460800,"
+#               echo "   spinel@460800, cpc@460800/115200/230400, router@115200) =="
+#               universal-silabs-flasher --device "$DEV" probe 2>&1
+#               rc=$?
+#               echo "PROBE_EXIT=$rc  (0 = firmware type identified above; 1 = nothing answered)"
+#
+#               if [ "$rc" -ne 0 ]; then
+#                   echo "== retry: assume OpenThread RCP at 460800 =="
+#                   universal-silabs-flasher --device "$DEV" \
+#                       --probe-methods spinel:460800 probe 2>&1
+#                   rc=$?
+#                   echo "PROBE_SPINEL_460800_EXIT=$rc"
+#               fi
+#               exit "$rc"
+#           securityContext:
+#             # The host node is crw------- 0600 root:root and the device plugin carries that
+#             # mode/ownership into the container, so the probe has to be root.
+#             runAsUser: 0
+#             capabilities:
+#               drop: ["ALL"]
+#             allowPrivilegeEscalation: false
+#             seccompProfile: { type: RuntimeDefault }
+#           resources:
+#             requests:
+#               cpu: 100m
+#               memory: 16Mi   # main node: Pennyroyal's Guaranteed 76Gi leaves ~117Mi of REQUEST room (real free RAM ~14Gi, 12-09)
+#               devic.es/thread-radio: 1
+#             limits:
+#               cpu: 500m
+#               memory: 256Mi
+#               devic.es/thread-radio: 1
 
 # =====================================================================================
 # DRAFT — FLASH JOB (COMMENT ONLY, DO NOT APPLY YET). Issue #185 section 1.
