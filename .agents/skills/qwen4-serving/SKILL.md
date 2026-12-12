@@ -99,7 +99,8 @@ ConfigMap key (`nvidia_model_a7969e7.py`) so the rollback's key stays. Also conf
 (`grep get_packed_hybrid_block_size vllm/platforms/interface.py` in the inspect Job).
 **Run J (2026-12-12) lost, run I stays.** Nightly b94097132 (`nightly@sha256:53f87ce7…`, run I + #73348 SM120 Triton HC
 up+gate-mix above 32 tokens, #69899) with the unchanged overlay (blobs identical). Pool 906,151 (+1.2%), 12/12, needles 5/5 at
-521,504, 6 x 32K +7% (prefill), but C4 ~10% slower over 6 waves (437 vs 485) on an idle engine. #73348 helps prefill only;
+521,504, 6 x 32K +7% (prefill), but slower at C4 (437 vs 464-485) and C6 (~570 vs 617) on an idle engine, confirmed by
+re-measuring run I on a fresh pod after the rollback. #73348 helps prefill only;
 our decode steps are M <= 6. Re-test when a nightly also changes decode. The laptop's absolute numbers drift day to day
 (run I measured C6 448-605 on 12-12 vs 652 on 12-10): only compare same-day runs.
 Rollback from I to G: image digest `4b408d61…` and subPath `nvidia_model.py` (both noted in the manifest).
