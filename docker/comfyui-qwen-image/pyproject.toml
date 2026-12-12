@@ -6,7 +6,7 @@ requires-python = ">=3.12"
 dependencies = ["aiohttp", "pillow"]
 
 [dependency-groups]
-dev = ["pytest", "pytest-aiohttp", "openai==3.60.0", "httpx", "ruff"]
+dev = ["pytest", "pytest-aiohttp", "openai==3.68.0", "httpx", "ruff"]
 
 [tool.uv]
 package = false
