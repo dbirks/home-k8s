@@ -50,7 +50,7 @@ spec:
             - { name: http, containerPort: 8080 }
           resources:
             requests: { cpu: 10m, memory: 32Mi }
-            limits: { cpu: 500m, memory: 128Mi }
+            limits: { cpu: 500m, memory: 384Mi }   # download_status parses Youtarr's ~27 MB runningjobs list
           securityContext:
             allowPrivilegeEscalation: false
             readOnlyRootFilesystem: true

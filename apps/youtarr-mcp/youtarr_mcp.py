@@ -162,8 +162,19 @@ def t_list_videos(a):
                                      "search": a.get("search") or None, "sortBy": "added", "sortOrder": "desc"})
 
 
+_ACTIVE = {"pending", "in progress", "running", "queued", "downloading"}
+
+
 def t_download_status(a):
-    return {"current_activity": _api("GET", "api/jobs/current-activity"), "running_jobs": _api("GET", "runningjobs")}
+    # runningjobs returns every job ever run with its full yt-dlp output (27 MB / 720 jobs on 2026-12-12), which
+    # OOM-killed this pod at 128Mi. Return only unfinished jobs, without the output field.
+    jobs = _api("GET", "runningjobs")
+    jobs = jobs if isinstance(jobs, list) else list(jobs.values()) if isinstance(jobs, dict) else []
+    active = [{k: j.get(k) for k in ("id", "jobType", "status", "data", "timeCreated", "timeInitiated")}
+              for j in jobs if isinstance(j, dict) and str(j.get("status", "")).lower() in _ACTIVE]
+    del jobs
+    return {"current_activity": _api("GET", "api/jobs/current-activity"), "active_jobs": active,
+            "active_job_count": len(active)}
 
 
 S = lambda **p: {"type": "string", **p}
