@@ -3,6 +3,8 @@
 # RWO local-path data volume). Image pair = app + computer from the same release; the computer
 # digest lives in rakazo-config.yaml and rakazo-sandbox.yaml. Upgrades: rakazo skill.
 # Only web is exposed (rakazo-tailscale-ingress.yaml); it proxies /api and the computer screens.
+# No NetworkPolicies: Flannel does not enforce them (issue 172), so bot computers CAN reach the LAN,
+# node and cluster Services. Treat computers as untrusted-but-inside until the CNI enforces policy.
 apiVersion: apps/v1
 kind: Deployment
 metadata:
