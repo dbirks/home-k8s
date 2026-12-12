@@ -1,0 +1,274 @@
+# ONE-SHOT staging Job (issue #181, 2026-12-12): build /models/qwen4-35b-a3b-nvfp4-bf16ple on the qwen4-35b-models PVC
+# (laptop talos-8me-tcy). Same RadixArk NVFP4 checkpoint, but the PLE n-gram table (128 tensors
+# model.language_model.layers.1.ple.ple_embedding.ngram_embedding.shard_<i>.weight, [1250028, 128] each) is the
+# ORIGINAL BF16 from Qwen/Qwen4-35B-A3B @ c93e56b8 instead of RadixArk's FP8-E4M3 + weight_scale.
+# (User asked for "FP16": upstream ships BF16, which is the native precision and the same 2 bytes/element; converting
+# to FP16 would only lose range. 40.96 GB on disk vs 20.48 GB FP8.)
+#
+# How: only the n-gram byte ranges are fetched (HTTP Range on the pinned revision; ~41 GB, not the 113.6 GB repo).
+# Everything else is HARD-LINKED from /models/qwen4-35b-a3b-nvfp4 (same filesystem, zero extra bytes); the one mixed
+# shard (model-00006) is rewritten without its FP8 n-gram tensors; shards that held only FP8 n-gram data are dropped.
+# config.json / hf_quant_config.json: the ngram_embedding entry leaves quantized_layers and joins ignore, so vLLM uses
+# Qwen4ExpPLEUnquantizedEmbeddingMethod (vllm/models/qwen4_exp/nvidia/ngram_embedding.py; disk offload serves rows as
+# stored and requires the shard dtype == --dtype bfloat16).
+# Sanity check: a few rows of two shards are compared against the FP8 copy (dequantized with its scale): cosine must
+# be > 0.99, else the Job fails (wrong tensor mapping).
+#
+# Built into <dst>.partial and renamed at the end; re-running resumes (finished output files are size-checked and skipped).
+# REMOVE THIS FILE FROM GIT once the Job succeeded (Flux would re-create a deleted Job). No TTL for the same reason.
+# Logs: kubectl --context admin@home logs job/qwen4-35b-ple-bf16
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: qwen4-35b-ple-bf16
+  namespace: default
+data:
+  build.py: |
+    import json, os, shutil, struct, sys, threading, time, urllib.request, math
+    REPO, REV = "Qwen/Qwen4-35B-A3B", "c93e56b88723044caa5fb44d752795e41f7a0cc8"
+    BASE = f"https://huggingface.co/{REPO}/resolve/{REV}/"
+    SRC = "/models/qwen4-35b-a3b-nvfp4"
+    DST = "/models/qwen4-35b-a3b-nvfp4-bf16ple"
+    TMP = DST + ".partial"
+    PER_FILE = 16                     # 16 x 320 MB = 5.1 GB per output shard
+    CHUNK = 8 << 20
+
+    def log(*a):
+        print(time.strftime("%H:%M:%S"), *a, flush=True)
+
+    def req(url, a=None, b=None):
+        h = {"User-Agent": "home-k8s-staging"}
+        if a is not None:
+            h["Range"] = f"bytes={a}-{b}"
+        return urllib.request.urlopen(urllib.request.Request(url, headers=h), timeout=120)
+
+    def remote_header(f):
+        L = struct.unpack("<Q", req(BASE + f, 0, 7).read())[0]
+        return L, json.loads(req(BASE + f, 8, 8 + L - 1).read())
+
+    def local_header(p):
+        with open(p, "rb") as fh:
+            L = struct.unpack("<Q", fh.read(8))[0]
+            return L, json.loads(fh.read(L))
+
+    def is_fp8_ngram(k):
+        return ".ngram_embedding.shard_" in k or k.endswith(".ngram_embedding.weight_scale")
+
+    def header_bytes(entries):
+        # entries: list of (name, dtype, shape, nbytes) in data order
+        h, off = {"__metadata__": {"format": "pt"}}, 0
+        for n, dt, sh, nb in entries:
+            h[n] = {"dtype": dt, "shape": sh, "data_offsets": [off, off + nb]}
+            off += nb
+        j = json.dumps(h, separators=(",", ":")).encode()
+        j += b" " * ((8 - len(j) % 8) % 8)
+        return struct.pack("<Q", len(j)) + j, off
+
+    os.makedirs(TMP, exist_ok=True)
+    if os.path.exists(DST):
+        log("already built:", DST); sys.exit(0)
+
+    # ---- 1. remote BF16 n-gram tensors ----
+    idx = json.loads(req(BASE + "model.safetensors.index.json").read())["weight_map"]
+    want = sorted((k for k in idx if ".ngram_embedding.shard_" in k), key=lambda k: int(k.split("shard_")[1].split(".")[0]))
+    hdrs = {f: remote_header(f) for f in sorted({idx[k] for k in want})}
+    src = []
+    for k in want:
+        L, h = hdrs[idx[k]]
+        v = h[k]
+        assert v["dtype"] == "BF16", (k, v["dtype"])
+        a, b = v["data_offsets"]
+        src.append((k, idx[k], v["shape"], 8 + L + a, b - a))
+    log(f"{len(src)} BF16 n-gram tensors, {sum(s[4] for s in src)/1e9:.2f} GB in {len(hdrs)} remote files")
+    assert len(src) == 128, len(src)
+
+    groups = [src[i:i + PER_FILE] for i in range(0, len(src), PER_FILE)]
+    N = len(groups)
+    names = [f"ple-bf16-{i+1:05d}-of-{N:05d}.safetensors" for i in range(N)]
+
+    def fetch_group(gi):
+        g, out = groups[gi], os.path.join(TMP, names[gi])
+        hb, total = header_bytes([(k, "BF16", sh, nb) for k, f, sh, st, nb in g])
+        if os.path.exists(out) and os.path.getsize(out) == len(hb) + total:
+            log("skip (done)", names[gi]); return
+        with open(out + ".tmp", "wb") as fo:
+            fo.write(hb)
+            for k, f, sh, st, nb in g:
+                got, tries = 0, 0
+                while got < nb:
+                    try:
+                        with req(BASE + f, st + got, st + nb - 1) as r:
+                            while True:
+                                c = r.read(CHUNK)
+                                if not c:
+                                    break
+                                fo.write(c); got += len(c)
+                    except Exception as e:
+                        tries += 1
+                        if tries > 8:
+                            raise
+                        log(f"retry {k} at {got}/{nb}: {e}"); time.sleep(5 * tries)
+                assert got == nb, (k, got, nb)
+        assert os.path.getsize(out + ".tmp") == len(hb) + total
+        os.replace(out + ".tmp", out)
+        log("done", names[gi], f"{(len(hb)+total)/1e9:.2f} GB")
+
+    errs = []
+    def worker(q):
+        while q:
+            try:
+                gi = q.pop()
+            except IndexError:
+                return
+            try:
+                fetch_group(gi)
+            except Exception as e:
+                errs.append(e); log("FAILED group", gi, e)
+    q = list(range(N))
+    ts = [threading.Thread(target=worker, args=(q,)) for _ in range(4)]
+    [t.start() for t in ts]; [t.join() for t in ts]
+    if errs:
+        sys.exit("download failed")
+
+    # ---- 2. local NVFP4 files: hard-link, rewrite or drop ----
+    lidx_doc = json.load(open(os.path.join(SRC, "model.safetensors.index.json")))
+    lmap = lidx_doc["weight_map"]
+    newmap = {}
+    for f in sorted(set(lmap.values())):
+        p = os.path.join(SRC, f)
+        L, h = local_header(p)
+        keys = [k for k in h if k != "__metadata__"]
+        keep = [k for k in keys if not is_fp8_ngram(k)]
+        out = os.path.join(TMP, f)
+        if len(keep) == len(keys):
+            if not os.path.exists(out):
+                os.link(p, out)
+            log("link", f)
+        elif not keep:
+            log("drop (FP8 n-gram only)", f); continue
+        else:
+            keep.sort(key=lambda k: h[k]["data_offsets"][0])
+            ent = [(k, h[k]["dtype"], h[k]["shape"], h[k]["data_offsets"][1] - h[k]["data_offsets"][0]) for k in keep]
+            hb, total = header_bytes(ent)
+            if not (os.path.exists(out) and os.path.getsize(out) == len(hb) + total):
+                with open(p, "rb") as fi, open(out + ".tmp", "wb") as fo:
+                    fo.write(hb)
+                    for k in keep:
+                        a, b = h[k]["data_offsets"]
+                        fi.seek(8 + L + a); left = b - a
+                        while left:
+                            c = fi.read(min(CHUNK, left)); fo.write(c); left -= len(c)
+                os.replace(out + ".tmp", out)
+            log(f"rewrite {f}: kept {len(keep)}/{len(keys)} tensors")
+        for k in keep:
+            newmap[k] = f
+    for gi, g in enumerate(groups):
+        for k, *_ in g:
+            newmap[k] = names[gi]
+    gone = [k for k in lmap if k not in newmap]
+    log(f"index: {len(newmap)} tensors ({len(gone)} FP8 n-gram entries removed: {sorted(set(g.split('.')[-1] for g in gone))})")
+
+    # ---- 3. sanity: BF16 rows vs FP8 * scale ----
+    def bf16(buf):
+        return [struct.unpack("<f", b"\x00\x00" + buf[i:i+2])[0] for i in range(0, len(buf), 2)]
+    def e4m3(byte):
+        s, e, m = byte >> 7, (byte >> 3) & 15, byte & 7
+        if e == 15 and m == 7: return float("nan")
+        v = (m / 8) * 2 ** -6 if e == 0 else (1 + m / 8) * 2 ** (e - 7)
+        return -v if s else v
+    def cos(x, y):
+        d = sum(a * b for a, b in zip(x, y)); return d / (math.sqrt(sum(a*a for a in x)) * math.sqrt(sum(b*b for b in y)) + 1e-30)
+    scale_key = [k for k in lmap if k.endswith(".ngram_embedding.weight_scale")]
+    sf = os.path.join(SRC, lmap[scale_key[0]]); L, h = local_header(sf); v = h[scale_key[0]]
+    with open(sf, "rb") as fh:
+        fh.seek(8 + L + v["data_offsets"][0]); sb = fh.read(v["data_offsets"][1] - v["data_offsets"][0])
+    scales = bf16(sb) if v["dtype"] == "BF16" else list(struct.unpack(f"<{len(sb)//4}f", sb))
+    log("fp8 weight_scale", v["dtype"], v["shape"], "first", scales[:4])
+    worst = 1.0
+    for si in (0, 77):
+        k = f"model.language_model.layers.1.ple.ple_embedding.ngram_embedding.shard_{si}.weight"
+        nf = os.path.join(TMP, newmap[k]); Ln, hn = local_header(nf); vn = hn[k]
+        of = os.path.join(SRC, lmap[k]); Lo, ho = local_header(of); vo = ho[k]
+        assert vo["dtype"] == "F8_E4M3" and vo["shape"] == vn["shape"], (vo, vn)
+        sc = scales[si] if len(scales) > 1 else scales[0]
+        for row in (1, 4242, 999999):
+            with open(nf, "rb") as fh:
+                fh.seek(8 + Ln + vn["data_offsets"][0] + row * 256); x = bf16(fh.read(256))
+            with open(of, "rb") as fh:
+                fh.seek(8 + Lo + vo["data_offsets"][0] + row * 128); y = [e4m3(b) * sc for b in fh.read(128)]
+            c = cos(x, y); worst = min(worst, c)
+            log(f"shard_{si} row {row}: cosine bf16 vs fp8*scale = {c:.4f}")
+    if not worst > 0.99:
+        sys.exit(f"SANITY FAILED: worst cosine {worst:.4f}")
+
+    # ---- 4. index, configs, the rest ----
+    lidx_doc["weight_map"] = dict(sorted(newmap.items()))
+    lidx_doc.setdefault("metadata", {})["total_size"] = sum(
+        os.path.getsize(os.path.join(TMP, f)) for f in set(newmap.values()))
+    json.dump(lidx_doc, open(os.path.join(TMP, "model.safetensors.index.json"), "w"), indent=2)
+    NG = "model.language_model.layers.1.ple.ple_embedding.ngram_embedding"
+    def fix(o):
+        if isinstance(o, dict):
+            for k in list(o):
+                if k in ("quantized_layers",) and isinstance(o[k], dict):
+                    for q in [q for q in o[k] if "ngram_embedding" in q]:
+                        log("unquantize", q, o[k].pop(q))
+                elif k in ("ignore", "exclude_modules") and isinstance(o[k], list) and NG not in o[k]:
+                    o[k].append(NG)
+                else:
+                    fix(o[k])
+        elif isinstance(o, list):
+            for x in o: fix(x)
+    for cf in ("config.json", "hf_quant_config.json"):
+        c = json.load(open(os.path.join(SRC, cf))); fix(c)
+        json.dump(c, open(os.path.join(TMP, cf), "w"), indent=2)
+    for e in os.listdir(SRC):
+        s, d = os.path.join(SRC, e), os.path.join(TMP, e)
+        if e.endswith(".safetensors") or e in ("model.safetensors.index.json", "config.json", "hf_quant_config.json") or os.path.exists(d):
+            continue
+        shutil.copytree(s, d, copy_function=os.link) if os.path.isdir(s) else os.link(s, d)
+    with open(os.path.join(TMP, "PROVENANCE.txt"), "w") as fh:
+        fh.write(f"RadixArk/Qwen4-35B-A3B-NVFP4 (from {SRC}) with the PLE n-gram table replaced by BF16 from {REPO}@{REV}\n")
+    os.rename(TMP, DST)
+    log("BUILD_OK", DST)
+---
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: qwen4-35b-ple-bf16
+  namespace: default
+  labels:
+    app: qwen4-35b-ple-bf16
+spec:
+  backoffLimit: 2          # resumable: finished output files are skipped on retry
+  template:
+    metadata:
+      labels:
+        app: qwen4-35b-ple-bf16
+    spec:
+      restartPolicy: Never
+      enableServiceLinks: false
+      nodeSelector:
+        kubernetes.io/hostname: talos-8me-tcy     # the PVC is local-path on the laptop (no taints; no GPU needed)
+      containers:
+        - name: build
+          image: python:3.12-slim@sha256:5b5fe805d367f8f5a359ded6ab2652b7f9a206453ee6ee789c0045ba6ec15016
+          command: ["python", "-u", "/script/build.py"]
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities: { drop: ["ALL"] }
+            seccompProfile: { type: RuntimeDefault }
+          resources:
+            requests: { cpu: 500m, memory: 64Mi }
+            limits: { cpu: "2", memory: 512Mi }
+          volumeMounts:
+            - { name: models, mountPath: /models }
+            - { name: script, mountPath: /script, readOnly: true }
+      volumes:
+        - name: models
+          persistentVolumeClaim:
+            claimName: qwen4-35b-models
+        - name: script
+          configMap:
+            name: qwen4-35b-ple-bf16
