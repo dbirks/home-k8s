@@ -23,6 +23,7 @@ spec:
     spec:
       restartPolicy: Never
       nodeSelector: { kubernetes.io/hostname: dave-droid }
+      tolerations: [{ key: dedicated, operator: Equal, value: pascal, effect: NoSchedule }]
       automountServiceAccountToken: false
       initContainers:
         - name: wait-postgres
@@ -64,6 +65,8 @@ kind: Job
 metadata:
   name: rakazo-bootstrap
   namespace: rakazo
+  annotations:
+    kustomize.toolkit.fluxcd.io/force: enabled   # Job templates are immutable; re-running is harmless
 spec:
   backoffLimit: 8   # retries until rakazo-migrate has created the schema
   template:
@@ -72,6 +75,7 @@ spec:
     spec:
       restartPolicy: Never
       nodeSelector: { kubernetes.io/hostname: dave-droid }
+      tolerations: [{ key: dedicated, operator: Equal, value: pascal, effect: NoSchedule }]
       automountServiceAccountToken: false
       initContainers:
         - name: wait-postgres

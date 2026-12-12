@@ -18,6 +18,7 @@ spec:
       labels: { app: rakazo-api }
     spec:
       nodeSelector: { kubernetes.io/hostname: dave-droid }
+      tolerations: [{ key: dedicated, operator: Equal, value: pascal, effect: NoSchedule }]
       serviceAccountName: rakazo-controller
       automountServiceAccountToken: true   # creates/execs computer Pods in rakazo-sandboxes (scoped Role)
       # tsidp is tailnet-only; reach it through the idp-egress proxy (tsidp-oidc-client skill).
@@ -96,6 +97,7 @@ spec:
       labels: { app: rakazo-worker }
     spec:
       nodeSelector: { kubernetes.io/hostname: dave-droid }
+      tolerations: [{ key: dedicated, operator: Equal, value: pascal, effect: NoSchedule }]
       serviceAccountName: rakazo-controller
       automountServiceAccountToken: true
       securityContext:
@@ -151,6 +153,7 @@ spec:
       labels: { app: rakazo-web }
     spec:
       nodeSelector: { kubernetes.io/hostname: dave-droid }
+      tolerations: [{ key: dedicated, operator: Equal, value: pascal, effect: NoSchedule }]
       automountServiceAccountToken: false
       securityContext:
         fsGroup: 1000

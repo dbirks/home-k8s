@@ -16,6 +16,7 @@ spec:
       labels: { app: rakazo-postgres }
     spec:
       nodeSelector: { kubernetes.io/hostname: dave-droid }
+      tolerations: [{ key: dedicated, operator: Equal, value: pascal, effect: NoSchedule }]
       automountServiceAccountToken: false
       securityContext:
         fsGroup: 999
