@@ -51,7 +51,7 @@ spec:
       repository: ghcr.io/blakeblackshear/frigate
       # Latest STABLE Frigate (overrides the chart's 0.14.1 appVersion). Non-GPU
       # standard image (CPU/OpenVINO); no -tensorrt variant needed.
-      tag: "0.18.3"
+      tag: "0.18.4"
       pullPolicy: IfNotPresent
 
     strategyType: Recreate
@@ -87,7 +87,7 @@ spec:
     # both touch the /config PVC but write different files, no clash.
     extraInitContainers:
       - name: seed-config
-        image: ghcr.io/blakeblackshear/frigate:0.18.3
+        image: ghcr.io/blakeblackshear/frigate:0.18.4
         imagePullPolicy: IfNotPresent
         command:
           - sh
