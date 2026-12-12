@@ -1,0 +1,39 @@
+# Rakazo state (issue 188). PVCs live in their own file so a bad rename/hold of the workload
+# manifests can't make Flux prune them. local-path, so each binds on dave-droid (first consumer).
+# Back up: postgres (pg_dump), rakazo-data (saved homes, files) AND the ENCRYPTION_KEY in
+# rakazo-secrets (losing it makes encrypted content unreadable). See the rakazo skill.
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: rakazo-database
+  namespace: rakazo
+spec:
+  accessModes: [ReadWriteOnce]
+  storageClassName: local-path
+  resources:
+    requests:
+      storage: 20Gi
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: rakazo-data
+  namespace: rakazo
+spec:
+  accessModes: [ReadWriteOnce]
+  storageClassName: local-path
+  resources:
+    requests:
+      storage: 30Gi
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: rakazo-web-assets
+  namespace: rakazo
+spec:
+  accessModes: [ReadWriteOnce]
+  storageClassName: local-path
+  resources:
+    requests:
+      storage: 2Gi

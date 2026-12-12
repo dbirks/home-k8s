@@ -1,0 +1,22 @@
+# Rakazo: tailnet-only HTTPS at https://rakazo.beluga-wyvern.ts.net (issue 188). Only the web
+# service is exposed; it proxies /api, /rpc and the /novnc/session/* computer screens (WebSockets)
+# itself. No Funnel. The proxy Pod (default ns) is listed in TRUSTED_PROXIES via rakazo-ts-peers.
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: rakazo-ts
+  namespace: rakazo
+spec:
+  ingressClassName: tailscale
+  tls:
+    - hosts: [rakazo]
+  rules:
+    - host: rakazo
+      http:
+        paths:
+          - path: /
+            pathType: Prefix
+            backend:
+              service:
+                name: rakazo-web
+                port: { name: http }

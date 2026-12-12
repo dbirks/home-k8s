@@ -1,0 +1,22 @@
+# Rakazo (issue 188): personal AI assistant, tailnet-only at https://rakazo.beluga-wyvern.ts.net.
+# Adapted from upstream docs/examples/kubernetes at v0.26.0 (docs/self-host-kubernetes.md) for Flux:
+# no kustomize generators (plain ConfigMaps), no Traefik (tailscale Ingress), app pinned to dave-droid.
+# Operate it with the rakazo skill (.agents/skills/rakazo/SKILL.md).
+#
+# `rakazo` holds postgres/api/worker/web; `rakazo-sandboxes` holds the per-bot computer Pods the
+# API/worker create on demand. Both at Pod Security baseline, as upstream.
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: rakazo
+  labels:
+    pod-security.kubernetes.io/enforce: baseline
+    pod-security.kubernetes.io/enforce-version: v1.35
+---
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: rakazo-sandboxes
+  labels:
+    pod-security.kubernetes.io/enforce: baseline
+    pod-security.kubernetes.io/enforce-version: v1.35

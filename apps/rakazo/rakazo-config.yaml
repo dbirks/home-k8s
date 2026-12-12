@@ -1,0 +1,93 @@
+# Rakazo nonsecret settings (issue 188). Secrets are in rakazo-secrets.enc.yaml (SOPS).
+# ConfigMap edits do NOT reach running processes: after Flux applies, restart api + worker
+# (kubectl -n rakazo rollout restart deploy/rakazo-api deploy/rakazo-worker). Stop computers first
+# when changing KUBERNETES_SANDBOX_* (a running computer keeps its creation-time image/limits).
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: rakazo-config
+  namespace: rakazo
+data:
+  NODE_ENV: production
+  DATA_DIR: /data
+  CONTENT_ENCRYPTION: "on"
+  SECRET_STORE: encrypted
+  WAKEUP_DRIVER: graphile
+  AGENT_RUNTIME: pi
+  API_HOST: 0.0.0.0
+  API_PORT: "3100"
+  API_PROXY_TARGET: http://rakazo-api:3100
+  # One HTTPS origin for web, API and screen paths: the tailscale Ingress (rakazo-tailscale-ingress.yaml).
+  RAKAZO_HOST: rakazo.beluga-wyvern.ts.net
+  BETTER_AUTH_URL: https://rakazo.beluga-wyvern.ts.net
+  WEB_ORIGIN: https://rakazo.beluga-wyvern.ts.net
+  API_URL: https://rakazo.beluga-wyvern.ts.net
+  # Real forwarding chain: tailscale ingress proxy pod (default ns) -> web (vite preview) -> API.
+  # Both are headless Services so the names resolve to the actual proxy Pod IPs (rakazo.yaml).
+  TRUSTED_PROXIES: rakazo-web-peers.rakazo.svc.cluster.local,rakazo-ts-peers.default.svc.cluster.local
+  # Accounts. Signup is CLOSED; the owner account comes from the rakazo-bootstrap Job (password in
+  # rakazo-secrets, copy on the workstation). The address is tsidp's email claim for this login, so
+  # SSO can be linked to the same account later. SSO settings are API-only: rakazo-oidc below.
+  AUTH_PASSWORD_ENABLED: "true"
+  SIGNUPS_ENABLED: "false"
+  SIGNUP_ALLOWLIST: dbirks@github.idp.beluga-wyvern.ts.net
+  OWNER_EMAIL: dbirks@github.idp.beluga-wyvern.ts.net
+  RAKAZO_ADMIN_EMAILS: dbirks@github.idp.beluga-wyvern.ts.net
+  EMAIL_PROVIDER: none
+  # Bot computers: on-demand Pods in rakazo-sandboxes, image digest pinned to the app release
+  # (v0.26.0, revision 7330162c68691d1fe9218af25ed8ec426d615e8d). rakazo-sandbox-policy.yaml admits
+  # ONLY this digest (and PREVIOUS_COMPUTER_IMAGE there during upgrades) - keep them in sync.
+  SANDBOX_PROVIDER: kubernetes
+  KUBERNETES_SANDBOX_NAMESPACE: rakazo-sandboxes
+  KUBERNETES_SANDBOX_COMPUTER_IMAGE: ghcr.io/elie222/rakazo/computer@sha256:9bf787f93854e5e59f85d8df82b78b3b223dc8c2f208a1f3759befd3a162c5da
+  KUBERNETES_SANDBOX_CPU_LIMIT: "2"
+  KUBERNETES_SANDBOX_MEMORY_LIMIT: 4Gi
+  KUBERNETES_SANDBOX_READY_TIMEOUT_MS: "600000"   # upstream 300000; first pull of the computer image is big
+  SANDBOX_MAX_COMPUTERS_PER_USER: "1"            # upstream 2; quota is 2 total, so two people get one each
+  COMPUTER_MAX_ACTIVE_UNBILLED_MS: "1800000"
+  DB_POOL_MAX: "10"
+  RAYON_NUM_THREADS: "4"
+  # Model: Rakazo's pi agent runtime on our own engine, no hosted key. For now this is the
+  # Pennyroyal engine's in-cluster Service directly (served id "pennyroyal" = Qwen3.8-Flash-Next,
+  # the model the Collective calls qwen3-8-flash-next). Switch to the Collective
+  # (https://llm-collective.e-gineering.com/v1, model qwen3-8-flash-next) once a dedicated Collective
+  # key exists: add RAKAZO_LOCAL_MODELS_API_KEY to rakazo-secrets and change the three model ids.
+  RAKAZO_LOCAL_MODELS: pennyroyal
+  RAKAZO_LOCAL_MODELS_URL: http://pennyroyal-flashnext.default.svc.cluster.local:8001/v1
+  RAKAZO_LOCAL_CONTEXT_WINDOW: "131072"
+  RAKAZO_LOCAL_MAX_TOKENS: "16384"
+  RAKAZO_LOCAL_VISION_MODELS: pennyroyal
+  PI_DEFAULT_PROVIDER: local
+  PI_DEFAULT_MODEL: pennyroyal
+  PI_DEFAULT_CREDENTIALS: host
+  # Web search through our SearXNG (JSON format already enabled for Open WebUI).
+  WEB_PROVIDER: searxng
+  WEB_SEARCH_URL: http://searxng.default.svc.cluster.local:8080/search
+---
+# OIDC via tsidp (tailnet SSO). API only - the worker never gets the client secret.
+# Client registered in tsidp as "rakazo", redirect https://rakazo.beluga-wyvern.ts.net/api/auth/callback/oidc.
+# tsidp sends email but NO email_verified claim, so Rakazo treats the address as unverified: it
+# won't admit a NEW account through SSO (signup closed / allowlist needs verified) and won't link
+# SSO to an existing account. See the rakazo skill for the options.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: rakazo-oidc
+  namespace: rakazo
+data:
+  OIDC_ISSUER: https://idp.beluga-wyvern.ts.net
+  OIDC_CLIENT_ID: "3a88f4670d64caf5cafcb897eba7ec48"
+  OIDC_NAME: Tailscale
+  OIDC_SCOPES: openid email profile
+  OIDC_ALLOW_SIGNUP_BYPASS: "false"
+---
+# Deployed-migration inventory (upstream "migration.env"). Empty = fresh install. After each fully
+# verified rollout, record the running release's inventory here (rakazo skill), never after a
+# migration alone.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: rakazo-migration-state
+  namespace: rakazo
+data:
+  RAKAZO_DEPLOYED_MIGRATIONS: ""

@@ -1,0 +1,113 @@
+# Rakazo one-shot Jobs (issue 188), from upstream migrate.yaml / bootstrap.yaml.
+#
+# Upstream applies phases by hand (foundation -> migrate -> app -> bootstrap). Flux applies all of
+# apps/ at once, so instead: both Jobs wait for postgres (init container) and retry (backoffLimit);
+# the api/worker Deployments crash-loop until the migration has run, then come up on their own.
+#
+# rakazo-migrate carries the Flux force annotation: when its image changes (an upgrade), Flux
+# deletes and recreates the Job, i.e. runs the new migration. Upgrade steps: rakazo skill.
+# rakazo-bootstrap creates the owner account once (OWNER_EMAIL + OWNER_PASSWORD); it is NOT for
+# password rotation and leaves an existing verified account unchanged.
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: rakazo-migrate
+  namespace: rakazo
+  annotations:
+    kustomize.toolkit.fluxcd.io/force: enabled
+spec:
+  backoffLimit: 3
+  template:
+    metadata:
+      labels: { app: rakazo-migrate }
+    spec:
+      restartPolicy: Never
+      nodeSelector: { kubernetes.io/hostname: dave-droid }
+      automountServiceAccountToken: false
+      initContainers:
+        - name: wait-postgres
+          image: docker.io/library/busybox:latest@sha256:a46257e06c82ad85242d0d38077d0a52d9896389ca60a1a59d3463db586e5fa4
+          command: [sh, -c, 'until nc -z -w 2 rakazo-postgres 5432; do sleep 3; done']
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities: { drop: [ALL] }
+            seccompProfile: { type: RuntimeDefault }
+            runAsNonRoot: true
+            runAsUser: 1000
+            runAsGroup: 1000
+          resources: { requests: { cpu: 10m, memory: 16Mi }, limits: { memory: 32Mi } }
+      containers:
+        - name: migrate
+          image: ghcr.io/elie222/rakazo/app:v0.26.0@sha256:252f03f5e4cabf6bffb8ff21a130f507f8cacb179028f5d76723a6ec5a3626f9
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities: { drop: [ALL] }
+            seccompProfile: { type: RuntimeDefault }
+            runAsNonRoot: true
+            runAsUser: 1000
+            runAsGroup: 1000
+          resources:
+            requests: { cpu: 100m, memory: 128Mi, ephemeral-storage: 128Mi }
+            limits: { cpu: "2", memory: 2Gi, ephemeral-storage: 2Gi }
+          env:
+            - name: DATABASE_URL
+              valueFrom: { secretKeyRef: { name: rakazo-secrets, key: DATABASE_URL } }
+            - name: DATABASE_MIGRATION_URL
+              valueFrom: { secretKeyRef: { name: rakazo-secrets, key: DATABASE_MIGRATION_URL } }
+            - name: RAKAZO_DEPLOYED_MIGRATIONS
+              valueFrom: { configMapKeyRef: { name: rakazo-migration-state, key: RAKAZO_DEPLOYED_MIGRATIONS } }
+          command: [node, dist/cli/migrate-database.js]
+          workingDir: /app/apps/api
+---
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: rakazo-bootstrap
+  namespace: rakazo
+spec:
+  backoffLimit: 8   # retries until rakazo-migrate has created the schema
+  template:
+    metadata:
+      labels: { app: rakazo-bootstrap }
+    spec:
+      restartPolicy: Never
+      nodeSelector: { kubernetes.io/hostname: dave-droid }
+      automountServiceAccountToken: false
+      initContainers:
+        - name: wait-postgres
+          image: docker.io/library/busybox:latest@sha256:a46257e06c82ad85242d0d38077d0a52d9896389ca60a1a59d3463db586e5fa4
+          command: [sh, -c, 'until nc -z -w 2 rakazo-postgres 5432; do sleep 3; done']
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities: { drop: [ALL] }
+            seccompProfile: { type: RuntimeDefault }
+            runAsNonRoot: true
+            runAsUser: 1000
+            runAsGroup: 1000
+          resources: { requests: { cpu: 10m, memory: 16Mi }, limits: { memory: 32Mi } }
+      containers:
+        - name: bootstrap
+          image: ghcr.io/elie222/rakazo/app:v0.26.0@sha256:252f03f5e4cabf6bffb8ff21a130f507f8cacb179028f5d76723a6ec5a3626f9
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities: { drop: [ALL] }
+            seccompProfile: { type: RuntimeDefault }
+            runAsNonRoot: true
+            runAsUser: 1000
+            runAsGroup: 1000
+          resources:
+            requests: { cpu: 100m, memory: 128Mi, ephemeral-storage: 128Mi }
+            limits: { cpu: "2", memory: 2Gi, ephemeral-storage: 2Gi }
+          env:
+            - name: DATABASE_URL
+              valueFrom: { secretKeyRef: { name: rakazo-secrets, key: DATABASE_URL } }
+            - name: ENCRYPTION_KEY
+              valueFrom: { secretKeyRef: { name: rakazo-secrets, key: ENCRYPTION_KEY } }
+            - name: BETTER_AUTH_SECRET
+              valueFrom: { secretKeyRef: { name: rakazo-secrets, key: BETTER_AUTH_SECRET } }
+            - name: OWNER_PASSWORD
+              valueFrom: { secretKeyRef: { name: rakazo-secrets, key: OWNER_PASSWORD } }
+          envFrom:
+            - configMapRef: { name: rakazo-config }
+          command: [node, dist/cli/bootstrap-owner.js]
+          workingDir: /app/apps/api

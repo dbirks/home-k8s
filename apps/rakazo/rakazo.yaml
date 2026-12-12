@@ -1,0 +1,225 @@
+# Rakazo app (issue 188): API (3100), Graphile worker, web (vite preview, 5173), from upstream
+# workloads.yaml at v0.26.0. One replica each, Recreate, all on dave-droid (api + worker share the
+# RWO local-path data volume). Image pair = app + computer from the same release; the computer
+# digest lives in rakazo-config.yaml and rakazo-sandbox.yaml. Upgrades: rakazo skill.
+# Only web is exposed (rakazo-tailscale-ingress.yaml); it proxies /api and the computer screens.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: rakazo-api
+  namespace: rakazo
+spec:
+  replicas: 1
+  strategy: { type: Recreate }
+  selector:
+    matchLabels: { app: rakazo-api }
+  template:
+    metadata:
+      labels: { app: rakazo-api }
+    spec:
+      nodeSelector: { kubernetes.io/hostname: dave-droid }
+      serviceAccountName: rakazo-controller
+      automountServiceAccountToken: true   # creates/execs computer Pods in rakazo-sandboxes (scoped Role)
+      # tsidp is tailnet-only; reach it through the idp-egress proxy (tsidp-oidc-client skill).
+      hostAliases:
+        - ip: "10.109.232.240"
+          hostnames: [idp.beluga-wyvern.ts.net]
+      securityContext:
+        fsGroup: 1000
+        fsGroupChangePolicy: OnRootMismatch
+      containers:
+        - name: api
+          image: ghcr.io/elie222/rakazo/app:v0.26.0@sha256:252f03f5e4cabf6bffb8ff21a130f507f8cacb179028f5d76723a6ec5a3626f9
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities: { drop: [ALL] }
+            seccompProfile: { type: RuntimeDefault }
+            runAsNonRoot: true
+            runAsUser: 1000
+            runAsGroup: 1000
+          resources:
+            requests: { cpu: 100m, memory: 256Mi, ephemeral-storage: 128Mi }
+            limits: { cpu: "2", memory: 2Gi, ephemeral-storage: 2Gi }
+          env:
+            - name: DATABASE_URL
+              valueFrom: { secretKeyRef: { name: rakazo-secrets, key: DATABASE_URL } }
+            - name: ENCRYPTION_KEY
+              valueFrom: { secretKeyRef: { name: rakazo-secrets, key: ENCRYPTION_KEY } }
+            - name: BETTER_AUTH_SECRET
+              valueFrom: { secretKeyRef: { name: rakazo-secrets, key: BETTER_AUTH_SECRET } }
+            - name: SCREEN_PROXY_SECRET
+              valueFrom: { secretKeyRef: { name: rakazo-secrets, key: SCREEN_PROXY_SECRET } }
+            - name: OIDC_CLIENT_SECRET
+              valueFrom: { secretKeyRef: { name: rakazo-secrets, key: OIDC_CLIENT_SECRET } }
+            - name: RAKAZO_LOCAL_MODELS_API_KEY
+              valueFrom: { secretKeyRef: { name: rakazo-secrets, key: RAKAZO_LOCAL_MODELS_API_KEY, optional: true } }
+          envFrom:
+            - configMapRef: { name: rakazo-config }
+            - configMapRef: { name: rakazo-oidc }
+          command: [node, --enable-source-maps, dist/index.js]
+          workingDir: /app/apps/api
+          ports:
+            - containerPort: 3100
+          readinessProbe:
+            httpGet: { path: /ready, port: 3100 }
+            timeoutSeconds: 3
+            periodSeconds: 5
+          volumeMounts:
+            - { name: data, mountPath: /data }
+      terminationGracePeriodSeconds: 60
+      volumes:
+        - name: data
+          persistentVolumeClaim: { claimName: rakazo-data }
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: rakazo-api
+  namespace: rakazo
+spec:
+  selector: { app: rakazo-api }
+  ports:
+    - { port: 3100, targetPort: 3100 }
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: rakazo-worker
+  namespace: rakazo
+spec:
+  replicas: 1
+  strategy: { type: Recreate }
+  selector:
+    matchLabels: { app: rakazo-worker }
+  template:
+    metadata:
+      labels: { app: rakazo-worker }
+    spec:
+      nodeSelector: { kubernetes.io/hostname: dave-droid }
+      serviceAccountName: rakazo-controller
+      automountServiceAccountToken: true
+      securityContext:
+        fsGroup: 1000
+        fsGroupChangePolicy: OnRootMismatch
+      containers:
+        - name: worker
+          image: ghcr.io/elie222/rakazo/app:v0.26.0@sha256:252f03f5e4cabf6bffb8ff21a130f507f8cacb179028f5d76723a6ec5a3626f9
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities: { drop: [ALL] }
+            seccompProfile: { type: RuntimeDefault }
+            runAsNonRoot: true
+            runAsUser: 1000
+            runAsGroup: 1000
+          resources:
+            requests: { cpu: 100m, memory: 256Mi, ephemeral-storage: 128Mi }
+            limits: { cpu: "2", memory: 2Gi, ephemeral-storage: 2Gi }
+          env:
+            - name: DATABASE_URL
+              valueFrom: { secretKeyRef: { name: rakazo-secrets, key: DATABASE_URL } }
+            - name: ENCRYPTION_KEY
+              valueFrom: { secretKeyRef: { name: rakazo-secrets, key: ENCRYPTION_KEY } }
+            - name: RAKAZO_LOCAL_MODELS_API_KEY
+              valueFrom: { secretKeyRef: { name: rakazo-secrets, key: RAKAZO_LOCAL_MODELS_API_KEY, optional: true } }
+          envFrom:
+            - configMapRef: { name: rakazo-config }
+          command: [node, --enable-source-maps, dist/index.js]
+          workingDir: /app/apps/worker
+          volumeMounts:
+            - { name: data, mountPath: /data }
+          readinessProbe:
+            exec: { command: [node, dist/health-check.js] }
+            periodSeconds: 15
+            timeoutSeconds: 5
+      terminationGracePeriodSeconds: 3000   # upstream: lets running jobs drain on stop
+      volumes:
+        - name: data
+          persistentVolumeClaim: { claimName: rakazo-data }
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: rakazo-web
+  namespace: rakazo
+spec:
+  replicas: 1
+  strategy: { type: Recreate }
+  selector:
+    matchLabels: { app: rakazo-web }
+  template:
+    metadata:
+      labels: { app: rakazo-web }
+    spec:
+      nodeSelector: { kubernetes.io/hostname: dave-droid }
+      automountServiceAccountToken: false
+      securityContext:
+        fsGroup: 1000
+        fsGroupChangePolicy: OnRootMismatch
+      containers:
+        - name: web
+          image: ghcr.io/elie222/rakazo/app:v0.26.0@sha256:252f03f5e4cabf6bffb8ff21a130f507f8cacb179028f5d76723a6ec5a3626f9
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities: { drop: [ALL] }
+            seccompProfile: { type: RuntimeDefault }
+            runAsNonRoot: true
+            runAsUser: 1000
+            runAsGroup: 1000
+          resources:
+            requests: { cpu: 100m, memory: 128Mi, ephemeral-storage: 128Mi }
+            limits: { cpu: "2", memory: 768Mi, ephemeral-storage: 2Gi }
+          env:
+            - name: SCREEN_PROXY_SECRET
+              valueFrom: { secretKeyRef: { name: rakazo-secrets, key: SCREEN_PROXY_SECRET } }
+          envFrom:
+            - configMapRef: { name: rakazo-config }
+          command: [node_modules/.bin/vite, preview, --host, 0.0.0.0, --port, "5173"]
+          workingDir: /app/apps/web
+          volumeMounts:
+            - { name: web-assets, mountPath: /app/apps/web/asset-archive }
+          ports:
+            - containerPort: 5173
+          readinessProbe:
+            tcpSocket: { port: 5173 }
+            periodSeconds: 5
+      terminationGracePeriodSeconds: 60
+      volumes:
+        - name: web-assets
+          persistentVolumeClaim: { claimName: rakazo-web-assets }
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: rakazo-web
+  namespace: rakazo
+spec:
+  selector: { app: rakazo-web }
+  ports:
+    - { name: http, port: 5173, targetPort: 5173 }
+---
+# Headless: resolves to the web Pod IP(s), for TRUSTED_PROXIES.
+apiVersion: v1
+kind: Service
+metadata:
+  name: rakazo-web-peers
+  namespace: rakazo
+spec:
+  clusterIP: None
+  selector: { app: rakazo-web }
+  ports:
+    - { port: 5173, targetPort: 5173 }
+---
+# Headless: resolves to the tailscale ingress proxy Pod for rakazo-ts (the operator runs it in
+# default), for TRUSTED_PROXIES. Replaces upstream's Traefik "rakazo-ingress-peers".
+apiVersion: v1
+kind: Service
+metadata:
+  name: rakazo-ts-peers
+  namespace: default
+spec:
+  clusterIP: None
+  selector:
+    tailscale.com/parent-resource: rakazo-ts
+    tailscale.com/parent-resource-ns: rakazo
+  ports:
+    - { port: 443, targetPort: 443 }
