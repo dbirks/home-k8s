@@ -209,6 +209,7 @@
 #               requests: { cpu: 100m, memory: 192Mi, devic.es/thread-radio: 1 }
 #               limits:   { cpu: 500m, memory: 384Mi, devic.es/thread-radio: 1 }
 #
+# DONE 2026-12-12 as apps/home-assistant/thread-radio-flash2 (removed from git after success; see git history).
 # After it succeeds: flip apps/home-assistant/otbr.yaml to replicas: 1, and keep this probe file
 # around (re-run it after any firmware update or if OTBR ever stops answering the Spinel RESET).
 # =====================================================================================

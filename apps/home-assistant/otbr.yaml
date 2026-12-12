@@ -168,8 +168,9 @@ metadata:
     app.kubernetes.io/name: otbr
     app.kubernetes.io/part-of: home-assistant
 spec:
-  # PARKED. See header: set to 1 only after the probe reports `spinel` firmware.
-  replicas: 0
+  # LIVE 2026-12-12: the MG24 was flashed to OpenThread RCP 2.7.2.0 (thread-radio-flash2 Job:
+  # "Detected ApplicationType.SPINEL ... SL-OPENTHREAD/2.7.2.0_GitHub-fb0446f53 at 460800").
+  replicas: 1
   # Recreate, not RollingUpdate: one radio (count 1) and one set of host netfilter/route state.
   # Two pods overlapping would fight for the serial port and double-insert the ip6tables jump.
   strategy:
@@ -202,32 +203,26 @@ spec:
         # Upstream's setup-host script, reimplemented for a shell-less Talos node. Fails loudly
         # (set -eu) rather than starting a border router that cannot route.
         - name: thread-sysctls
-          # Same pinned image as the otbr container below (it ships /bin/sh), so the pod needs one
-          # digest in total. Nothing from the image runs here except the shell.
+          # ASSERT only (2026-12-12). The four sysctls are now persistent Talos machine config
+          # (talos/patches/thread-border-router-sysctls.yaml, applied live with patch mc), so this
+          # init container just reads them and refuses to start a border router that cannot route.
+          # The old hostPath write of /proc/sys/net is gone.
           image: openthread/border-router@sha256:4798f4c0ddc8f80160e2fec36d3594e0910fe4f6d6e869ef3164b77acc2b0b3c
           command: ["/bin/sh", "-c"]
           args:
             - |
               set -eu
-              # /proc/sys is mounted read-only in containers; the hostPath below overrides it for
-              # /proc/sys/net and hostNetwork means we are writing the host's own netns, which
-              # CAP_NET_ADMIN authorizes. If a future runtime still says "Read-only file system",
-              # the fallback is privileged: true on THIS init container only, or (better) the
-              # Talos machine.sysctls patch in the header.
-              w() { printf '%s\n' "$2" > "/proc/sys/net/$1"; echo "set net.$1 = $2"; }
-              w ipv4/ip_forward 1
-              w ipv6/conf/all/forwarding 1
-              w ipv6/conf/enp5s0/accept_ra 2
-              w ipv6/conf/enp5s0/accept_ra_rt_info_max_plen 64
+              bad=0
+              c() { v=$(cat "/proc/sys/net/$1"); echo "net.$1 = $v (want $2)"; [ "$v" = "$2" ] || bad=1; }
+              c ipv4/ip_forward 1
+              c ipv6/conf/all/forwarding 1
+              c ipv6/conf/enp5s0/accept_ra 2
+              c ipv6/conf/enp5s0/accept_ra_rt_info_max_plen 64
+              [ "$bad" = 0 ] || { echo "apply talos/patches/thread-border-router-sysctls.yaml to this node"; exit 1; }
           securityContext:
-            capabilities:
-              add: ["NET_ADMIN"]
-              drop: ["ALL"]
+            capabilities: { drop: ["ALL"] }
             allowPrivilegeEscalation: false
             seccompProfile: { type: RuntimeDefault }
-          volumeMounts:
-            - name: proc-sys-net
-              mountPath: /proc/sys/net
           resources:
             requests: { cpu: 10m, memory: 8Mi }
             limits: { cpu: 200m, memory: 64Mi }
@@ -304,8 +299,3 @@ spec:
           hostPath:
             path: /dev/net/tun
             type: CharDevice
-        # Writable host sysctls for the init container only.
-        - name: proc-sys-net
-          hostPath:
-            path: /proc/sys/net
-            type: Directory
