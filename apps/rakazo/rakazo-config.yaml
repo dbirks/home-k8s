@@ -47,18 +47,21 @@ data:
   COMPUTER_MAX_ACTIVE_UNBILLED_MS: "1800000"
   DB_POOL_MAX: "10"
   RAYON_NUM_THREADS: "4"
-  # Model: Rakazo's pi agent runtime on our own engine, no hosted key. For now this is the
-  # Pennyroyal engine's in-cluster Service directly (served id "pennyroyal" = Qwen3.8-Flash-Next,
-  # the model the Collective calls qwen3-8-flash-next). Switch to the Collective
-  # (https://llm-collective.e-gineering.com/v1, model qwen3-8-flash-next) once a dedicated Collective
-  # key exists: add RAKAZO_LOCAL_MODELS_API_KEY to rakazo-secrets and change the three model ids.
-  RAKAZO_LOCAL_MODELS: pennyroyal
-  RAKAZO_LOCAL_MODELS_URL: http://pennyroyal-flashnext.default.svc.cluster.local:8001/v1
+  # Model: Rakazo's pi agent runtime on the LLM Collective (no hosted key). Uses David's own
+  # Collective key (the one his pi uses, LLMC_API_KEY), stored as RAKAZO_LOCAL_MODELS_API_KEY in
+  # rakazo-secrets. The david-birks/ prefix pins requests to our contributor (Pennyroyal,
+  # Qwen3.8-Flash-Next) rather than any contributor serving that name. Thinking levels are sent
+  # as reasoning_effort, which the Collective accepts for this model (pi uses the same levels).
+  # Fallback without the Collective: http://pennyroyal-flashnext.default.svc.cluster.local:8001/v1,
+  # model id "pennyroyal", no key.
+  RAKAZO_LOCAL_MODELS: david-birks/qwen3-8-flash-next
+  RAKAZO_LOCAL_MODELS_URL: https://llm-collective.e-gineering.com/v1
   RAKAZO_LOCAL_CONTEXT_WINDOW: "131072"
   RAKAZO_LOCAL_MAX_TOKENS: "16384"
-  RAKAZO_LOCAL_VISION_MODELS: pennyroyal
+  RAKAZO_LOCAL_VISION_MODELS: david-birks/qwen3-8-flash-next
+  RAKAZO_LOCAL_REASONING_MODELS: david-birks/qwen3-8-flash-next
   PI_DEFAULT_PROVIDER: local
-  PI_DEFAULT_MODEL: pennyroyal
+  PI_DEFAULT_MODEL: david-birks/qwen3-8-flash-next
   PI_DEFAULT_CREDENTIALS: host
   # Web search through our SearXNG (JSON format already enabled for Open WebUI).
   WEB_PROVIDER: searxng
