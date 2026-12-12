@@ -69,11 +69,12 @@ spec:
           #   Run I: pool 895,458 (+1.5% vs 882,513), C1 158 / C4 486 / C6 652, 6 x 32K 222, quality 12/12, needles 5/5 at
           #   404,917 and 521,504 tokens, 0 preemptions. Log: "Using FlashInfer GDN prefill kernel", block 576.
           #   ROLLBACK to RUN G = nightly@sha256:4b408d611f4b4ec2956a39e3eea489c4735c602b3923a2551e0fa58c036a3af8 + subPath nvidia_model.py
-          # RUN J (2026-12-12 daily sweep, A/B vs run I): nightly b94097132 (vllm 0.35.0rc1.dev807, same CUDA 13.2.1 / torch cu132 /
+          # RUN J (2026-12-12 daily sweep) LOST, rolled back to run I: nightly@sha256:53f87ce7 b94097132 (vllm 0.35.0rc1.dev807, same CUDA 13.2.1 / torch cu132 /
           #   flashinfer 0.7.6.post1) = run I + 93 commits incl. #73348 (Triton HC up+gate-mix on SM120 above 32 tokens: prefill only)
           #   and #69899 (BlockPool CoW fix). Overlay unchanged: both overlaid blobs identical to a7969e711 (fe1e72f1, ace69efc).
-          #   ROLLBACK to RUN I = nightly@sha256:a1773c2269541e59501b576d7c1b38f0e1726166b8b1620a68bd62dc41457abb (same overlay).
-          image: docker.io/vllm/vllm-openai:nightly@sha256:53f87ce7fbfc43c93e5276905faa87d78c68802b847c4a4a1c2351bcec8d579a
+          #   Pool 906,151 (+1.2%), quality 12/12, needles 5/5 at 404,917 and 521,504, 6 x 32K 207 vs 194 (+7%, prefill), but C4
+          #   consistently slower: 437 avg over 6 waves (400-462) vs run I 485 (483-489) same day; C1/C6 level. Not a clear win.
+          image: docker.io/vllm/vllm-openai:nightly@sha256:a1773c2269541e59501b576d7c1b38f0e1726166b8b1620a68bd62dc41457abb
           # Entrypoint is ["vllm","serve"]. NOTE: there is NO --model-path in this build
           # (that is SGLang's spelling); vLLM takes the model as `--model` or as the
           # positional `model_tag` (vllm/engine/arg_utils.py L971-972,
