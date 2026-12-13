@@ -97,10 +97,11 @@ spec:
             #     L1252 load_weights skips "visual." prefix, L1005-1026 two MambaSpecs incl. PLE short_conv)
             # [TASK] set by the orchestrator brief, not by a doc
             - --model
-            - /models/qwen4-35b-a3b-nvfp4-bf16ple   # RUN K A/B (2026-12-13): RadixArk @ 7d83fac3 with the PLE n-gram table swapped
-                                                 #   back to the ORIGINAL BF16 from Qwen/Qwen4-35B-A3B @ c93e56b8 (40.96 GB vs FP8 20.48 GB;
-                                                 #   rest hard-linked; built by the one-shot qwen4-35b-ple-bf16 Job, see git history).
-                                                 #   Disk-offloaded, so it costs page cache, not VRAM. Rollback: /models/qwen4-35b-a3b-nvfp4
+            - /models/qwen4-35b-a3b-nvfp4   # RUN K (2026-12-12) LOST, rolled back: same checkpoint with the PLE n-gram table
+                                                 #   swapped to the ORIGINAL BF16 from Qwen/Qwen4-35B-A3B @ c93e56b8 (40.96 GB vs FP8 20.48 GB; built by the
+                                                 #   one-shot qwen4-35b-ple-bf16 Job, see git history; kept on the PVC at /models/qwen4-35b-a3b-nvfp4-bf16ple).
+                                                 #   Quality tie (12/12, needles 5/5 at 404,917 and 521,504), C1 ~158, C4 460-467 (~even), 6 x 32K 192-208 (even),
+                                                 #   but C6 358-461 vs FP8 ~590-617 same day: 41 GB BF16 table exceeds the laptop page cache (~31 GiB RAM), disk reads.
             - --served-model-name
             - qwen4-35b-a3b                      # [TASK] same public name as the SGLang run (different Service)
             - --trust-remote-code                # [R L49]

@@ -143,6 +143,15 @@ vLLM refuses a 256K max-model-len. On this card the drafter is not worth the poo
 - **kenwaylabs/Qwen4-35B-A3B-NVFP4-FP8-Attn** (wider FP8 quant, staged at `/models/qwen4-35b-a3b-kenway-fp8attn`):
   the SGLang qwen4 image refuses it at load (`qwen3_5.py:588 _get_split_sizes_for_param`: cannot split a
   compressed-tensors FP8 GDN in_proj). So on this card run 6b (504K, 8 running) is the ceiling until a new qwen4 image.
+  Deleted from the PVC 2026-12-12 to clear laptop DiskPressure (re-download from HF if ever needed).
+- **BF16 PLE n-gram table (vLLM RUN K, 2026-12-12) LOST.** Built at `/models/qwen4-35b-a3b-nvfp4-bf16ple`: the RadixArk
+  checkpoint with the 128 `ngram_embedding.shard_<i>` tensors range-fetched as BF16 from `Qwen/Qwen4-35B-A3B` @ c93e56b8
+  (40.96 GB), the rest hard-linked, the ngram module moved to the quant config's ignore list so vLLM picks
+  `Qwen4ExpPLEUnquantizedEmbeddingMethod` (disk offload needs shard dtype == `--dtype bfloat16`). Build Job in git history
+  (`apps/qwen4-35b-ple-bf16-job.yaml`). Quality tie with FP8 (12/12, needles 5/5 at 522K), C4/32K even, but C6 ~460 vs
+  ~600: the 41 GB table no longer fits the laptop page cache. Only worth retrying on a node with more than ~48 GB RAM.
+  Watch disk: the extra 46 GB pushed /var to 85.6% and the kubelet DiskPressure-evicted pods (cleanup pod needs
+  `priorityClassName: system-node-critical` to be admitted).
 - **Dodogabrie/Qwen4-35B-A3B-NVFP4-FP8-dense** @ `39139615` (ModelOpt MIXED_PRECISION: attention, GDN projections,
   shared experts and lm_head FP8 block; staged at `/models/qwen4-35b-a3b-dodo-fp8dense`): loads in the qwen4 image only
   with SGLang PR 55612 (FP8 lm_head block-scale copy at tp=1). We applied it without a custom image: an init container
