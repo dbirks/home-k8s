@@ -1,0 +1,61 @@
+# Basalt's Tencent HY4 Flash pack (jesdga/Hy4-flash-Basalt @ 30edc03f, Hy4-flash-NVFP4.basalt, 158.7 GB, Tencent Hy
+# License 1.0) on the main node's NVMe (talos-210-73x) for the #193 trial on the RTX PRO 6000. Own file so parking the
+# engine never prunes the PVC. Pinned revision + LFS sha256; a .verified marker makes re-runs a no-op (same pattern as
+# apps/qwen4-35b-basalt-pack.yaml). NVMe matters: Basalt reads Engram rows (63.4 GB E4M3) from the file with
+# --ple-io direct. Room was made by deleting the parked Ripple NVMe copy (2026-12-13); free NVMe after this lands is
+# ~114 GB, just above the kubelet's 10% nodefs eviction line. Do not stage another big model here without freeing space.
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: hy4-flash-basalt-pack
+  namespace: default
+spec:
+  accessModes: ["ReadWriteOnce"]
+  storageClassName: local-path
+  resources:
+    requests:
+      storage: 160Gi
+---
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: hy4-flash-basalt-pack-xet
+  namespace: default
+spec:
+  ttlSecondsAfterFinished: 86400
+  backoffLimit: 10
+  template:
+    spec:
+      restartPolicy: OnFailure
+      enableServiceLinks: false
+      automountServiceAccountToken: false
+      nodeSelector: { kubernetes.io/hostname: talos-210-73x }
+      containers:
+        - name: download
+          image: python:3.12-slim
+          command: ["/bin/bash", "-c"]
+          args:
+            - |
+              set -euo pipefail
+              cd /models
+              F=Hy4-flash-NVFP4.basalt
+              REV=30edc03f71e9b1a5ed34cc44f265f130388b5730
+              SUM=f719c779ed92235e74c40cbb5b1555d6007cf51c073d43ca8ff4eb7e9b340178
+              if [ -f .verified ]; then echo "already verified"; exit 0; fi
+              pip install --no-cache-dir -q "huggingface_hub[hf_xet]==0.35.3"
+              HF_XET_HIGH_PERFORMANCE=1 hf download jesdga/Hy4-flash-Basalt "$F" LICENSE --revision "$REV" --local-dir /models
+              echo "$SUM  $F" | sha256sum -c -
+              rm -rf /models/.cache
+              touch .verified && echo verified && ls -l
+          env:
+            - { name: HOME, value: /tmp }
+          resources:
+            # main node memory REQUESTS are ~full (Pennyroyal's Guaranteed 76Gi): keep the request tiny.
+            requests: { cpu: 100m, memory: 16Mi }
+            limits: { memory: 2Gi }
+          volumeMounts:
+            - { name: pack, mountPath: /models }
+      volumes:
+        - name: pack
+          persistentVolumeClaim: { claimName: hy4-flash-basalt-pack }

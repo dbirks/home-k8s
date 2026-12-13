@@ -1,4 +1,6 @@
 # PVC split out of ripple-65b-models-ssd.yaml (2026-12-08) so the finished download Job can be held without Flux pruning the volume.
+# HELD 2026-12-13 (#193): NVMe copy deleted to make room for the HY4 Flash Basalt pack (user OK). The HDD copy
+# ripple-65b-models-hdd remains; to restore, un-hold this and apps/ripple-65b-models-ssd.yaml.hold (the copy Job).
 ---
 apiVersion: v1
 kind: PersistentVolumeClaim
