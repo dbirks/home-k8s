@@ -97,7 +97,10 @@ spec:
             #     L1252 load_weights skips "visual." prefix, L1005-1026 two MambaSpecs incl. PLE short_conv)
             # [TASK] set by the orchestrator brief, not by a doc
             - --model
-            - /models/qwen4-35b-a3b-nvfp4        # local dir on the PVC (RadixArk @ 7d83fac3, see apps/qwen4-35b-models.yaml)
+            - /models/qwen4-35b-a3b-nvfp4-bf16ple   # RUN K A/B (2026-12-13): RadixArk @ 7d83fac3 with the PLE n-gram table swapped
+                                                 #   back to the ORIGINAL BF16 from Qwen/Qwen4-35B-A3B @ c93e56b8 (40.96 GB vs FP8 20.48 GB;
+                                                 #   rest hard-linked; built by the one-shot qwen4-35b-ple-bf16 Job, see git history).
+                                                 #   Disk-offloaded, so it costs page cache, not VRAM. Rollback: /models/qwen4-35b-a3b-nvfp4
             - --served-model-name
             - qwen4-35b-a3b                      # [TASK] same public name as the SGLang run (different Service)
             - --trust-remote-code                # [R L49]
