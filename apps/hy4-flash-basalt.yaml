@@ -36,7 +36,13 @@ metadata:
   labels:
     app.kubernetes.io/name: hy4-flash-basalt
 spec:
-  replicas: 1                     # TRIAL (#193) RUNNING 2026-12-14: flip together with apps/pennyroyal-flashnext.yaml (one RTX PRO 6000)
+  replicas: 0                     # PARKED after the 2026-12-14 trial (#193); flip together with apps/pennyroyal-flashnext.yaml
+  # Trial 2026-12-14 (Basalt v0.7.3, kv fp8, ctx 524288, max-running 8, DFly2 spec 8, ple-io direct): boot ~2 min,
+  #   ALL 512/512 experts per layer on the card (77.84 GiB expert tier), RAM experts 0, pod host RAM ~2.6 GiB.
+  #   Quality 12/12, needles 5/5 at 309,940 prompt tokens (83 s read, ~3.7K tok/s). Decode C1 94-101 agg (~110/stream),
+  #   C4 137-145 agg, C8 149-159 agg (~23/stream), 4 x 32K cold 47 agg (TTFT 30 s). Tool calls: plain OK, but the
+  #   xmltag case comes back double-escaped (arguments carry literal \u003c). LOST: Pennyroyal Flash-Next does C8 ~585 /
+  #   C12 ~678 agg on the same card, ~4x HY4's batched throughput. Re-try only if Basalt's Hy4 batching improves.: flip together with apps/pennyroyal-flashnext.yaml (one RTX PRO 6000)
   strategy:
     type: Recreate
   selector:
