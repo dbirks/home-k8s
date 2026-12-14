@@ -1,0 +1,63 @@
+# DeepSeek-V4.1-Flash-1214 source GGUF for the Basalt trial on the RTX PRO 6000 (#194): AtomicChat GSQ-RCO IQ2_XXS
+# (MIT; backbone 2.006 bpw, IQ4_NL Engram in shard 3), plus the 1214 DSpark drafter and the BF16 vision projector,
+# pinned at revision 949a27ad and checked against the repo's SHA256SUMS. Staged on the HDD (1.5 TB free): it is only
+# read once, sequentially, by the converter that writes the .basalt pack to the NVMe (apps/deepseek41-1214-basalt-pack.yaml).
+# ~258 GB. Delete (rename to .hold) once the pack is verified. Own file so it never shares a fate with the engine.
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: deepseek41-1214-gguf-hdd
+  namespace: default
+spec:
+  accessModes: ["ReadWriteOnce"]
+  storageClassName: local-path-hdd
+  resources:
+    requests:
+      storage: 270Gi
+---
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: deepseek41-1214-gguf-download
+  namespace: default
+spec:
+  ttlSecondsAfterFinished: 86400
+  backoffLimit: 10
+  template:
+    spec:
+      restartPolicy: OnFailure
+      enableServiceLinks: false
+      automountServiceAccountToken: false
+      nodeSelector: { kubernetes.io/hostname: talos-210-73x }
+      containers:
+        - name: download
+          image: python:3.12-slim
+          command: ["/bin/bash", "-c"]
+          args:
+            - |
+              set -euo pipefail
+              cd /src
+              if [ -f .verified ]; then echo "already verified"; exit 0; fi
+              REV=949a27ad5e29edba78b29036212dbaa947031e48
+              pip install --no-cache-dir -q "huggingface_hub[hf_xet]==0.35.3"
+              HF_XET_HIGH_PERFORMANCE=1 hf download AtomicChat/DeepSeek-V4.1-Flash-1214-GSQ-RCO-GGUF --revision "$REV" \
+                --include 'IQ2_XXS/*.gguf' 'DeepSeek-V4.1-Flash-1214-DSpark.gguf' 'mmproj-DeepSeek-V4.1-Flash-1214-BF16.gguf' \
+                          'SHA256SUMS' 'LICENSE' 'chat_template.jinja' --local-dir /src
+              grep -E '  (IQ2_XXS/|DeepSeek-V4.1-Flash-1214-DSpark|mmproj-)' SHA256SUMS > want.sha
+              # the mmproj line may be absent from SHA256SUMS; every listed file must check out
+              wc -l want.sha
+              sha256sum -c want.sha
+              rm -rf /src/.cache
+              touch .verified && echo verified && ls -lR
+          env:
+            - { name: HOME, value: /tmp }
+          resources:
+            # main node memory REQUESTS are ~full (Pennyroyal's Guaranteed 76Gi): keep the request tiny.
+            requests: { cpu: 100m, memory: 16Mi }
+            limits: { memory: 3Gi }
+          volumeMounts:
+            - { name: src, mountPath: /src }
+      volumes:
+        - name: src
+          persistentVolumeClaim: { claimName: deepseek41-1214-gguf-hdd }

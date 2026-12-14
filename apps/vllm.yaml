@@ -24,19 +24,9 @@
 #   ANTHROPIC_DEFAULT_SONNET_MODEL=main
 #   ANTHROPIC_DEFAULT_HAIKU_MODEL=main
 #   claude
----
-apiVersion: v1
-kind: PersistentVolumeClaim
-metadata:
-  name: vllm-models
-  namespace: default
-spec:
-  accessModes:
-    - ReadWriteOnce
-  storageClassName: local-path
-  resources:
-    requests:
-      storage: 150Gi
+#
+# 2026-12-14: the vllm-models PVC (133 GB of April-era weights) was DELETED to free NVMe for the DeepSeek V4.1
+# Flash 1214 trial (#194). Reviving this (or apps/sglang.yaml) needs a new PVC and a fresh download.
 ---
 apiVersion: apps/v1
 kind: Deployment

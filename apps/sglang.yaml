@@ -6,6 +6,8 @@
 # Side-by-side with vLLM for experimentation. Scaled down (replicas: 0) by default
 # since both can't hold the GPU at the same time.
 #
+# 2026-12-14: its vllm-models PVC is DELETED (#194, see apps/vllm.yaml); revival needs a new PVC + download.
+#
 # To swap from vLLM to SGLang (edit YAML, commit, push — no kubectl scale):
 #   apps/sglang.yaml:  replicas: 0 → 1
 #   apps/vllm.yaml:    replicas: 1 → 0
