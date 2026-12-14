@@ -75,7 +75,7 @@ metadata:
   namespace: default
   labels: { app: pennyroyal-flashnext }
 spec:
-  replicas: 1                         # LIVE again 2026-11-05 (primary; Ripple #168 parked). Was LIVE 2026-10-24..11-02, parked 11-02..11-05.
+  replicas: 0                         # HY4 TRIAL 2026-12-14 (#193): parked for the apps/hy4-flash-basalt.yaml window; restore 1. LIVE again 2026-11-05 (primary; Ripple #168 parked). Was LIVE 2026-10-24..11-02, parked 11-02..11-05.
   strategy: { type: Recreate }        # never two whole-card pods
   selector:
     matchLabels: { app: pennyroyal-flashnext }

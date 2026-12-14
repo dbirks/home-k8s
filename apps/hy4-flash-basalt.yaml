@@ -36,7 +36,7 @@ metadata:
   labels:
     app.kubernetes.io/name: hy4-flash-basalt
 spec:
-  replicas: 0                     # TRIAL (#193): flip together with apps/pennyroyal-flashnext.yaml (one RTX PRO 6000)
+  replicas: 1                     # TRIAL (#193) RUNNING 2026-12-14: flip together with apps/pennyroyal-flashnext.yaml (one RTX PRO 6000)
   strategy:
     type: Recreate
   selector:
