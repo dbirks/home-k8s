@@ -646,7 +646,11 @@ spec:
             - {name: toolchains, mountPath: /nix, subPath: nix}
             - {name: toolchains, mountPath: /toolchains, subPath: toolchains}
           resources:
-            requests: {cpu: 250m, memory: 512Mi}
+            # 384Mi, not 512Mi: the worker's PVCs pin it to talos-210-73x, whose
+            # requests sit at ~99% beside Pennyroyal's 76Gi; 512Mi left the pod
+            # Unschedulable (Insufficient memory) on 2026-12-14. The idle worker
+            # uses far less; turns burst into the 4Gi limit.
+            requests: {cpu: 250m, memory: 384Mi}
             limits: {memory: 4Gi}
       volumes:
         - name: workspaces
