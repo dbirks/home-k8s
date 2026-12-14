@@ -1,0 +1,75 @@
+# DeepSeek-V4.1-Flash-1214 Basalt pack (#194) on the main node's NVMe (talos-210-73x), converted in-cluster from the
+# AtomicChat GSQ-RCO IQ2_XXS GGUF staged on the HDD by apps/deepseek41-1214-gguf.yaml (+ the 1214 DSpark drafter and the
+# BF16 vision projector). Converter: tools/convert/convert.py from the Basalt v0.7.3 source tag (the release archive
+# ships no converter; source tarball sha256 pinned below). The conversion is mostly byte copies into Basalt's layout,
+# so the pack is ~ the GGUF's size (~258 GB). NVMe free after it lands: ~170 GB (eviction line ~100 GB).
+# Steps: wait for the GGUF's .verified -> --dry-run (fails fast on an unsupported tensor) -> convert -> --verify (every
+# section and source tensor re-read and hashed) -> .verified marker the engine's init container waits for.
+# Own file so parking the engine never prunes the PVC.
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: deepseek41-1214-basalt-pack
+  namespace: default
+spec:
+  accessModes: ["ReadWriteOnce"]
+  storageClassName: local-path
+  resources:
+    requests:
+      storage: 260Gi
+---
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: deepseek41-1214-basalt-convert
+  namespace: default
+spec:
+  ttlSecondsAfterFinished: 604800
+  backoffLimit: 3
+  template:
+    spec:
+      restartPolicy: OnFailure
+      enableServiceLinks: false
+      automountServiceAccountToken: false
+      nodeSelector: { kubernetes.io/hostname: talos-210-73x }
+      containers:
+        - name: convert
+          image: python:3.12-slim
+          command: ["/bin/bash", "-c"]
+          args:
+            - |
+              set -euo pipefail
+              if [ -f /pack/.verified ]; then echo "already verified"; ls -l /pack; exit 0; fi
+              until [ -f /src/.verified ]; do echo "$(date -u +%FT%TZ) waiting for the GGUF download"; sleep 60; done
+              apt-get update -qq && apt-get install -y -qq --no-install-recommends curl ca-certificates >/dev/null
+              cd /tmp
+              curl -fsSL -o src.tgz https://codeload.github.com/jesdga95/basalt/tar.gz/refs/tags/v0.7.3
+              echo "7667bcef363cf2c2c462f9d059f30fdc738ac7e07ea3d7c1a7175622c74e1857  src.tgz" | sha256sum -c -
+              tar xzf src.tgz && cd basalt-0.7.3
+              python3 -m venv /tmp/venv && /tmp/venv/bin/pip install -q --no-cache-dir -r requirements.txt
+              PY=/tmp/venv/bin/python3
+              G=/src/IQ2_XXS/DeepSeek-V4.1-Flash-1214-GSQ-RCO-IQ2_XXS-00001-of-00007.gguf
+              OUT=/pack/DeepSeek-V4.1-Flash-1214-GSQ-RCO-IQ2_XXS.basalt
+              ARGS="--gguf $G --dspark /src/DeepSeek-V4.1-Flash-1214-DSpark.gguf --mmproj /src/mmproj-DeepSeek-V4.1-Flash-1214-BF16.gguf --name DeepSeek-V4.1-Flash-1214-GSQ-RCO-IQ2_XXS"
+              rm -f /pack/.*.partial
+              echo "== dry run"; $PY tools/convert/convert.py $ARGS --out "$OUT" --dry-run
+              echo "== convert"; time $PY tools/convert/convert.py $ARGS --out "$OUT" --force
+              echo "== verify"; time $PY tools/convert/convert.py --verify "$OUT" --gguf "$G"
+              sha256sum "$OUT" | tee /pack/SHA256SUM
+              touch /pack/.verified && echo verified && ls -l /pack
+          env:
+            - { name: HOME, value: /tmp }
+            - { name: PYTHONUNBUFFERED, value: "1" }
+          resources:
+            # main node memory REQUESTS are ~full while Pennyroyal runs: keep the request tiny; page cache is reclaimable.
+            requests: { cpu: 100m, memory: 16Mi }
+            limits: { memory: 8Gi }
+          volumeMounts:
+            - { name: src, mountPath: /src, readOnly: true }
+            - { name: pack, mountPath: /pack }
+      volumes:
+        - name: src
+          persistentVolumeClaim: { claimName: deepseek41-1214-gguf-hdd, readOnly: true }
+        - name: pack
+          persistentVolumeClaim: { claimName: deepseek41-1214-basalt-pack }

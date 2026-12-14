@@ -1,0 +1,128 @@
+# DeepSeek-V4.1-Flash-1214 (384 routed experts top-6, CSA/HCA compressed attention, Engram table, DSpark drafter,
+# vision, 1M context) on Basalt v0.7.3 on the RTX PRO 6000 (talos-210-73x), issue 194.
+# Pack: apps/deepseek41-1214-basalt-pack.yaml (AtomicChat GSQ-RCO IQ2_XXS @ 949a27ad converted with Basalt v0.7.3's
+#   converter): backbone ~128.6 GiB (Q8/Q5_K dense + IQ2_XXS..IQ3 experts), IQ4_NL Engram ~103 GiB read from the NVMe
+#   (--ple-io direct, no RAM), DSpark 1214 drafter, BF16 mmproj.
+# Placement: the card holds the most-routed experts (homes), RAM the rest, nothing should stay in the file (start line
+#   "expert homes of 384 per layer: ..."; a non-zero file tier = SSD expert spill = slow decode, a hard blocker).
+# Cache: fp8 920 bytes/position (1M context ~0.97 GiB), so 12 slots at long context cost little VRAM.
+# TRIAL ONLY: takes the WHOLE card, so it and apps/pennyroyal-flashnext.yaml are never both at replicas 1 (flip them in
+# one commit). Not wired into the Collective until it wins; test over a port-forward to svc/deepseek41-1214-basalt.
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: deepseek41-1214-basalt
+  namespace: default
+spec:
+  selector:
+    app.kubernetes.io/name: deepseek41-1214-basalt
+  ports:
+    - { name: http, port: 8000, targetPort: 8000 }
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: deepseek41-1214-basalt
+  namespace: default
+  labels:
+    app.kubernetes.io/name: deepseek41-1214-basalt
+spec:
+  replicas: 0                     # PARKED until the pack is verified; flip together with apps/pennyroyal-flashnext.yaml (one RTX PRO 6000)
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: deepseek41-1214-basalt
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: deepseek41-1214-basalt
+    spec:
+      runtimeClassName: nvidia
+      enableServiceLinks: false
+      automountServiceAccountToken: false
+      nodeSelector: { kubernetes.io/hostname: talos-210-73x }
+      terminationGracePeriodSeconds: 60
+      initContainers:
+        - name: wait-pack
+          image: python:3.12-slim
+          command: ["sh", "-c", "until [ -f /models/.verified ]; do echo waiting for pack; sleep 15; done"]
+          resources:
+            requests: { cpu: 10m, memory: 16Mi }
+            limits: { memory: 64Mi }
+          volumeMounts:
+            - { name: pack, mountPath: /models, readOnly: true }
+      containers:
+        - name: main
+          image: ghcr.io/dbirks/basalt:v0.7.3@sha256:2825db31708a4652e160cea0df5f5103998e22c0ab2bf113b2a56b705fb32b4c
+          args:
+            - "/models/DeepSeek-V4.1-Flash-1214-GSQ-RCO-IQ2_XXS.basalt"
+            - "--alias"
+            - "deepseek-v4.1-flash"
+            - "--host"
+            - "0.0.0.0"
+            - "--port"
+            - "8000"
+            - "--allowed-host"
+            - "deepseek41-1214-basalt.default.svc.cluster.local"
+            - "--allowed-host"
+            - "deepseek41-1214-basalt"
+            - "--allowed-host"
+            - "127.0.0.1"
+            - "--allowed-host"
+            - "localhost"
+            - "--gpu"
+            - "0"
+            - "--max-running"
+            - "12"
+            - "--kv"
+            - "fp8"
+            - "--max-context"
+            - "1048576"
+            - "--ple-io"
+            - "direct"
+            - "--vision"
+            - "dynamic"
+            - "--ram-reserve-mib"
+            - "4096"
+            - "--stall-seconds"
+            - "300"
+          env:
+            - { name: NVIDIA_VISIBLE_DEVICES, value: "all" }
+            - { name: CUDA_DISABLE_CONTROL, value: "true" }
+          ports:
+            - containerPort: 8000
+          startupProbe:
+            httpGet: { path: /health, port: 8000 }
+            periodSeconds: 10
+            timeoutSeconds: 5
+            failureThreshold: 180          # 30 min: ~85 GB of weights + experts read from NVMe on a cold start
+          livenessProbe:
+            httpGet: { path: /health, port: 8000 }
+            periodSeconds: 20
+            timeoutSeconds: 10
+            failureThreshold: 6
+          readinessProbe:
+            httpGet: { path: /health, port: 8000 }
+            periodSeconds: 10
+            timeoutSeconds: 5
+          resources:
+            # Pennyroyal's Guaranteed 76Gi is released while this runs; other main-node pods use ~20 GiB.
+            # Basalt sizes its RAM expert tier against the cgroup limit (src/platform/memory.cpp), so the limit IS the
+            # RAM budget: experts that miss the card (~50 GiB at IQ2_XXS) + host buffers, ram-reserve-mib kept free.
+            requests: { cpu: "8", memory: 60Gi }
+            limits: { cpu: "24", memory: 74Gi, nvidia.com/gpu: 1, nvidia.com/gpumem: 97800 }
+          volumeMounts:
+            - { name: pack, mountPath: /models, readOnly: true }
+            - { name: home, mountPath: /data }
+            - { name: dshm, mountPath: /dev/shm }
+      volumes:
+        - name: pack
+          persistentVolumeClaim:
+            claimName: deepseek41-1214-basalt-pack
+            readOnly: true
+        - name: home
+          emptyDir: { sizeLimit: 4Gi }
+        - name: dshm
+          emptyDir: { medium: Memory, sizeLimit: 2Gi }
