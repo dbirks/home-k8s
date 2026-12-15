@@ -1,0 +1,76 @@
+# DeepSeek-V4.1-Flash-1214 Unsloth UD-IQ1_M (Dynamic v3.1) GGUF, source for an A/B against the live AtomicChat
+# GSQ-RCO IQ2_XXS pack (#194). Why: Unsloth's 1214 guide measures UD-IQ1_M (250.4 GB, backbone 139.8 GB, IQ4_NL
+# Engram) at Avg-6 85.55 / Aider 42.1 vs GSQ-RCO IQ2_XXS (248.8 GB) 83.68 / 36.5 - same footprint, better scores
+# (Unsloth's own numbers; our A/B decides). Self-contained 5 shards (shard 5 = the Engram table) + BF16 mmproj, pinned
+# at revision d84dcdef and checked against the Hub's LFS sha256. The Q8_0 DSpark is already on deepseek41-1214-gguf-hdd.
+# Staged on the HDD (read once by the converter). Own file so it never shares a fate with the engine.
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: deepseek41-1214-ud-iq1m-hdd
+  namespace: default
+spec:
+  accessModes: ["ReadWriteOnce"]
+  storageClassName: local-path-hdd
+  resources:
+    requests:
+      storage: 260Gi
+---
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: deepseek41-1214-ud-iq1m-download
+  namespace: default
+spec:
+  ttlSecondsAfterFinished: 604800
+  backoffLimit: 10
+  template:
+    spec:
+      restartPolicy: OnFailure
+      enableServiceLinks: false
+      automountServiceAccountToken: false
+      nodeSelector: { kubernetes.io/hostname: talos-210-73x }
+      containers:
+        - name: download
+          image: python:3.12-slim
+          command: ["/bin/bash", "-c"]
+          args:
+            - |
+              set -euo pipefail
+              cd /src
+              if [ -f .verified ]; then echo "already verified"; exit 0; fi
+              pip install --no-cache-dir -q "huggingface_hub[hf_xet]==0.35.3"
+              export REV=d84dcdef7b153330554f89c54070152486b12b8f HF_HUB_DISABLE_TELEMETRY=1
+              HF_XET_HIGH_PERFORMANCE=1 hf download unsloth/DeepSeek-V4.1-Flash-1214-GGUF --revision "$REV" \
+                --include 'UD-IQ1_M/*.gguf' 'mmproj-BF16.gguf' --local-dir /src
+              python3 - <<'PY'
+              import os, hashlib
+              from concurrent.futures import ThreadPoolExecutor
+              from huggingface_hub import HfApi
+              info = HfApi().model_info("unsloth/DeepSeek-V4.1-Flash-1214-GGUF", revision=os.environ["REV"], files_metadata=True)
+              want = {s.rfilename: s.lfs.sha256 for s in info.siblings
+                      if s.rfilename.startswith("UD-IQ1_M/") or s.rfilename == "mmproj-BF16.gguf"}
+              assert len(want) == 6, want
+              def check(f):
+                  h = hashlib.sha256()
+                  with open(f, "rb") as fh:
+                      while b := fh.read(1 << 24): h.update(b)
+                  return f, h.hexdigest() == want[f]
+              with ThreadPoolExecutor(2) as ex:
+                  res = list(ex.map(check, sorted(want)))
+              for f, ok in res: print("OK " if ok else "BAD", f)
+              assert all(ok for _, ok in res), "sha256 mismatch"
+              PY
+              rm -rf /src/.cache
+              touch .verified && echo verified && ls -lR
+          env:
+            - { name: HOME, value: /tmp }
+          resources:
+            requests: { cpu: 100m, memory: 16Mi }
+            limits: { memory: 3Gi }
+          volumeMounts:
+            - { name: src, mountPath: /src }
+      volumes:
+        - name: src
+          persistentVolumeClaim: { claimName: deepseek41-1214-ud-iq1m-hdd }
