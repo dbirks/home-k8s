@@ -34,6 +34,8 @@ spec:
   #   Decode agg C1 73-80 (~100-108/stream), C4 110, C8 120 (~25/stream), C12 123 (~17/stream); 4 x 32K cold 31 agg, TTFT 36-58 s.
   #   Needles 5/5 at 99K and 397K prompt tokens; prefill ~4.0K tok/s. 1M (775K tokens): read fine, then VRAM OOM -> reserve below.
   # Run 2 (+ --vram-reserve-mib 1536): 224/384 on the card, 4.5 GiB VRAM free at rest; needle 1M 5/5 (775K tokens, 192 s); C1 67, C8 115.
+  # Run 3 (+ --spec 3, CURRENT): C1 81-84 agg (109-116/stream), C4 106, C8 119-121, C12 121-122; quality 12/12, tools 3/3.
+  #   Aggregate plateaus ~120 tok/s from C8 (98.5% of expert lookups already hit VRAM: the card's decode is the limit, not RAM).
   strategy:
     type: Recreate
   selector:
@@ -95,7 +97,7 @@ spec:
             # (9.93 GiB asked, 9.66 free) and the first decode step died in "graph instantiate: out of memory" (2026-12-15).
             - "--vram-reserve-mib"
             - "1536"
-            # variant B (2026-12-15): draft windows of at most 3 (docs/models/deepseek41.md's measured sweet spot; the start
+            # KEPT (2026-12-15): draft windows of at most 3 (docs/models/deepseek41.md's measured sweet spot; the start
             # line showed spec=8, whose batch rows reach more RAM experts at C8+).
             - "--spec"
             - "3"
