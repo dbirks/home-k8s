@@ -226,7 +226,7 @@ data:
       - name: deepseek41-1214-basalt
         url: http://deepseek41-1214-basalt.default.svc.cluster.local:8000
         protocols: [openai, anthropic]   # Basalt serves both ("ready ... openai+anthropic")
-        concurrency: 10          # + dev 2 = Basalt --max-running 12
+        concurrency: 12          # = Basalt --max-running 12 (2026-12-15, user: dev is idle, not counted)
         models:
           - alias: deepseek-v4-1-flash
             model: deepseek-v4.1-flash
