@@ -196,12 +196,13 @@ spec:
         - name: card
           configMap: { name: deepseek41-1214-basalt-card }
 ---
-# Make the repo PUBLIC (David asked 2026-12-15), but only after the upload Job above has committed the pack:
-# polls the Hub until every staged file is there and the .basalt has its exact byte size, then flips visibility.
+# Make the repo PUBLIC now (David asked 2026-12-15). The upload's commit was being refused with "Private storage limit
+# reached for user dbirks" (8 h of retries), so flip visibility first and let the upload Job's retry loop commit into a
+# public repo; then wait until the pack is on the Hub at its exact size and report.
 apiVersion: batch/v1
 kind: Job
 metadata:
-  name: deepseek41-1214-hf-publish
+  name: deepseek41-1214-hf-make-public
   namespace: default
 spec:
   backoffLimit: 3
@@ -209,7 +210,7 @@ spec:
   ttlSecondsAfterFinished: 604800
   template:
     metadata:
-      labels: { app: deepseek41-1214-hf-publish }
+      labels: { app: deepseek41-1214-hf-make-public }
     spec:
       restartPolicy: Never
       enableServiceLinks: false
@@ -230,21 +231,18 @@ spec:
               api = HfApi()
               assert api.whoami()["name"] == "dbirks"
               repo = "dbirks/DeepSeek-V4.1-Flash-1214-GSQ-RCO-IQ2_XXS-Basalt"
-              want = {"README.md", "LICENSE", "SHA256SUM"}
-              pack, size = "DeepSeek-V4.1-Flash-1214-GSQ-RCO-IQ2_XXS.basalt", 258562440617
-              while True:
-                  try:
-                      info = api.model_info(repo, files_metadata=True)
-                      sizes = {s.rfilename: s.size for s in info.siblings}
-                      if want <= sizes.keys() and sizes.get(pack) == size:
-                          break
-                      print(f"waiting: pack on Hub = {sizes.get(pack)}", flush=True)
-                  except Exception as e:
-                      print(f"waiting: {e}", flush=True)
-                  time.sleep(120)
               api.update_repo_settings(repo_id=repo, private=False)
               assert not api.model_info(repo).private
-              print(f"PUBLIC https://huggingface.co/{repo} @ {info.sha}")
+              print(f"PUBLIC https://huggingface.co/{repo}", flush=True)
+              pack, size = "DeepSeek-V4.1-Flash-1214-GSQ-RCO-IQ2_XXS.basalt", 258562440617
+              while True:
+                  info = api.model_info(repo, files_metadata=True)
+                  sizes = {s.rfilename: s.size for s in info.siblings}
+                  if sizes.get(pack) == size:
+                      break
+                  print(f"waiting: pack on Hub = {sizes.get(pack)}", flush=True)
+                  time.sleep(120)
+              print(f"PACK ON HUB @ {info.sha}: {sorted(sizes.items())}")
               PY
           env:
             - { name: HOME, value: /tmp }
