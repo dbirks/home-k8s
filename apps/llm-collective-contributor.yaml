@@ -228,7 +228,7 @@ data:
         protocols: [openai, anthropic]   # Basalt serves both ("ready ... openai+anthropic")
         concurrency: 10          # + dev 2 = Basalt --max-running 12
         models:
-          - alias: deepseek-v4.1-flash
+          - alias: deepseek-v4-1-flash
             model: deepseek-v4.1-flash
             limits:
               context: 1048576
