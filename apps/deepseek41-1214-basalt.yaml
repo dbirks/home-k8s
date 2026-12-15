@@ -28,7 +28,7 @@ metadata:
   labels:
     app.kubernetes.io/name: deepseek41-1214-basalt
 spec:
-  replicas: 0                     # PARKED until the pack is verified; flip together with apps/pennyroyal-flashnext.yaml (one RTX PRO 6000)
+  replicas: 1                     # TRIAL 2026-12-15 (#194): Pennyroyal parked in the same commit (one RTX PRO 6000)
   strategy:
     type: Recreate
   selector:

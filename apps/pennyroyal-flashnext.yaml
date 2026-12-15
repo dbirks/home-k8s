@@ -75,7 +75,7 @@ metadata:
   namespace: default
   labels: { app: pennyroyal-flashnext }
 spec:
-  replicas: 1                         # LIVE again 2026-11-05 (primary; Ripple #168 parked). Was LIVE 2026-10-24..11-02, parked 11-02..11-05.
+  replicas: 0                         # PARKED 2026-12-15 for the DeepSeek V4.1 Flash 1214 Basalt trial (#194); restore to 1 if DeepSeek loses. Was LIVE 2026-11-05..12-15.
   strategy: { type: Recreate }        # never two whole-card pods
   selector:
     matchLabels: { app: pennyroyal-flashnext }
