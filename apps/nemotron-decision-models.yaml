@@ -34,7 +34,7 @@ spec:
 apiVersion: batch/v1
 kind: Job
 metadata:
-  name: nemotron-decision-build
+  name: nemotron-decision-build-v2
   namespace: default
 spec:
   backoffLimit: 4
@@ -57,7 +57,7 @@ spec:
               set -euo pipefail
               OUT=/build/out/nemotron-3.5-decision-8b-bf16.gguf
               if [ ! -f /build/out/.done ]; then
-                pip install --no-cache-dir -q "huggingface_hub==0.35.3"
+                pip install --no-cache-dir -q --break-system-packages "huggingface_hub==0.35.3"   # Debian python: PEP 668
                 export HF_HUB_DISABLE_TELEMETRY=1
                 REV=$(python3 -c "from huggingface_hub import HfApi; print(HfApi().model_info('nvidia/NVIDIA-Nemotron-3.5-Decision-8B-BF16').sha)")
                 echo "revision $REV"
@@ -164,7 +164,7 @@ spec:
 apiVersion: batch/v1
 kind: Job
 metadata:
-  name: nemotron-decision-quantize
+  name: nemotron-decision-quantize-v2
   namespace: default
 spec:
   backoffLimit: 4
@@ -182,8 +182,8 @@ spec:
           args:
             - |
               set -euo pipefail
+              until [ -f /build/out/.done ]; do echo "waiting for the BF16 GGUF"; sleep 30; done
               cd /build/out
-              until [ -f .done ]; do echo "waiting for the BF16 GGUF"; sleep 30; done
               Q=$(ls /app/llama-quantize /app/quantize 2>/dev/null | head -1); echo "using $Q"
               for t in Q8_0 Q6_K Q5_K_M Q4_K_M; do
                 f=nemotron-3.5-decision-8b-$t.gguf
