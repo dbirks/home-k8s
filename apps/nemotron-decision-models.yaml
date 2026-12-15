@@ -157,3 +157,49 @@ spec:
       volumes:
         - name: models
           persistentVolumeClaim: { claimName: nemotron-decision-models }
+---
+# Quants for an A/B against BF16 (user 2026-12-15): Q8_0 / Q6_K / Q5_K_M / Q4_K_M from the BF16 GGUF, plain
+# llama-quantize (no imatrix yet). CPU only, main node, writes
+# into the build dir so the build Job's HTTP server serves them too. Compare option probabilities vs BF16 before serving one.
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: nemotron-decision-quantize
+  namespace: default
+spec:
+  backoffLimit: 4
+  ttlSecondsAfterFinished: 604800
+  template:
+    spec:
+      restartPolicy: OnFailure
+      enableServiceLinks: false
+      automountServiceAccountToken: false
+      nodeSelector: { kubernetes.io/hostname: talos-210-73x }
+      containers:
+        - name: quantize
+          image: ghcr.io/ggml-org/llama.cpp:full-b13326@sha256:6d342d77101a8d23d2b5ce227b2488b5f9cd15c3aaf447ef6bb896048aafe1d2
+          command: ["/bin/bash", "-c"]
+          args:
+            - |
+              set -euo pipefail
+              cd /build/out
+              until [ -f .done ]; do echo "waiting for the BF16 GGUF"; sleep 30; done
+              Q=$(ls /app/llama-quantize /app/quantize 2>/dev/null | head -1); echo "using $Q"
+              for t in Q8_0 Q6_K Q5_K_M Q4_K_M; do
+                f=nemotron-3.5-decision-8b-$t.gguf
+                [ -f "$f" ] && continue
+                "$Q" nemotron-3.5-decision-8b-bf16.gguf "$f.tmp" "$t" 4
+                mv "$f.tmp" "$f"
+                sha256sum "$f" > "$f.sha256"
+              done
+              ls -la
+          env:
+            - { name: HOME, value: /tmp }
+          resources:
+            requests: { cpu: 500m, memory: 512Mi }
+            limits: { cpu: "4", memory: 4Gi }
+          volumeMounts:
+            - { name: build, mountPath: /build }
+      volumes:
+        - name: build
+          persistentVolumeClaim: { claimName: nemotron-decision-build-hdd }
