@@ -33,6 +33,11 @@ herdr-core run --bg --no-parent --outlive-parent --name <short-name> --cwd <repo
 - Agent "skip permissions" flags:
   - Codex: `codex --dangerously-bypass-approvals-and-sandbox`
   - Claude Code: `claude --dangerously-skip-permissions`
+- **Wrap it in `bash -lic 'exec ...'`** when the agent needs David's env: API keys such as the Collective key pi uses are
+  exported from `~/.bashrc`, which an agent's non-interactive shell never sourced (pi then says "No models available").
+  Example: `... --name llmc-pi --cwd ~/dev/eg/llm-collective -- bash -lic 'exec pi --model collective/david-birks/<model>:medium'`.
+- pi's Collective models are a static list in `~/.pi/agent/models.json` (back it up before editing); a new Collective
+  alias is invisible to `pi --list-models` until it is added there. Check the exact id on the gateway's `/v1/models`.
 - The first Codex launch in a new folder shows a **"Trust this folder?"** screen. Press Enter (`herdr-core keys <name> enter`) once the user has asked for the agent there.
 
 ## Talk to an agent
