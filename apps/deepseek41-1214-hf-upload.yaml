@@ -1,0 +1,197 @@
+# Publish the DeepSeek-V4.1-Flash-1214 GSQ-RCO IQ2_XXS Basalt pack (#194) to
+# https://huggingface.co/dbirks/DeepSeek-V4.1-Flash-1214-GSQ-RCO-IQ2_XXS-Basalt as a PRIVATE repo, for David to review
+# before it is made public. CPU-only.
+# The pack PVC is read-only here (the engine mounts it too), so the upload folder is staged on the GGUF HDD PVC
+# (/src/hf-stage: README, LICENSE, SHA256SUM, and a symlink to the pack); upload_large_folder keeps its resumable state
+# in /src/hf-stage/.cache, so re-running the Job continues instead of restarting. Token: hf-write-token secret; the Job
+# refuses to upload unless the token belongs to dbirks. Retire to .yaml.hold once the repo is verified.
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: deepseek41-1214-basalt-card
+  namespace: default
+data:
+  README.md: |
+    ---
+    license: mit
+    base_model: deepseek-ai/DeepSeek-V4.1-Flash-1214
+    base_model_relation: quantized
+    library_name: basalt
+    pipeline_tag: image-text-to-text
+    tags:
+      - basalt
+      - deepseek_v41
+      - moe
+      - gguf
+      - iq2_xxs
+      - blackwell
+    ---
+    # DeepSeek-V4.1-Flash-1214 GSQ-RCO IQ2_XXS for Basalt
+
+    A single-file [Basalt](https://github.com/jesdga95/basalt) pack of
+    [deepseek-ai/DeepSeek-V4.1-Flash-1214](https://huggingface.co/deepseek-ai/DeepSeek-V4.1-Flash-1214), converted from
+    [AtomicChat's GSQ-RCO IQ2_XXS GGUF](https://huggingface.co/AtomicChat/DeepSeek-V4.1-Flash-1214-GSQ-RCO-GGUF). It runs on
+    stock Basalt **v0.7.3**.
+
+    **Size:** 258,562,440,617 bytes (240.8 GiB). About 131 GiB has to sit in VRAM and RAM; the 103 GiB IQ4_NL Engram table
+    stays on disk and is read by row.
+
+    **Why this pack:** it is a 2-bit-class 1214 pack for Basalt 0.7.3 that fits a single 96 GB card plus 96 GB of system
+    RAM with no experts read from SSD.
+
+    | File | SHA-256 |
+    |---|---|
+    | `DeepSeek-V4.1-Flash-1214-GSQ-RCO-IQ2_XXS.basalt` | `0594c0065d82385e61508b52304ffbc03e275c9b4d0af1a94ffdbfb4d24f8165` |
+
+    ## Contents
+
+    | Section | Source | Size |
+    |---|---|---|
+    | Routed experts (40 layers x 384), IQ2_XXS | AtomicChat GSQ-RCO GGUF @ `949a27ad` | 123.0 GiB |
+    | Backbone (attention, shared experts, embeddings, head) | same GGUF | 5.9 GiB + 0.56 GiB dense |
+    | Engram table, IQ4_NL | same GGUF (shard 3) | 103.0 GiB |
+    | DSpark drafter, **Q8_0** | [unsloth/DeepSeek-V4.1-Flash-1214-GGUF](https://huggingface.co/unsloth/DeepSeek-V4.1-Flash-1214-GGUF) @ `b2c616c4` | 7.4 GiB |
+    | Vision projector, BF16 | AtomicChat `mmproj-DeepSeek-V4.1-Flash-1214-BF16.gguf` | 0.9 GiB |
+    | Tokenizer + 1214 chat template (parallel tool calls) | same GGUF | |
+
+    AtomicChat's own DSpark file is BF16, and the Basalt 0.7.3 converter refuses it (`fc.weight is BF16, which no decode
+    kernel reads; take the Q8_0 drafter`). That is why the drafter comes from Unsloth.
+
+    ## Run
+
+    ```bash
+    hf download dbirks/DeepSeek-V4.1-Flash-1214-GSQ-RCO-IQ2_XXS-Basalt --local-dir models
+    basalt serve models/DeepSeek-V4.1-Flash-1214-GSQ-RCO-IQ2_XXS.basalt \
+      --kv fp8 --max-context 1048576 --max-running 12 --spec 3 \
+      --ple-io direct --vision dynamic --ram-reserve-mib 4096 --vram-reserve-mib 1536
+    ```
+
+    **Set `--vram-reserve-mib`.** The model's default VRAM reserve is 0. With 0, a ~775K-token prompt read fine, then the
+    first decode step failed with `graph instantiate: out of memory`. 1536 MiB fixed it.
+
+    ## Measured
+
+    Hardware: one RTX PRO 6000 Blackwell Workstation (96 GB, power-capped to 300 W), Ryzen 9 5900XT, 96 GB DDR4-2133,
+    Gen4 NVMe, Basalt v0.7.3 (CUDA 13.0), with the flags above.
+
+    **Placement:** 224 of 384 experts per layer on the card, 160 in RAM, **0 read from the file**. 98.5% of expert lookups
+    hit VRAM. Weights load in 26 s from a warm NVMe.
+
+    **Quality and tools:** 12/12 on a small code/reasoning/instruction set. Tool calls all pass: plain, XML-tag arguments,
+    and a 3-way parallel tool call in one turn.
+
+    **Decode throughput** (short prompts, tok/s, sum across streams):
+
+    | Concurrent requests | 1 | 4 | 8 | 12 |
+    |---|---|---|---|---|
+    | Total | 81-84 | 106 | 119-121 | 121-122 |
+    | Per stream | 109-116 | 41 | 25-26 | 17 |
+
+    `--spec 3` beat Basalt's spec-8 default here on one stream (81-84 vs 73-80) and matched it under batching.
+
+    **Long-context needles** (5 random keys hidden in filler, all retrieved):
+
+    | Prompt tokens | Prompt read time | Needles |
+    |---|---|---|
+    | 99,202 | 24 s | 5/5 |
+    | 396,632 | 93 s | 5/5 |
+    | 774,672 | 192 s (~4.0K tok/s) | 5/5 |
+
+    ## Caveats
+
+    - This pack has **not** been KLD-scored against BF16 in Basalt. AtomicChat reports 85.2% (text) / 90.3% (code) top-1
+      agreement for this GGUF in llama.cpp. On the 1017 checkpoint, Basalt's own measurement put GSQ-RCO IQ2_XXS at KLD 0.43
+      against 0.24 for Unsloth UD-IQ2_XXS, so expect it to trail a UD or STQ quant of the same size.
+    - It was converted with `tools/convert/convert.py` from the Basalt v0.7.3 source tag. A `--verify` pass re-read and
+      hashed every section and source tensor:
+
+      ```bash
+      python3 tools/convert/convert.py --gguf DeepSeek-V4.1-Flash-1214-GSQ-RCO-IQ2_XXS-00001-of-00007.gguf \
+        --dspark dspark-DeepSeek-V4.1-Flash-1214-Q8_0.gguf --mmproj mmproj-DeepSeek-V4.1-Flash-1214-BF16.gguf \
+        --name DeepSeek-V4.1-Flash-1214-GSQ-RCO-IQ2_XXS --out DeepSeek-V4.1-Flash-1214-GSQ-RCO-IQ2_XXS.basalt
+      ```
+
+    ## Credits and license
+
+    MIT, the same as every source:
+    - DeepSeek-AI: the base model.
+    - AtomicChat: the GSQ-RCO IQ2_XXS GGUF and the vision projector.
+    - Unsloth: the Q8_0 DSpark drafter.
+    - jesdga95: Basalt and its converter.
+
+    This repo only repackages their work.
+---
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: deepseek41-1214-hf-upload
+  namespace: default
+spec:
+  backoffLimit: 6                      # resumable: a retry continues where it stopped
+  ttlSecondsAfterFinished: 604800
+  template:
+    metadata:
+      labels: { app: deepseek41-1214-hf-upload }
+    spec:
+      restartPolicy: Never
+      enableServiceLinks: false
+      automountServiceAccountToken: false
+      nodeSelector: { kubernetes.io/hostname: talos-210-73x }
+      containers:
+        - name: upload
+          image: python:3.12-slim
+          command: ["/bin/bash", "-c"]
+          args:
+            - |
+              set -euo pipefail
+              PACK=/pack/DeepSeek-V4.1-Flash-1214-GSQ-RCO-IQ2_XXS.basalt
+              S=/src/hf-stage
+              test -f /pack/.verified
+              mkdir -p "$S"
+              cp /card/README.md "$S/README.md"
+              cp /src/LICENSE "$S/LICENSE"
+              cp /pack/SHA256SUM "$S/SHA256SUM" && sed -i 's#/pack/##' "$S/SHA256SUM"
+              ln -sfn "$PACK" "$S/$(basename "$PACK")"
+              ls -laL "$S"
+              pip install --no-cache-dir -q "huggingface_hub[hf_xet]==0.35.3"
+              export HF_HUB_DISABLE_TELEMETRY=1 HF_XET_HIGH_PERFORMANCE=1
+              python3 - <<'PY'
+              import os
+              from huggingface_hub import HfApi
+              api = HfApi()
+              who = api.whoami()["name"]
+              assert who == "dbirks", f"token belongs to {who}, refusing to upload"
+              repo = "dbirks/DeepSeek-V4.1-Flash-1214-GSQ-RCO-IQ2_XXS-Basalt"
+              api.create_repo(repo, repo_type="model", private=True, exist_ok=True)
+              assert api.model_info(repo).private, "repo is not private; refusing to upload"
+              api.upload_large_folder(repo_id=repo, repo_type="model", folder_path="/src/hf-stage",
+                                      ignore_patterns=[".cache/**"], num_workers=4)
+              files = set(api.list_repo_files(repo))
+              local = {f for f in os.listdir("/src/hf-stage") if not f.startswith(".")}
+              missing = sorted(local - files)
+              assert not missing, f"missing on the Hub: {missing}"
+              info = api.model_info(repo, files_metadata=True)
+              print(f"UPLOADED https://huggingface.co/{repo} @ {info.sha} private={info.private}")
+              for s in info.siblings:
+                  print(f"  {s.rfilename} {s.size}")
+              PY
+          env:
+            - { name: HOME, value: /tmp }
+            - { name: PYTHONUNBUFFERED, value: "1" }
+            - name: HF_TOKEN
+              valueFrom: { secretKeyRef: { name: hf-write-token, key: HF_TOKEN } }
+          resources:
+            requests: { cpu: 500m, memory: 256Mi }
+            limits:   { cpu: "4", memory: 6Gi }
+          volumeMounts:
+            - { name: pack, mountPath: /pack, readOnly: true }
+            - { name: src, mountPath: /src }
+            - { name: card, mountPath: /card, readOnly: true }
+      volumes:
+        - name: pack
+          persistentVolumeClaim: { claimName: deepseek41-1214-basalt-pack, readOnly: true }
+        - name: src
+          persistentVolumeClaim: { claimName: deepseek41-1214-gguf-hdd }
+        - name: card
+          configMap: { name: deepseek41-1214-basalt-card }
