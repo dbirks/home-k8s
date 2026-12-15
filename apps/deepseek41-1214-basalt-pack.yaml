@@ -6,6 +6,7 @@
 # Steps: wait for the GGUF's .verified -> --dry-run (fails fast on an unsupported tensor) -> convert -> --verify (every
 # section and source tensor re-read and hashed) -> .verified marker the engine's init container waits for.
 # Own file so parking the engine never prunes the PVC.
+# v2 (2026-12-15): the drafter is Unsloth's Q8_0 1214 DSpark (/src/dspark-q8/); v1 died in the dry run on the BF16 one.
 ---
 apiVersion: v1
 kind: PersistentVolumeClaim
@@ -22,7 +23,7 @@ spec:
 apiVersion: batch/v1
 kind: Job
 metadata:
-  name: deepseek41-1214-basalt-convert
+  name: deepseek41-1214-basalt-convert-v2
   namespace: default
 spec:
   ttlSecondsAfterFinished: 604800
@@ -41,7 +42,7 @@ spec:
             - |
               set -euo pipefail
               if [ -f /pack/.verified ]; then echo "already verified"; ls -l /pack; exit 0; fi
-              until [ -f /src/.verified ]; do echo "$(date -u +%FT%TZ) waiting for the GGUF download"; sleep 60; done
+              until [ -f /src/.verified ] && [ -f /src/dspark-q8/.verified ]; do echo "$(date -u +%FT%TZ) waiting for the GGUF download"; sleep 60; done
               apt-get update -qq && apt-get install -y -qq --no-install-recommends curl ca-certificates >/dev/null
               cd /tmp
               curl -fsSL -o src.tgz https://codeload.github.com/jesdga95/basalt/tar.gz/refs/tags/v0.7.3
@@ -51,7 +52,7 @@ spec:
               PY=/tmp/venv/bin/python3
               G=/src/IQ2_XXS/DeepSeek-V4.1-Flash-1214-GSQ-RCO-IQ2_XXS-00001-of-00007.gguf
               OUT=/pack/DeepSeek-V4.1-Flash-1214-GSQ-RCO-IQ2_XXS.basalt
-              ARGS="--gguf $G --dspark /src/DeepSeek-V4.1-Flash-1214-DSpark.gguf --mmproj /src/mmproj-DeepSeek-V4.1-Flash-1214-BF16.gguf --name DeepSeek-V4.1-Flash-1214-GSQ-RCO-IQ2_XXS"
+              ARGS="--gguf $G --dspark /src/dspark-q8/dspark-DeepSeek-V4.1-Flash-1214-Q8_0.gguf --mmproj /src/mmproj-DeepSeek-V4.1-Flash-1214-BF16.gguf --name DeepSeek-V4.1-Flash-1214-GSQ-RCO-IQ2_XXS"
               rm -f /pack/.*.partial
               echo "== dry run"; $PY tools/convert/convert.py $ARGS --out "$OUT" --dry-run
               echo "== convert"; time $PY tools/convert/convert.py $ARGS --out "$OUT" --force

@@ -3,6 +3,9 @@
 # pinned at revision 949a27ad and checked against the repo's SHA256SUMS. Staged on the HDD (1.5 TB free): it is only
 # read once, sequentially, by the converter that writes the .basalt pack to the NVMe (apps/deepseek41-1214-basalt-pack.yaml).
 # ~258 GB. Delete (rename to .hold) once the pack is verified. Own file so it never shares a fate with the engine.
+# 2026-12-15: AtomicChat's DSpark drafter is BF16 and the Basalt 0.7.3 converter refuses it ("fc.weight is BF16,
+# which no decode kernel reads; take the Q8_0 drafter"), so a second Job fetches Unsloth's Q8_0 1214 DSpark
+# (pinned revision + LFS sha256) into /src/dspark-q8/.
 ---
 apiVersion: v1
 kind: PersistentVolumeClaim
@@ -54,6 +57,47 @@ spec:
             - { name: HOME, value: /tmp }
           resources:
             # main node memory REQUESTS are ~full (Pennyroyal's Guaranteed 76Gi): keep the request tiny.
+            requests: { cpu: 100m, memory: 16Mi }
+            limits: { memory: 3Gi }
+          volumeMounts:
+            - { name: src, mountPath: /src }
+      volumes:
+        - name: src
+          persistentVolumeClaim: { claimName: deepseek41-1214-gguf-hdd }
+---
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: deepseek41-1214-dspark-q8-download
+  namespace: default
+spec:
+  ttlSecondsAfterFinished: 604800
+  backoffLimit: 10
+  template:
+    spec:
+      restartPolicy: OnFailure
+      enableServiceLinks: false
+      automountServiceAccountToken: false
+      nodeSelector: { kubernetes.io/hostname: talos-210-73x }
+      containers:
+        - name: download
+          image: python:3.12-slim
+          command: ["/bin/bash", "-c"]
+          args:
+            - |
+              set -euo pipefail
+              mkdir -p /src/dspark-q8 && cd /src/dspark-q8
+              if [ -f .verified ]; then echo "already verified"; exit 0; fi
+              REV=b2c616c4982785309538f17e1e2a4b22bc99b625
+              F=dspark-DeepSeek-V4.1-Flash-1214-Q8_0.gguf
+              pip install --no-cache-dir -q "huggingface_hub[hf_xet]==0.35.3"
+              HF_XET_HIGH_PERFORMANCE=1 hf download unsloth/DeepSeek-V4.1-Flash-1214-GGUF "$F" --revision "$REV" --local-dir /src/dspark-q8
+              echo "adb95a4eaf057dfbf5b7431e6479e56eaa83ca83af2587675de6d2f0d974c887  $F" | sha256sum -c -
+              rm -rf /src/dspark-q8/.cache
+              touch .verified && echo verified && ls -l
+          env:
+            - { name: HOME, value: /tmp }
+          resources:
             requests: { cpu: 100m, memory: 16Mi }
             limits: { memory: 3Gi }
           volumeMounts:
