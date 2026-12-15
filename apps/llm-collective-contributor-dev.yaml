@@ -74,31 +74,53 @@ data:
             # --vision on since 2026-10-17 (data-URI image verified). Video parts also work engine-side;
             # the Collective has no video input type, so they ride under image.
       #       inputs: [text, image]
-      # LIVE again 2026-11-05 (was parked 2026-11-02..11-05 for qwen38-27b, then Ripple #168). Park = comment out, flip replicas.
-      - name: pennyroyal
-        url: http://pennyroyal-flashnext.default.svc.cluster.local:8001
-        protocols: [openai, anthropic]
-        concurrency: 2         # shares prod's 12 SGLang slots; kept small
+      # DeepSeek-V4.1-Flash-1214 GSQ-RCO IQ2_XXS on Basalt v0.7.3, whole RTX PRO 6000 (apps/deepseek41-1214-basalt.yaml, #194),
+      # 2026-12-15 in place of Pennyroyal Flash-Next. --max-running 12 (prod 10 + dev 2), 1M context, fp8 KV in one elastic
+      # pool, --spec 3. Agg ~120 tok/s from C8 (~25/stream), C1 ~110/stream; needles 5/5 at 775K tokens; tools incl. parallel.
+      # Basalt advertises reasoning none/low/medium/high/xhigh/max (probed: none skips thinking; off/minimal also map to none).
+      - name: deepseek41-1214-basalt
+        url: http://deepseek41-1214-basalt.default.svc.cluster.local:8000
+        protocols: [openai, anthropic]   # Basalt serves both ("ready ... openai+anthropic")
+        concurrency: 2           # shares prod's 12 Basalt slots
         models:
-          - alias: qwen3-8-flash-next
-            model: pennyroyal
-            # Same declarations as the prod contributor (see its header notes).
+          - alias: deepseek-v4.1-flash
+            model: deepseek-v4.1-flash
             limits:
-              context: 524288
-            # Probed live 2026-10-24: the froggeric template accepts all of none/minimal/low/medium/high/xhigh/max
-            # but has 3 tiers + off: none|off -> off, minimal|low -> low, medium (default), high|xhigh|max -> xhigh.
-            # Same strings as the 27B so client settings carry over.
+              context: 1048576
             reasoning:
               levels:
                 - none
                 - low
                 - medium
+                - high
                 - xhigh
+                - max
+            inputs: [text, image]   # --vision dynamic
+      # PARKED 2026-12-15 for the DeepSeek 1214 Basalt trial (#194). Rollback = uncomment, flip replicas.
+      # - name: pennyroyal
+        # url: http://pennyroyal-flashnext.default.svc.cluster.local:8001
+        # protocols: [openai, anthropic]
+        # concurrency: 2         # shares prod's 12 SGLang slots; kept small
+        # models:
+          # - alias: qwen3-8-flash-next
+            # model: pennyroyal
+            # Same declarations as the prod contributor (see its header notes).
+            # limits:
+              # context: 524288
+            # Probed live 2026-10-24: the froggeric template accepts all of none/minimal/low/medium/high/xhigh/max
+            # but has 3 tiers + off: none|off -> off, minimal|low -> low, medium (default), high|xhigh|max -> xhigh.
+            # Same strings as the 27B so client settings carry over.
+            # reasoning:
+              # levels:
+                # - none
+                # - low
+                # - medium
+                # - xhigh
             # Pennyroyal runs the multimodal Flash-Next build: sglang encodes
             # image parts (verified against the dev gateway on 2026-10-03).
             # Declaring it earns the VISION chip and lets the gateway route
             # image traffic here instead of rejecting it with a 400.
-            inputs: [text, image]
+            # inputs: [text, image]
       # Qwen3.8-27B IQ6R-V4 on StillDeadcode Radiance 2.4.1, ONE of bigly's Radeon AI PRO R9700s (#175), 2026-12-01.
       # apps/qwen38-27b-radiance.yaml; the other card serves Inkling 2 Mini (apps/inkling2-mini-radiance.yaml). No P2P on
       # that board, so TP2 lost 2.6x prefill; one card: ~2,900 t/s prefill, ~55 t/s single-stream decode (DFlash2),
