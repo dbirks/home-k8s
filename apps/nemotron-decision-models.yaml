@@ -1,0 +1,159 @@
+# NVIDIA Nemotron 3.5 Decision 8B (OpenMDW-1.1) -> BF16 GGUF for llama.cpp on a bigly R9700 (apps/nemotron-decision.yaml).
+# No official GGUF exists, and Radiance has no plugin for this arch (NemotronForDecision / model_type ministral3), so we
+# convert with llama.cpp's own converter (decision support: ggml-org/llama.cpp#33620, first in b13263; we pin b13326).
+# BF16, not quantized: 17 GB fits the 32 GB card with 64K of KV, and keeps option probabilities identical to the reference.
+# bigly has ~86 GB free on /var with a ~50 GB eviction floor, so the 17 GB download + 17 GB GGUF are built on the main
+# node's HDD, served over a ClusterIP Service, and only the GGUF (sha256-checked) is copied to bigly's NVMe.
+# Once nemotron-decision-fetch has written /models/.verified, rename this file's build half to .hold (or delete the Jobs).
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: nemotron-decision-build-hdd
+  namespace: default
+spec:
+  accessModes: ["ReadWriteOnce"]
+  storageClassName: local-path-hdd
+  resources:
+    requests:
+      storage: 60Gi
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: nemotron-decision-models
+  namespace: default
+spec:
+  accessModes: ["ReadWriteOnce"]
+  storageClassName: local-path
+  resources:
+    requests:
+      storage: 20Gi
+---
+# Build on the main node: download (pinned rev), convert to BF16 GGUF, sha256, then serve /out read-only until deleted.
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: nemotron-decision-build
+  namespace: default
+spec:
+  backoffLimit: 4
+  ttlSecondsAfterFinished: 86400
+  template:
+    metadata:
+      labels: { app: nemotron-decision-build }
+    spec:
+      restartPolicy: OnFailure
+      enableServiceLinks: false
+      automountServiceAccountToken: false
+      nodeSelector: { kubernetes.io/hostname: talos-210-73x }
+      containers:
+        - name: build
+          # llama.cpp b13326 "full" image: convert_hf_to_gguf.py + its Python deps (CPU only).
+          image: ghcr.io/ggml-org/llama.cpp:full-b13326@sha256:6d342d77101a8d23d2b5ce227b2488b5f9cd15c3aaf447ef6bb896048aafe1d2
+          command: ["/bin/bash", "-c"]
+          args:
+            - |
+              set -euo pipefail
+              OUT=/build/out/nemotron-3.5-decision-8b-bf16.gguf
+              if [ ! -f /build/out/.done ]; then
+                pip install --no-cache-dir -q "huggingface_hub==0.35.3"
+                export HF_HUB_DISABLE_TELEMETRY=1
+                REV=$(python3 -c "from huggingface_hub import HfApi; print(HfApi().model_info('nvidia/NVIDIA-Nemotron-3.5-Decision-8B-BF16').sha)")
+                echo "revision $REV"
+                hf download nvidia/NVIDIA-Nemotron-3.5-Decision-8B-BF16 --revision "$REV" --local-dir /build/src
+                rm -rf /build/src/.cache
+                mkdir -p /build/out
+                python3 /app/convert_hf_to_gguf.py /build/src --outtype bf16 --outfile "$OUT.tmp"
+                mv "$OUT.tmp" "$OUT"
+                (cd /build/out && sha256sum "$(basename "$OUT")" > SHA256SUM && echo "$REV" > REVISION)
+                touch /build/out/.done
+              fi
+              cat /build/out/SHA256SUM /build/out/REVISION; ls -la /build/out
+              cd /build/out && exec python3 -m http.server 8080 --bind 0.0.0.0
+          ports:
+            - { name: http, containerPort: 8080 }
+          readinessProbe:
+            tcpSocket: { port: http }
+            periodSeconds: 10
+          env:
+            - { name: HOME, value: /tmp }
+          resources:
+            # main node RAM is mostly DeepSeek's: the converter is lazy (one tensor at a time), keep it small.
+            requests: { cpu: 500m, memory: 512Mi }
+            limits: { cpu: "4", memory: 6Gi }
+          volumeMounts:
+            - { name: build, mountPath: /build }
+      volumes:
+        - name: build
+          persistentVolumeClaim: { claimName: nemotron-decision-build-hdd }
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: nemotron-decision-build
+  namespace: default
+spec:
+  type: ClusterIP
+  selector: { app: nemotron-decision-build }
+  ports:
+    - { name: http, port: 8080, targetPort: http }
+---
+# Copy to bigly: wait for the build server, fetch the GGUF, check sha256, mark verified.
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: nemotron-decision-fetch
+  namespace: default
+spec:
+  backoffLimit: 20
+  ttlSecondsAfterFinished: 604800
+  template:
+    spec:
+      restartPolicy: OnFailure
+      enableServiceLinks: false
+      automountServiceAccountToken: false
+      nodeSelector: { kubernetes.io/hostname: bigly, home-k8s/vendor: amd }
+      tolerations:
+        - { key: dedicated, operator: Equal, value: amd, effect: NoSchedule }
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1000
+        runAsGroup: 1000
+        fsGroup: 1000
+        seccompProfile: { type: RuntimeDefault }
+      containers:
+        - name: fetch
+          image: python:3.12-slim
+          command: ["python3", "-c"]
+          args:
+            - |
+              import hashlib, os, time, urllib.request
+              base = "http://nemotron-decision-build.default.svc.cluster.local:8080/"
+              name = "nemotron-3.5-decision-8b-bf16.gguf"
+              if os.path.exists("/models/.verified"):
+                  print("already verified"); raise SystemExit(0)
+              while True:
+                  try:
+                      sha = urllib.request.urlopen(base + "SHA256SUM", timeout=10).read().decode().split()[0]; break
+                  except Exception as e:
+                      print("waiting for build:", e, flush=True); time.sleep(30)
+              rev = urllib.request.urlopen(base + "REVISION", timeout=10).read().decode().strip()
+              h, tmp = hashlib.sha256(), f"/models/{name}.part"
+              with urllib.request.urlopen(base + name, timeout=60) as r, open(tmp, "wb") as f:
+                  while b := r.read(1 << 24):
+                      f.write(b); h.update(b)
+              assert h.hexdigest() == sha, f"sha256 mismatch {h.hexdigest()} != {sha}"
+              os.replace(tmp, f"/models/{name}")
+              open("/models/REVISION", "w").write(rev + "\n")
+              open("/models/.verified", "w").write(sha + "\n")
+              print("verified", name, sha, "rev", rev)
+          securityContext: { allowPrivilegeEscalation: false, capabilities: { drop: ["ALL"] }, readOnlyRootFilesystem: true }
+          resources:
+            requests: { cpu: 100m, memory: 64Mi }
+            limits: { memory: 512Mi }
+          volumeMounts:
+            - { name: models, mountPath: /models }
+      volumes:
+        - name: models
+          persistentVolumeClaim: { claimName: nemotron-decision-models }

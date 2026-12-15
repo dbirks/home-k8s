@@ -1,0 +1,133 @@
+# NVIDIA Nemotron 3.5 Decision 8B (BF16 GGUF) on llama.cpp b13326 ROCm, one bigly Radeon AI PRO R9700, 2026-12-15.
+# A native decision model, NOT a chat model: it answers POST /v1/systemone (TypeSafe System One API: typed choice /
+# noul / score questions about a `state`, returns choice + probabilities + confidence; confidence is uncalibrated).
+# Lineage: Ministral-3-8B-Instruct-2512 -> Nemotron-Labs-Diffusion-8B -> Decision (bidirectional attention, label tokens
+# read at a trailing mask). License OpenMDW-1.1. Weights: apps/nemotron-decision-models.yaml (claim nemotron-decision-models).
+# Card: took MedGemma 2's R9700 (apps/medgemma2-radiance.yaml -> replicas 0, user 2026-12-15). Rollback: this -> 0,
+# medgemma2-radiance -> 1, swap the Collective blocks back.
+# Sizing: BF16 weights 17 GB + KV ~133 KiB/token (65,536 tokens = ~8.5 GiB) + compute buffers for a 16K ubatch.
+# 4 slots x 16K tokens per decision read; the whole read is one bidirectional pass, so it must fit --ubatch-size.
+# POD FACTS (see .agents/skills/qwen38-27b-radiance): amd.com/gpu: 1 = one whole card, hami-scheduler, bigly has 16 GB
+# host and no swap -> O_DIRECT load, no host prompt cache.
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: nemotron-decision
+  namespace: default
+  labels: { app.kubernetes.io/name: nemotron-decision }
+spec:
+  replicas: 1
+  strategy: { type: Recreate }
+  selector:
+    matchLabels: { app.kubernetes.io/name: nemotron-decision }
+  template:
+    metadata:
+      labels: { app.kubernetes.io/name: nemotron-decision }
+    spec:
+      schedulerName: hami-scheduler
+      enableServiceLinks: false
+      automountServiceAccountToken: false
+      terminationGracePeriodSeconds: 30
+      nodeSelector: { kubernetes.io/hostname: bigly, home-k8s/vendor: amd }
+      tolerations:
+        - { key: dedicated, operator: Equal, value: amd, effect: NoSchedule }
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1000
+        runAsGroup: 1000
+        seccompProfile: { type: RuntimeDefault }
+      initContainers:
+        - name: wait-weights          # do not hold a GPU slot before the GGUF is verified on disk
+          image: python:3.12-slim
+          command: ["python3", "-c"]
+          args:
+            - |
+              import os, time
+              while not os.path.exists("/models/.verified"):
+                  print("waiting for /models/.verified", flush=True); time.sleep(15)
+              print("weights present", flush=True)
+          securityContext: { allowPrivilegeEscalation: false, capabilities: { drop: ["ALL"] }, readOnlyRootFilesystem: true }
+          resources:
+            requests: { cpu: 10m, memory: 16Mi }
+            limits: { memory: 64Mi }
+          volumeMounts:
+            - { name: models, mountPath: /models, readOnly: true }
+      containers:
+        - name: llama
+          # llama.cpp b13326 ROCm server build (decision support since b13263, PR #33620), pinned by digest.
+          image: ghcr.io/ggml-org/llama.cpp:server-rocm-b13326@sha256:630232403d546bd1110463fa173882d9922cc20c1bc9170b943d8ea86c35b778
+          command: ["/app/llama-server"]
+          args:
+            - --model
+            - /models/nemotron-3.5-decision-8b-bf16.gguf
+            - --alias
+            - nemotron-3.5-decision-8b
+            - --host
+            - 0.0.0.0
+            - --port
+            - "8000"
+            - -ngl
+            - "999"
+            - -fa
+            - "on"
+            - --ctx-size
+            - "65536"
+            - --parallel
+            - "4"
+            - --batch-size
+            - "16384"
+            - --ubatch-size
+            - "16384"
+            - --load-mode
+            - dio
+            - --cache-ram
+            - "0"
+            - --threads
+            - "2"
+            - --metrics
+            - --no-webui
+          ports:
+            - { name: http, containerPort: 8000 }
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities: { drop: ["ALL"] }
+            readOnlyRootFilesystem: true
+          env:
+            - { name: HOME, value: /tmp }
+          startupProbe:
+            httpGet: { path: /health, port: http }
+            periodSeconds: 10
+            failureThreshold: 60
+          readinessProbe:
+            httpGet: { path: /health, port: http }
+            periodSeconds: 10
+            timeoutSeconds: 5
+          livenessProbe:
+            httpGet: { path: /health, port: http }
+            periodSeconds: 30
+            timeoutSeconds: 10
+            failureThreshold: 6
+          resources:
+            requests: { amd.com/gpu: "1", cpu: "1", memory: 2Gi }
+            limits: { amd.com/gpu: "1", cpu: "2", memory: 6Gi }
+          volumeMounts:
+            - { name: models, mountPath: /models, readOnly: true }
+            - { name: tmp, mountPath: /tmp }
+      volumes:
+        - name: models
+          persistentVolumeClaim: { claimName: nemotron-decision-models, readOnly: true }
+        - name: tmp
+          emptyDir: { sizeLimit: 2Gi }
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: nemotron-decision
+  namespace: default
+  labels: { app.kubernetes.io/name: nemotron-decision }
+spec:
+  type: ClusterIP
+  selector: { app.kubernetes.io/name: nemotron-decision }
+  ports:
+    - { name: http, port: 8000, targetPort: http }

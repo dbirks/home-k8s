@@ -83,7 +83,7 @@ metadata:
   annotations:
     reloader.stakater.com/auto: "true"   # roll when the server ConfigMap changes (infra/reloader.yaml)
 spec:
-  replicas: 1            # 2026-12-05 (user): hosted on qwen-image's card for the Collective. Q6-i8t, vision vram, i8 KV (medgemma-radiance skill)
+  replicas: 0            # PARKED 2026-12-15 (user): card given to Nemotron 3.5 Decision 8B (apps/nemotron-decision.yaml); restore = 1 and that = 0. Was: 2026-12-05 (user): hosted on qwen-image's card for the Collective. Q6-i8t, vision vram, i8 KV (medgemma-radiance skill)
   strategy: { type: Recreate }
   selector:
     matchLabels: { app.kubernetes.io/name: medgemma2-radiance }

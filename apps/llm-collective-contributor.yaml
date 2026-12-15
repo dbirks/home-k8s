@@ -341,22 +341,33 @@ data:
       # R9700 in place of qwen-image (apps/medgemma2-radiance.yaml, #184), 2026-12-05. Vision in VRAM, i8 KV, 4 x 128K.
       # Evals: MedQA 84.3, MedMCQA 71.3, PubMedQA 78.4, VQA-RAD 83.5. Research model, not a medical device (HAI-DEF terms).
       # Probed: reasoning_effort none turns thinking off; low/high think (default thinks).
-      - name: medgemma2-radiance
-        url: http://medgemma2-radiance.default.svc.cluster.local:8000
+      # PARKED 2026-12-15 (user): R9700 given to nemotron-decision below. Rollback = uncomment.
+      # - name: medgemma2-radiance
+      #   url: http://medgemma2-radiance.default.svc.cluster.local:8000
+      #   protocols: [openai]
+      #   concurrency: 4         # = Radiance max-num-seqs 4
+      #   models:
+      #     - alias: medgemma2-26b-a4b   # same hyphen style as qwen4-35b-a3b
+      #       model: medgemma2-rad
+      #       limits:
+      #         context: 262144   # verified: needles 5/5 at 259,123 tokens
+      #       reasoning:
+      #         levels:
+      #           - none
+      #           - low
+      #           - medium
+      #           - high
+      #       inputs: [text, image]
+      # NVIDIA Nemotron 3.5 Decision 8B BF16 GGUF on llama.cpp b13326 ROCm, bigly R9700 (apps/nemotron-decision.yaml),
+      # 2026-12-15, on MedGemma 2's card. Native decision model: POST /v1/systemone only (no chat). 4 slots x 16K.
+      - name: nemotron-decision
+        url: http://nemotron-decision.default.svc.cluster.local:8000
         protocols: [openai]
-        concurrency: 4         # = Radiance max-num-seqs 4
+        concurrency: 4         # = llama-server --parallel 4
         models:
-          - alias: medgemma2-26b-a4b   # same hyphen style as qwen4-35b-a3b
-            model: medgemma2-rad
-            limits:
-              context: 262144   # verified: needles 5/5 at 259,123 tokens
-            reasoning:
-              levels:
-                - none
-                - low
-                - medium
-                - high
-            inputs: [text, image]
+          - alias: nemotron-3-5-decision-8b
+            model: nemotron-3.5-decision-8b
+            types: [decision]
       # Inkling 2 Mini IQ4R-V4 + DFlash2 on StillDeadcode Radiance 2.4.1, bigly's second Radeon AI PRO R9700 (#175),
       # 2026-12-01 (apps/inkling2-mini-radiance.yaml). tp 1, i8 KV: 1.0M tokens = 5 sequences x 200,000 (the container's
       # converted max context), all backed. Measured: ~120-200 tok/s 1 stream, ~350 tok/s at 5. Takes the inkling-2-mini
