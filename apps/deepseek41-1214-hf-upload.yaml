@@ -1,6 +1,6 @@
 # Publish the DeepSeek-V4.1-Flash-1214 GSQ-RCO IQ2_XXS Basalt pack (#194) to
-# https://huggingface.co/dbirks/DeepSeek-V4.1-Flash-1214-GSQ-RCO-IQ2_XXS-Basalt as a PRIVATE repo, for David to review
-# before it is made public. CPU-only.
+# https://huggingface.co/dbirks/DeepSeek-V4.1-Flash-1214-GSQ-RCO-IQ2_XXS-Basalt (uploaded PRIVATE; the publish Job at the bottom flips it public once the pack is on the Hub, per David 2026-12-15)
+# CPU-only.
 # The pack PVC is read-only here (the engine mounts it too), so the upload folder is staged on the GGUF HDD PVC
 # (/src/hf-stage: README, LICENSE, SHA256SUM, and a symlink to the pack); upload_large_folder keeps its resumable state
 # in /src/hf-stage/.cache, so re-running the Job continues instead of restarting. Token: hf-write-token secret; the Job
@@ -195,3 +195,61 @@ spec:
           persistentVolumeClaim: { claimName: deepseek41-1214-gguf-hdd }
         - name: card
           configMap: { name: deepseek41-1214-basalt-card }
+---
+# Make the repo PUBLIC (David asked 2026-12-15), but only after the upload Job above has committed the pack:
+# polls the Hub until every staged file is there and the .basalt has its exact byte size, then flips visibility.
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: deepseek41-1214-hf-publish
+  namespace: default
+spec:
+  backoffLimit: 3
+  activeDeadlineSeconds: 86400
+  ttlSecondsAfterFinished: 604800
+  template:
+    metadata:
+      labels: { app: deepseek41-1214-hf-publish }
+    spec:
+      restartPolicy: Never
+      enableServiceLinks: false
+      automountServiceAccountToken: false
+      nodeSelector: { kubernetes.io/hostname: talos-210-73x }
+      containers:
+        - name: publish
+          image: python:3.12-slim
+          command: ["/bin/bash", "-c"]
+          args:
+            - |
+              set -euo pipefail
+              pip install --no-cache-dir -q "huggingface_hub==0.35.3"
+              export HF_HUB_DISABLE_TELEMETRY=1
+              python3 - <<'PY'
+              import time
+              from huggingface_hub import HfApi
+              api = HfApi()
+              assert api.whoami()["name"] == "dbirks"
+              repo = "dbirks/DeepSeek-V4.1-Flash-1214-GSQ-RCO-IQ2_XXS-Basalt"
+              want = {"README.md", "LICENSE", "SHA256SUM"}
+              pack, size = "DeepSeek-V4.1-Flash-1214-GSQ-RCO-IQ2_XXS.basalt", 258562440617
+              while True:
+                  try:
+                      info = api.model_info(repo, files_metadata=True)
+                      sizes = {s.rfilename: s.size for s in info.siblings}
+                      if want <= sizes.keys() and sizes.get(pack) == size:
+                          break
+                      print(f"waiting: pack on Hub = {sizes.get(pack)}", flush=True)
+                  except Exception as e:
+                      print(f"waiting: {e}", flush=True)
+                  time.sleep(120)
+              api.update_repo_settings(repo_id=repo, private=False)
+              assert not api.model_info(repo).private
+              print(f"PUBLIC https://huggingface.co/{repo} @ {info.sha}")
+              PY
+          env:
+            - { name: HOME, value: /tmp }
+            - name: HF_TOKEN
+              valueFrom: { secretKeyRef: { name: hf-write-token, key: HF_TOKEN } }
+          resources:
+            requests: { cpu: 50m, memory: 128Mi }
+            limits:   { cpu: "1", memory: 512Mi }
