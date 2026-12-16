@@ -165,7 +165,7 @@ spec:
 apiVersion: batch/v1
 kind: Job
 metadata:
-  name: nemotron-decision-quantize-v3
+  name: nemotron-decision-quantize-v4
   namespace: default
 spec:
   backoffLimit: 4
@@ -185,7 +185,7 @@ spec:
               set -euo pipefail
               until [ -f /build/out/.done ]; do echo "waiting for the BF16 GGUF"; sleep 30; done
               cd /build/out
-              Q=$(ls /app/llama-quantize /app/quantize 2>/dev/null | head -1); echo "using $Q"
+              Q=/app/llama-quantize
               for t in Q8_0 Q6_K Q5_K_M Q4_K_M; do
                 f=nemotron-3.5-decision-8b-$t.gguf
                 [ -f "$f" ] && continue
