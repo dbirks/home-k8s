@@ -160,6 +160,20 @@ data:
       #       model: qwen-image-2.1-turbo
       #       types: [image]
       #       inputs: [text, image]
+      # Qwen4-35B-A3B IQ4R-S + DFlash2 on StillDeadcode Radiance 2.9.0, bigly R9700 #1 (apps/qwen4-35b-radiance.yaml, #181),
+      # 2026-12-15 (user), in Qwen-Image's place. Same alias as the parked laptop qwen4-35b-vllm: only one may be live.
+      - name: qwen4-35b-radiance
+        url: http://qwen4-35b-radiance.default.svc.cluster.local:8000
+        protocols: [openai, anthropic]
+        concurrency: 6         # = max-num-seqs 6
+        models:
+          - alias: qwen4-35b-a3b
+            model: qwen4-35b-a3b
+            limits:
+              context: 760000   # engine max-model-len 786432; one shared 897K-token KV pool
+            reasoning:
+              levels: [none, low, high, xhigh]
+            inputs: [text, image]
       # Ripple-65B Preview NVFP4 on stock SGLang 0.5.19 (apps/ripple-65b-sglang.yaml, #168), 2026-11-04, whole card in
       # place of qwen38-27b. Dense 65B, NVFP4 MLPs + BF16 attention, BF16 KV, radix cache, ripple tool + reasoning
       # parsers. No reasoning levels: Ripple's template has no thinking switch (it always thinks). Text only.

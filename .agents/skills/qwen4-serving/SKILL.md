@@ -255,3 +255,15 @@ role, on a card with a real PCIe slot, or if Basalt adds a no-lend prompt mode.
 - Proof in logs: experts `100%`, `kv` line not `elastic`, every read says `lends no cache slot`, `done` lines `hit=100%`
   with no pcie share, `/metrics` pcie_rx_mb flat. Never: `a read lends cache slots`, `idle conversation ... to RAM`.
 - Always over the link regardless: PLE n-gram rows (`--ple-io direct`), DFlash2 rows outside its vocab list, small state checkpoints.
+
+## Radiance on a bigly R9700 (2026-12-15, live while the laptop is down)
+
+- `apps/qwen4-35b-radiance.yaml` (Radiance 2.9.0, IQ4R-S, i8 KV, DFlash2 with 3 drafts), weights in
+  `apps/qwen4-35b-radiance-models.yaml`. Never rename the models file to `.hold`: Flux would prune the PVC and the weights.
+- "startup stopped: out of memory" with a healthy-looking VRAM table means the weights did not fit after KV took one
+  full-length sequence. Look for `DID NOT FIT` ABOVE the startup report. `max-model-len: 1048576` fails by 2.11 GiB;
+  786432 works and gives an 897K-token pool.
+- Keep `ngram-placement: disk` (16 GB host), no `draft-window: adaptive`, no `prefill-span`, drafts below 16.
+- About 40% of the 5090's total speed at 6 users; quality, tools, vision and needles to 584K all pass. Numbers are in the manifest.
+- Only one `qwen4-35b-a3b` backend may be on the Collective. If the laptop returns, choose one and comment out the other.
+- bigly: keep at least 85 GB free on /var. The kubelet evicts every pod below 15% free (74.6 GB).
