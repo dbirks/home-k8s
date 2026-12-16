@@ -92,7 +92,7 @@ spec:
       initContainers:
         # wait for the download Job's verified marker (the Job's guard refuses while disk is below the floor)
         - name: wait-ready
-          image: docker.io/stilldeadcode/radiance:2.9.0@sha256:cd312e7a25a0b4f2d1e7a56c3a456d9eab5ba96baf088077af081227213c58ca
+          image: docker.io/stilldeadcode/radiance:2.10.0@sha256:b2faff5c248335e575bbbec60327ccfa6848bce42ab2f016a3abe58795acfa44
           command: ["busybox", "sh", "-c", "until [ -f /models/.verified-qwen4-35b-a3b-iq4r-s-v4-df2-1215.rad-55a158458c48806f745b01dc5112ec418991bf88 ]; do echo waiting for weights; sleep 15; done"]
           securityContext: { allowPrivilegeEscalation: false, capabilities: { drop: ["ALL"] }, readOnlyRootFilesystem: true }
           resources:
@@ -102,9 +102,9 @@ spec:
             - { name: models, mountPath: /models, readOnly: true }
       containers:
         - name: radiance
-          # stilldeadcode/radiance:2.9.0, index digest verified 2026-12-16 against Docker Hub's tag `.digest` and the
+          # 2.10.0 (2026-12-16, user OK). ROLLBACK = radiance:2.9.0@sha256:cd312e7a25a0b4f2d1e7a56c3a456d9eab5ba96baf088077af081227213c58ca
           # registry docker-content-digest header (tag pushed 2026-12-10T16:35:49Z; amd64 manifest e89e74c1...)
-          image: docker.io/stilldeadcode/radiance:2.9.0@sha256:cd312e7a25a0b4f2d1e7a56c3a456d9eab5ba96baf088077af081227213c58ca
+          image: docker.io/stilldeadcode/radiance:2.10.0@sha256:b2faff5c248335e575bbbec60327ccfa6848bce42ab2f016a3abe58795acfa44
           args: ["--config", "/config/radiance.yaml"]
           ports:
             - { name: http, containerPort: 8000 }
