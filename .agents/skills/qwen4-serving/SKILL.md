@@ -258,7 +258,7 @@ role, on a card with a real PCIe slot, or if Basalt adds a no-lend prompt mode.
 
 ## Radiance on a bigly R9700 (2026-12-15, live while the laptop is down)
 
-- `apps/qwen4-35b-radiance.yaml` (Radiance 2.9.0, IQ4R-S, i8 KV, DFlash2 with 3 drafts), weights in
+- `apps/qwen4-35b-radiance.yaml` (Radiance 2.10.0 since 2026-12-16, about even with 2.9.0; IQ4R-S, i8 KV, DFlash2 with 3 drafts), weights in
   `apps/qwen4-35b-radiance-models.yaml`. Never rename the models file to `.hold`: Flux would prune the PVC and the weights.
 - "startup stopped: out of memory" with a healthy-looking VRAM table means the weights did not fit after KV took one
   full-length sequence. Look for `DID NOT FIT` ABOVE the startup report. `max-model-len: 1048576` fails by 2.11 GiB;

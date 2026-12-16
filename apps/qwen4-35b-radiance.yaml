@@ -1,4 +1,4 @@
-# Qwen4-35B-A3B IQR-V4 IQ4R-S + DFlash2 on StillDeadcode Radiance 2.9.0, one bigly Radeon AI PRO R9700 (#181), in the
+# Qwen4-35B-A3B IQR-V4 IQ4R-S + DFlash2 on StillDeadcode Radiance 2.10.0, one bigly Radeon AI PRO R9700 (#181), in the
 # place of Qwen-Image (user 2026-12-15) while the laptop's RTX 5090 is down (its run I = apps/qwen4-35b-vllm.yaml).
 # Weights: apps/qwen4-35b-radiance-models.yaml. Plan, tests, sources: ~/.cache/pi-orch/home-k8s/scratch/qwen4-r9700-plan.md.
 # MEMORY (startup ledger 2026-12-15): weights 18.95 GiB VRAM, i8 KV pool 9.92 GiB = 897,292 tokens (10.70 KiB/token).
@@ -6,6 +6,9 @@
 # RESULTS 2026-12-15 (512 out, 2K prompts, 3 drafts): C1 94 tok/s (117 decode), C4 205, C6 261 total; 6 x 32K cold 78 total,
 # TTFT p50 27 s. Laptop 5090 run I: C1 158 / C4 486 / C6 652 / 6 x 32K 222. Quality 15/15, tools 40/40, vision 3/3, needles
 # 5/5 at 152K / 447K / 584K tokens (18 / 57 / 78 s). Prefix hits vs cold at temp 0 (#1117): 30/30 identical, single stream.
+# 2.10.0 A/B (2026-12-16) = LIVE, about even with 2.9.0: best C1 92 (was 94), C4 207 (205), C6 274 (261), 6 x 32K 76 (78), needles
+# 584K 76 s (78). Same 897,292-token pool; quality 15/15, tools 40/40, vision 3/3, prefix hits 30/30 identical. 2.10.0 fixes #1228 and
+# claims #1162; #1117 remains with draft-window adaptive. Kept for the fixes.
 #
 # KNOWN 2.9.0 ISSUES ON gfx1201 / TP1 (Codeberg, checked 2026-12-16; 2.9.0 = latest tag = main HEAD acd90986, no newer
 # release, maintainer says several fixes are queued "for the next release"):
