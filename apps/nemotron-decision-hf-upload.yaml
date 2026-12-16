@@ -42,8 +42,8 @@ data:
 
     @@FILES@@
 
-    `Q8_0` is the suggested starting point. It is the closest of the quants to BF16 by bits per weight. `SHA256SUMS` lists
-    the checksums.
+    Start with `Q8_0`: in our test it matched BF16's accuracy at about half the size
+    ([results](#quants-compared-with-bf16)). `SHA256SUMS` lists the checksums.
 
     ## Run
 
@@ -81,9 +81,40 @@ data:
 
     ## Quants compared with BF16
 
-    Not measured yet. These files have no quality numbers of their own, and NVIDIA's published scores are for its NVFP4
-    checkpoint, not for these GGUFs. Check a quant on your own decisions before you rely on it, especially the 4-bit and
-    5-bit files.
+    **`Q8_0` scored the same as BF16 and picked the same answer on 99.25% of decisions.** The smaller quants change more
+    answers, and their probabilities move further.
+
+    | File | Accuracy | Same answer as BF16 | Changed answers | Mean probability change | p99 | Largest | Median time per case |
+    |---|---:|---:|---:|---:|---:|---:|---:|
+    | BF16 | 68.10% | reference | – | – | – | – | 508 ms |
+    | **Q8_0** | **68.10%** | **99.25%** | 15 | 0.006 | 0.033 | 0.096 | 511 ms |
+    | Q6_K | 67.90% | 98.35% | 33 | 0.012 | 0.070 | 0.135 | 964 ms |
+    | Q5_K_M | 68.00% | 97.30% | 54 | 0.020 | 0.118 | 0.181 | 628 ms |
+    | Q4_K_M | 67.35% | 95.25% | 95 | 0.037 | 0.190 | 0.646 | 622 ms |
+
+    - **Accuracy alone hides the difference.** Every quant's accuracy gap to BF16 is within sampling error (paired 95%
+      bootstrap interval by case; for Q4_K_M it is -1.65 to +0.15 points). The changed answers and probability shifts show
+      the quantization loss more clearly.
+    - **If you act on a probability threshold, prefer `Q8_0`.** One Q4_K_M probability moved by 0.65.
+    - **Smaller was not faster here.** On this GPU Q8_0 matched BF16, and Q6_K took almost twice as long. Other hardware may
+      differ.
+
+    | File | KL from gold | Brier | ECE | KL from BF16 |
+    |---|---:|---:|---:|---:|
+    | BF16 | 0.672 | 0.203 | 0.127 | reference |
+    | Q8_0 | 0.672 | 0.204 | 0.124 | 0.0003 |
+    | Q6_K | 0.671 | 0.203 | 0.127 | 0.0011 |
+    | Q5_K_M | 0.678 | 0.206 | 0.127 | 0.0033 |
+    | Q4_K_M | 0.667 | 0.202 | 0.129 | 0.0114 |
+
+    **Test:** the `test` split of [LocalLLaMA/typed-decisions](https://huggingface.co/datasets/LocalLLaMA/typed-decisions)
+    at revision `fab1839a`: 400 cases with five questions each, 2,000 decisions, zero-shot. Scores use the formulas in the
+    dataset's own script. llama.cpp's `noul` probability was expanded to true and false first. "Probability change" is the
+    largest change on any option of a decision. The server was llama.cpp b13326 (ROCm) on one Radeon AI PRO R9700, with one
+    request at a time. A second BF16 run gave identical answers and probabilities.
+
+    **Limits:** this is one synthetic English dataset with short inputs. We ran it ourselves and did not submit it to the
+    dataset's leaderboard. Check a quant on your own decisions before you rely on it.
 
     ## How these were made
 
@@ -107,7 +138,7 @@ data:
 apiVersion: batch/v1
 kind: Job
 metadata:
-  name: nemotron-decision-hf-upload
+  name: nemotron-decision-hf-upload-v2
   namespace: default
 spec:
   backoffLimit: 3
@@ -169,7 +200,7 @@ spec:
 
               api.create_repo(repo, repo_type="model", private=True, exist_ok=True)
               assert api.model_info(repo).private, "repo is not private; refusing to upload"
-              api.upload_folder(repo_id=repo, repo_type="model", folder_path=S, commit_message="Add GGUF files and model card")
+              api.upload_folder(repo_id=repo, repo_type="model", folder_path=S, commit_message="Model card: BF16 vs quant results")
 
               info = api.model_info(repo, files_metadata=True)
               hub = {s.rfilename: s for s in info.siblings}
