@@ -1,0 +1,153 @@
+# Qwen4-35B-A3B IQR-V4 IQ4R-S + DFlash2 on StillDeadcode Radiance 2.9.0, one bigly Radeon AI PRO R9700 (#181), in the
+# place of Qwen-Image (user 2026-12-15) while the laptop's RTX 5090 is down (its run I = apps/qwen4-35b-vllm.yaml).
+# Weights: apps/qwen4-35b-radiance-models.yaml. Plan, tests, sources: ~/.cache/pi-orch/home-k8s/scratch/qwen4-r9700-plan.md.
+# MEMORY (estimates until the startup ledger is recorded here): weights ~20.6 GiB VRAM; i8 KV pool ~9.4 GiB = ~0.8M
+# tokens (12.29 KiB/token). The 19.07 GiB PLE table does not fit in bigly's 16 GB of RAM, so it is read from NVMe. Host
+# load peak ~7.5-8.6 GB -> 9Gi limit, next to Nemotron Decision's 6Gi.
+#
+# KNOWN 2.9.0 ISSUES ON gfx1201 / TP1 (Codeberg, checked 2026-12-16; 2.9.0 = latest tag = main HEAD acd90986, no newer
+# release, maintainer says several fixes are queued "for the next release"):
+#   #1124 2.9.0 gfx1201: 23/51 GPU tests fail (attn_dense/group_norm numerics, i8 paged-attention bench refusals, stale
+#         fixtures) BUT serving Qwen4 IQ4R-V4 with i8 KV works; several fixes done internally, not released.
+#   #1117 2.9.0 Qwen4 tp1 R9700: `draft-window: adaptive` returns wrong prefix-cache hits (5/15 cycles with bundled
+#         DFlash2); fixed-window default was clean. Later comments also report last-bit hit-vs-cold drift on long
+#         replies without adaptive - so prefix-hit determinism is a test item, not an assumption. -> DO NOT set adaptive.
+#   #1228 2.9.0 Qwen4: speculative window >= 16 silently corrupts; 15 exact, 3/7 fine. Fix queued for next release.
+#         -> 3 drafts (also Radeon Arena measured 3 beats 7 on one R9700: 239.3 C1 / 1,349 agg@32 vs 267.0 / 1,173).
+#   #1162 disk tier + `prefill-span: 2` GPU memory fault in r4dchain_copy16 (open; PRs merged internally, not
+#         released). -> weights-disk-tier false, no prefill-span, batched tokens 2048.
+#   #1103 gfx1103 APU only (not gfx1201); #1008 TP2 AQL hangs on gfx1201 (we run TP1); #1266 was a VM passthrough
+#         host issue, closed. #1099 adds a separate ngram-table file (not needed; our table is in the .rad).
+#
+# ROLLBACK: replicas 0 here, replicas 1 in apps/qwen-image-radiance.yaml, swap the Collective blocks back. Keep the models
+# file applied: holding it makes Flux delete the weights.
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: qwen4-35b-radiance
+  namespace: default
+data:
+  radiance.yaml: |
+    server:
+      host: 0.0.0.0
+      port: 8000
+    memory:
+      gpu-headroom-mib: 128        # 96 left ~400 MiB free on 2.4.1 engines; 128 is the margin live qwen38-27b-radiance settled on; guide default 96
+      queue-reserve: 2             # one model, never parks: fewer ready hardware queues, more VRAM for KV (live-engine convention)
+      host-headroom-mib: 512       # Radiance budgets host pins against the pod cgroup minus this; the 4096 default refused loads (medgemma-radiance skill)
+    models:
+      qwen4-35b-a3b:               # config key = the id clients send as "model" = the Collective alias
+        model: /models/qwen4-35b-a3b-iq4r-s-v4-df2-1215.rad
+        tp: 1                      # the pod is given exactly one card; no P2P on bigly -> TP1 (qwen38-27b-radiance skill)
+        placement: all_vram        # --placement takes all_vram | layer_offload | expert_tiered | auto (core/config.cpp @v2.9.0; GUIDE's "vram" row is stale); only the PLE table is off-card
+        weights-disk-tier: false   # never true here: #1162 disk tier + prefill-span fault; all non-PLE weights are VRAM-resident
+        max-model-len: 1048576     # native 1,048,576 (Qwen README); Radiance sizes the pool from free VRAM and only admits requests whose KV fits
+        max-num-seqs: 6            # = run I's C6 / Collective concurrency 6 (apps/qwen4-35b-vllm.yaml)
+        max-num-batched-tokens: 2048 # guide: 2048-4096 typical for large models; leave default-ish, 4096 pairs with prefill-span (#1162)
+        kv-cache-dtype: i8         # model card's serve block; docs/QSA: Qwen4 QSA GQA8 4-token pages support BF16 + int8 KV on RDNA4 (i6r/i4r later, not tested for this container)
+        ngram-placement: disk      # 19.07 GiB PLE table read from the .rad on NVMe via direct reads + 80 MiB row cache, 0 pinned host RAM (kr4ckhe4d radiance-qwen4.md); model card's single-card setting
+        vision-tower-placement: vram # default; card's est VRAM includes the full BF16 vision tower (852 MiB, airunlab); host RAM is too tight to pin it
+        checkpoint-slots: 32       # docs/GUIDE.md: 32 = 1.97 GiB pinned at tp1 on Qwen4-35B-A3B; auto can pin too much/KFD stalls; 0 re-prefills every prefix hit (3.4 s vs 0.07 s at 29K)
+        checkpoint-interval: 2048  # default snapshot granularity; slots stay in pinned RAM (no checkpoint-dir -> no prompt-derived state on disk, ZDR)
+        num-speculative-tokens: 3  # model card: on R9700 3 avoids the 256E MoE fan-out / M=8 tile boundary vs auto(7); DFlash2 bundled; >15 corrupts (#1228); Radeon Arena 3 > 7 on one R9700
+        prefix-cache-mib: 0        # ZDR: no host-RAM prefix tier (GPU prefix reuse stays on, that is --no-prefix-cache); live-engine convention
+        reasoning-effort-map: {"medium": "high", "none": "off"}  # Qwen4's template accepts only low/high/xhigh/off (tokenizer-compat/chat_template.jinja); medium is not one of them and breaks the template, none is what the Collective sends to turn thinking off
+        # Do NOT add draft-window: adaptive: #1117 2.9.0 wrong prefix-cache hits with the bundled DFlash2 on tp1.
+        # Do NOT add reasoning-effort-budgets yet: cap thinking per effort (low 2048/high 8192/xhigh 12288, kr4ckhe4d's config)
+        # only if a reply runs to its max_tokens thinking; test it (a budget for medium stops startup).
+        # No server.api-key (cluster-internal, same user decision as every LLM engine); no default chat-template-kwargs
+        # (clients send enable_thinking:false alone, which the template accepts; the Collective maps none -> off).
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: qwen4-35b-radiance
+  namespace: default
+  labels: { app.kubernetes.io/name: qwen4-35b-radiance }
+spec:
+  replicas: 1
+  strategy: { type: Recreate }
+  selector:
+    matchLabels: { app.kubernetes.io/name: qwen4-35b-radiance }
+  template:
+    metadata:
+      labels: { app.kubernetes.io/name: qwen4-35b-radiance }
+    spec:
+      schedulerName: hami-scheduler
+      enableServiceLinks: false
+      automountServiceAccountToken: false
+      shareProcessNamespace: true  # pause is PID 1 (upstream runs --init so SIGTERM reaches the engine)
+      terminationGracePeriodSeconds: 60
+      nodeSelector: { kubernetes.io/hostname: bigly, home-k8s/vendor: amd }
+      tolerations:
+        - { key: dedicated, operator: Equal, value: amd, effect: NoSchedule }
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1000
+        runAsGroup: 1000
+        seccompProfile: { type: RuntimeDefault }
+      initContainers:
+        # wait for the download Job's verified marker (the Job's guard refuses while disk is below the floor)
+        - name: wait-ready
+          image: docker.io/stilldeadcode/radiance:2.9.0@sha256:cd312e7a25a0b4f2d1e7a56c3a456d9eab5ba96baf088077af081227213c58ca
+          command: ["busybox", "sh", "-c", "until [ -f /models/.verified-qwen4-35b-a3b-iq4r-s-v4-df2-1215.rad-55a158458c48806f745b01dc5112ec418991bf88 ]; do echo waiting for weights; sleep 15; done"]
+          securityContext: { allowPrivilegeEscalation: false, capabilities: { drop: ["ALL"] }, readOnlyRootFilesystem: true }
+          resources:
+            requests: { cpu: 10m, memory: 16Mi }
+            limits: { memory: 64Mi }
+          volumeMounts:
+            - { name: models, mountPath: /models, readOnly: true }
+      containers:
+        - name: radiance
+          # stilldeadcode/radiance:2.9.0, index digest verified 2026-12-16 against Docker Hub's tag `.digest` and the
+          # registry docker-content-digest header (tag pushed 2026-12-10T16:35:49Z; amd64 manifest e89e74c1...)
+          image: docker.io/stilldeadcode/radiance:2.9.0@sha256:cd312e7a25a0b4f2d1e7a56c3a456d9eab5ba96baf088077af081227213c58ca
+          args: ["--config", "/config/radiance.yaml"]
+          ports:
+            - { name: http, containerPort: 8000 }
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities: { drop: ["ALL"] }
+            readOnlyRootFilesystem: true
+          env:
+            - { name: HOME, value: /tmp }
+          startupProbe:            # 20.6 GiB cold load (PLE table not loaded); direct reads from NVMe; allow 10 min
+            httpGet: { path: /health, port: http }
+            periodSeconds: 10
+            failureThreshold: 60
+          readinessProbe:
+            httpGet: { path: /health, port: http }
+            periodSeconds: 10
+            timeoutSeconds: 5
+          livenessProbe:           # conservative: a 521K-token prefill (~60-75 s) must not look like a hang
+            httpGet: { path: /health, port: http }
+            periodSeconds: 30
+            timeoutSeconds: 10
+            failureThreshold: 6
+          resources:
+            requests: { amd.com/gpu: "1", cpu: "1", memory: 4Gi }
+            limits: { amd.com/gpu: "1", cpu: "2", memory: 9Gi }   # qwen38 load peak ~7.5-8.6 GB (4 GiB loader buffers + ~3.2 GiB pins) needed 9Gi; 16 GB host also holds Nemotron 6Gi
+          volumeMounts:
+            - { name: models, mountPath: /models, readOnly: true }
+            - { name: config, mountPath: /config, readOnly: true }
+            - { name: tmp, mountPath: /tmp }
+      volumes:
+        - name: models
+          persistentVolumeClaim: { claimName: qwen4-35b-radiance-models, readOnly: true }
+        - name: config
+          configMap: { name: qwen4-35b-radiance }
+        - name: tmp
+          emptyDir: { sizeLimit: 1Gi }
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: qwen4-35b-radiance
+  namespace: default
+  labels: { app.kubernetes.io/name: qwen4-35b-radiance }
+spec:
+  type: ClusterIP
+  selector: { app.kubernetes.io/name: qwen4-35b-radiance }
+  ports:
+    - { name: http, port: 8000, targetPort: http }

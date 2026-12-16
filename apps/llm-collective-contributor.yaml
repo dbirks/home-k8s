@@ -149,17 +149,17 @@ data:
       # 1024x1024 in 3.8 s; two at once run one after the other (7.4 s wall); an edit of a 1024 image returns 2048x2048
       # in ~25 s. Radiance queues rather than 429s, so concurrency is queue depth (prod 3 + dev 1).
       # LICENSE: Qwen Research License (non-commercial) - private Collective use only.
-      # LIVE again 2026-12-08 (user) on bigly R9700 #1, in place of qwen38-27b-radiance (parked).
-      # Park = comment out, replicas 0 in apps/qwen-image-radiance.yaml, replicas 1 in apps/qwen38-27b-radiance.yaml.
-      - name: qwen-image-radiance
-        url: http://qwen-image-radiance.default.svc.cluster.local:8000
-        protocols: [openai]
-        concurrency: 3
-        models:
-          - alias: qwen-image-2-1-turbo
-            model: qwen-image-2.1-turbo
-            types: [image]
-            inputs: [text, image]
+      # PARKED 2026-12-15 (user): its R9700 now runs Qwen4-35B (apps/qwen4-35b-radiance.yaml).
+      # Rollback = uncomment, replicas 1 in apps/qwen-image-radiance.yaml, replicas 0 in apps/qwen4-35b-radiance.yaml.
+      # - name: qwen-image-radiance
+      #   url: http://qwen-image-radiance.default.svc.cluster.local:8000
+      #   protocols: [openai]
+      #   concurrency: 3
+      #   models:
+      #     - alias: qwen-image-2-1-turbo
+      #       model: qwen-image-2.1-turbo
+      #       types: [image]
+      #       inputs: [text, image]
       # Ripple-65B Preview NVFP4 on stock SGLang 0.5.19 (apps/ripple-65b-sglang.yaml, #168), 2026-11-04, whole card in
       # place of qwen38-27b. Dense 65B, NVFP4 MLPs + BF16 attention, BF16 KV, radix cache, ripple tool + reasoning
       # parsers. No reasoning levels: Ripple's template has no thinking switch (it always thinks). Text only.
@@ -358,7 +358,7 @@ data:
       #           - medium
       #           - high
       #       inputs: [text, image]
-      # NVIDIA Nemotron 3.5 Decision 8B BF16 GGUF on llama.cpp b13326 ROCm, bigly R9700 (apps/nemotron-decision.yaml),
+      # NVIDIA Nemotron 3.5 Decision 8B Q8_0 GGUF on llama.cpp b13326 ROCm, bigly R9700 (apps/nemotron-decision.yaml),
       # 2026-12-15, on MedGemma 2's card. Native decision model: POST /v1/systemone only (no chat). 4 slots x 16K.
       - name: nemotron-decision
         url: http://nemotron-decision.default.svc.cluster.local:8000

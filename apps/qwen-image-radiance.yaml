@@ -53,7 +53,7 @@ metadata:
   namespace: default
   labels: { app.kubernetes.io/name: qwen-image-radiance }
 spec:
-  replicas: 1   # LIVE again 2026-12-08 (user) on the R9700 freed by parking qwen38-27b-radiance; MedGemma 2 keeps the other card
+  replicas: 0   # PARKED 2026-12-15 (user): card given to Qwen4-35B (apps/qwen4-35b-radiance.yaml). Rollback = 1 here, 0 there, uncomment the Collective blocks
   strategy: { type: Recreate }
   selector:
     matchLabels: { app.kubernetes.io/name: qwen-image-radiance }
