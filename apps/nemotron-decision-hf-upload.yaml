@@ -1,0 +1,201 @@
+# Publish our Nemotron 3.5 Decision 8B GGUFs to https://huggingface.co/dbirks/NVIDIA-Nemotron-3.5-Decision-8B-GGUF
+# (user 2026-12-15). Created PRIVATE; the user reviews it before it goes public. Files come from the build PVC
+# (apps/nemotron-decision-models.yaml) through symlinks in /build/hf-stage, so /build/out is never changed.
+# The file table in the card is generated from the real files. Token: hf-write-token; refuses any account but dbirks.
+# upload_folder, not upload_large_folder: the latter retries a "Private storage limit reached" refusal forever.
+# Retire to .yaml.hold once the repo is verified.
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: nemotron-decision-hf-card
+  namespace: default
+data:
+  README.md: |
+    ---
+    license: openmdw-1.1
+    base_model: nvidia/NVIDIA-Nemotron-3.5-Decision-8B-BF16
+    base_model_relation: quantized
+    library_name: gguf
+    pipeline_tag: text-classification
+    language:
+      - en
+      - multilingual
+    tags:
+      - gguf
+      - llama.cpp
+      - nemotron-3.5
+      - decision-model
+      - system-one
+      - classification
+    ---
+    # NVIDIA-Nemotron-3.5-Decision-8B GGUF
+
+    GGUF files of [nvidia/NVIDIA-Nemotron-3.5-Decision-8B-BF16](https://huggingface.co/nvidia/NVIDIA-Nemotron-3.5-Decision-8B-BF16)
+    for [llama.cpp](https://github.com/ggml-org/llama.cpp). This is an unofficial community conversion, not affiliated
+    with NVIDIA.
+
+    **This is a decision model, not a chat model.** Give it a `state` and typed questions, and it returns a probability
+    for each option. Use llama.cpp's `POST /v1/systemone` endpoint, not chat completions.
+
+    ## Files
+
+    @@FILES@@
+
+    `Q8_0` is the suggested starting point. It is the closest of the quants to BF16 by bits per weight. `SHA256SUMS` lists
+    the checksums.
+
+    ## Run
+
+    You need llama.cpp **b13263 or later**, the first build with support for this model.
+
+    ```bash
+    llama-server -hf dbirks/NVIDIA-Nemotron-3.5-Decision-8B-GGUF:Q8_0 \
+      -ngl 999 --ctx-size 16384 --parallel 1 --batch-size 16384 --ubatch-size 16384
+    ```
+
+    Attention is bidirectional, so the whole prompt must fit in one `--ubatch-size`. Raise it, with `--batch-size` and
+    `--ctx-size`, for longer inputs.
+
+    ```bash
+    curl http://127.0.0.1:8080/v1/systemone -H 'Content-Type: application/json' -d '{
+      "state": {"ticket": "The service is down."},
+      "questions": {
+        "team": {
+          "type": "choice",
+          "instructions": "Which team should handle this ticket?",
+          "criteria": {"billing": "Payments and invoices", "operations": "Service outages"}
+        },
+        "urgent": {"type": "noul", "instructions": "Does the ticket need urgent attention?"},
+        "severity": {
+          "type": "score",
+          "instructions": "How severe is the service impact?",
+          "criteria": ["Low impact", "Degraded service", "Service unavailable"]
+        }
+      }
+    }'
+    ```
+
+    Read `answers.team.choice`, `answers.urgent.noul` (the probability of yes) and `answers.severity.score` (the expected
+    level, counted from 0).
+
+    ## Quants compared with BF16
+
+    Not measured yet. These files have no quality numbers of their own, and NVIDIA's published scores are for its NVFP4
+    checkpoint, not for these GGUFs. Check a quant on your own decisions before you rely on it, especially the 4-bit and
+    5-bit files.
+
+    ## How these were made
+
+    1. Source: `nvidia/NVIDIA-Nemotron-3.5-Decision-8B-BF16` at revision `@@REV@@`.
+    2. Converted to BF16 GGUF with `convert_hf_to_gguf.py --outtype bf16` from llama.cpp b13326.
+    3. Quantized from that file with `llama-quantize` from the same build, using the default tensor types.
+       **No importance matrix** was used.
+
+    ## Credits and license
+
+    - Model: NVIDIA, under the [OpenMDW License Agreement 1.1](LICENSE).
+    - NVIDIA built it from [Nemotron-Labs-Diffusion-8B](https://huggingface.co/nvidia/Nemotron-Labs-Diffusion-8B), which
+      traces back to [Ministral-3-8B-Instruct-2512](https://huggingface.co/mistralai/Ministral-3-8B-Instruct-2512-BF16)
+      by Mistral AI. [NOTICE](NOTICE) has the upstream notices.
+    - Conversion, quantization and the decision endpoint: [llama.cpp](https://github.com/ggml-org/llama.cpp).
+
+    `LICENSE` and `NOTICE` are unmodified copies from the source repository. See the
+    [original model card](https://huggingface.co/nvidia/NVIDIA-Nemotron-3.5-Decision-8B-BF16) for intended use,
+    limitations and evaluation details.
+---
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: nemotron-decision-hf-upload
+  namespace: default
+spec:
+  backoffLimit: 3
+  ttlSecondsAfterFinished: 604800
+  template:
+    metadata:
+      labels: { app: nemotron-decision-hf-upload }
+    spec:
+      restartPolicy: Never
+      enableServiceLinks: false
+      automountServiceAccountToken: false
+      nodeSelector: { kubernetes.io/hostname: talos-210-73x }
+      containers:
+        - name: upload
+          image: python:3.12-slim
+          command: ["/bin/bash", "-c"]
+          args:
+            - |
+              set -euo pipefail
+              pip install --no-cache-dir -q "huggingface_hub[hf_xet]==0.35.3"
+              export HF_HUB_DISABLE_TELEMETRY=1 HF_XET_HIGH_PERFORMANCE=1
+              exec python3 - <<'PY'
+              import os, re, shutil, time
+              from huggingface_hub import HfApi
+              OUT, SRC, S = "/build/out", "/build/src", "/build/hf-stage"
+              BASE = "NVIDIA-Nemotron-3.5-Decision-8B"
+              repo = f"dbirks/{BASE}-GGUF"
+              api = HfApi()
+              who = api.whoami()["name"]
+              assert who == "dbirks", f"token belongs to {who}, refusing to upload"
+
+              # (local file, checksum file, type, note)
+              files = [("nemotron-3.5-decision-8b-bf16.gguf", "SHA256SUM", "BF16", "Not quantized")] + [
+                  (f"nemotron-3.5-decision-8b-{t}.gguf", f"nemotron-3.5-decision-8b-{t}.gguf.sha256", t, n)
+                  for t, n in [("Q8_0", "8-bit, suggested default"), ("Q6_K", "6-bit"), ("Q5_K_M", "5-bit"), ("Q4_K_M", "4-bit, smallest")]]
+              def sha(p):     # the .sha256 file exists, empty, while sha256sum still runs
+                  try: m = re.match(r"([0-9a-f]{64})\b", open(p).read())
+                  except FileNotFoundError: return None
+                  return m and m.group(1)
+              while missing := [t for f, c, t, _ in files if not (os.path.exists(f"{OUT}/{f}") and sha(f"{OUT}/{c}"))]:
+                  print("waiting for", missing, flush=True); time.sleep(30)
+
+              shutil.rmtree(S, ignore_errors=True); os.makedirs(S)
+              want, rows = {}, ["| File | Type | Size | Notes |", "|---|---|---:|---|"]
+              for f, c, t, note in files:
+                  name = f"{BASE}-{t}.gguf"
+                  os.symlink(f"{OUT}/{f}", f"{S}/{name}")
+                  want[name] = (sha(f"{OUT}/{c}"), os.path.getsize(f"{OUT}/{f}"))
+                  rows.append(f"| `{name}` | {t} | {want[name][1] / 1e9:.2f} GB | {note} |")
+              for f in ("LICENSE", "NOTICE"):
+                  shutil.copyfile(f"{SRC}/{f}", f"{S}/{f}")
+              with open(f"{S}/SHA256SUMS", "w") as o:
+                  o.writelines(f"{h}  {n}\n" for n, (h, _) in want.items())
+              card = open("/card/README.md").read()
+              card = card.replace("@@FILES@@", "\n".join(rows)).replace("@@REV@@", open(f"{OUT}/REVISION").read().strip())
+              assert "@@" not in card
+              open(f"{S}/README.md", "w").write(card)
+              print(card[:2600], flush=True)
+
+              api.create_repo(repo, repo_type="model", private=True, exist_ok=True)
+              assert api.model_info(repo).private, "repo is not private; refusing to upload"
+              api.upload_folder(repo_id=repo, repo_type="model", folder_path=S, commit_message="Add GGUF files and model card")
+
+              info = api.model_info(repo, files_metadata=True)
+              hub = {s.rfilename: s for s in info.siblings}
+              bad = 0
+              for n, (h, size) in want.items():
+                  s = hub.get(n)
+                  ok = bool(s and s.lfs and s.lfs.sha256 == h and s.size == size)
+                  bad += not ok
+                  print("OK  " if ok else "BAD ", n, size, h, "hub:", s and s.lfs and s.lfs.sha256)
+              assert not bad and {"README.md", "LICENSE", "NOTICE", "SHA256SUMS"} <= set(hub)
+              print(f"UPLOADED https://huggingface.co/{repo} @ {info.sha} private={info.private}")
+              for s in info.siblings: print(" ", s.rfilename, s.size)
+              PY
+          env:
+            - { name: HOME, value: /tmp }
+            - { name: PYTHONUNBUFFERED, value: "1" }
+            - name: HF_TOKEN
+              valueFrom: { secretKeyRef: { name: hf-write-token, key: HF_TOKEN } }
+          resources:
+            requests: { cpu: 500m, memory: 256Mi }
+            limits:   { cpu: "4", memory: 6Gi }
+          volumeMounts:
+            - { name: build, mountPath: /build }
+            - { name: card, mountPath: /card, readOnly: true }
+      volumes:
+        - name: build
+          persistentVolumeClaim: { claimName: nemotron-decision-build-hdd }
+        - name: card
+          configMap: { name: nemotron-decision-hf-card }
