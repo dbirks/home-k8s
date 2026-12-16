@@ -1,0 +1,98 @@
+# Qwen4-35B-A3B for Radiance on one bigly R9700 (apps/qwen4-35b-radiance.yaml, #181): weights PVC + download Job.
+#   /models/qwen4-35b-a3b-iq4r-s-v4-df2-1215.rad
+#    StillDeadcode/qwen4-35b-a3b-iqr-v4 @ 55a158458c48806f745b01dc5112ec418991bf88 (2026-12-15)
+#    rung IQ4R-S v4 + DFlash2: 42,569,121,792 bytes, sha256 982bc050...c6263f (HF tree API lfs.oid + size)
+# Self-contained: E4M3 n-gram (PLE) table 19.07 GiB, BF16 vision tower, DFlash2 drafter, tokenizer/template. Apache-2.0.
+# Needs Radiance >= 2.6.0.
+# Rung (user 2026-12-15): IQ4R-S (top-1 94.81% vs BF16, publisher's number) over IQ3R-S (93.32%). Room came from deleting
+# the parked Qwen3.8-27B weights; 151 GB was free before the download.
+# Disk: bigly evicts pods below 15% free (74.6 GB). The Job refuses to start if it would leave < 85 GB.
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: qwen4-35b-radiance-models
+  namespace: default
+spec:
+  accessModes: ["ReadWriteOnce"]
+  storageClassName: local-path
+  resources:
+    requests:
+      storage: 50Gi
+---
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: qwen4-35b-radiance-models-download
+  namespace: default
+spec:
+  ttlSecondsAfterFinished: 3600
+  backoffLimit: 3
+  template:
+    spec:
+      restartPolicy: OnFailure
+      enableServiceLinks: false
+      automountServiceAccountToken: false
+      nodeSelector: { kubernetes.io/hostname: bigly, home-k8s/vendor: amd }
+      tolerations:
+        - { key: dedicated, operator: Equal, value: amd, effect: NoSchedule }
+      containers:
+        - name: dl
+          # python:3.12-slim, pinned by tag digest (multi-arch index sha256:5b5fe805... from hub.docker.com/v2/.../tags/3.12-slim)
+          image: docker.io/library/python:3.12-slim@sha256:5b5fe805d367f8f5a359ded6ab2652b7f9a206453ee6ee789c0045ba6ec15016
+          command: ["/bin/bash", "-lc"]
+          args:
+            - |
+              set -euo pipefail
+              REV=55a158458c48806f745b01dc5112ec418991bf88
+              F=qwen4-35b-a3b-iq4r-s-v4-df2-1215.rad
+              SHA=982bc05010d95286ca61a4fb1924131fbee5ea9f83c4a48cd21340e941c6263f
+              SIZE=42569121792
+              MARK=/models/.verified-$F-$REV
+              if [ -f "$MARK" ]; then echo "already verified"; ls -l /models; exit 0; fi
+              # Free-space guard FIRST (before pip/download): refuse if the download + engine image + staging would
+              # leave < 85,000,000,000 B free on the /models filesystem (same /var as kubelet counts).
+              # The constants below are the SAME rung as F; change all four together when switching rung.
+              python3 - <<'PY'
+              import os, sys
+              SIZE = 42569121792            # container file, bytes
+              IMAGE_RESERVE = 2_000_000_000 # radiance 2.9.0 (compressed 0.434 GB measured + unpacked ~1.1-1.3 GB est) + python slim
+              STAGING = 100_000_000         # sidecars + .incomplete/.staging headroom (one copy of SIZE is the file itself)
+              FLOOR = 85_000_000_000        # brief floor: >= 85 GB free (kubelet evicts at 15% = 74.6 GB)
+              st = os.statvfs("/models")
+              avail = st.f_bavail * st.f_frsize
+              after = avail - SIZE - IMAGE_RESERVE - STAGING
+              print(f"/models avail={avail} B  - file={SIZE}  - image_reserve={IMAGE_RESERVE}  - staging={STAGING}  = {after} B  floor={FLOOR} B", flush=True)
+              if after < FLOOR:
+                  print(f"REFUSING: download would leave {after} B ({after/1e9:.2f} GB) < 85 GB. Free space first (parked inkling2-mini 16 GB, minicpm5 34 GB).", flush=True)
+                  sys.exit(1)
+              PY
+              pip install -q -U "huggingface_hub[cli]"
+              rm -rf /models/.staging && mkdir -p /models/.staging
+              # the .rad plus the README and recipe sidecars (provenance); only the .rad is size+sha verified
+              hf download StillDeadcode/qwen4-35b-a3b-iqr-v4 "$F" README.md recipes/qwen4-35b-a3b-iq4r-s-v4-df2.recipe \
+                --revision "$REV" --local-dir /models/.staging
+              got=$(stat -c %s "/models/.staging/$F")
+              [ "$got" = "$SIZE" ] || { echo "size mismatch: $got != $SIZE"; exit 1; }
+              echo "$SHA  /models/.staging/$F" | sha256sum --check
+              mv "/models/.staging/$F" "/models/$F"
+              # provenance sidecars are best effort; the weights above are not
+              cp -f /models/.staging/README.md /models/README-qwen4-35b-a3b-iq4r-s.md 2>/dev/null || true
+              cp -f "/models/.staging/recipes/qwen4-35b-a3b-iq4r-s-v4-df2.recipe" "/models/qwen4-35b-a3b-iq4r-s-v4-df2.recipe" 2>/dev/null || true
+              rm -rf /models/.staging
+              touch "$MARK" && ls -l /models && df -h /models
+          env:
+            - { name: HF_HUB_DISABLE_TELEMETRY, value: "1" }
+            - { name: HF_HUB_ENABLE_HF_TRANSFER, value: "0" }
+            # authenticated rate limits + parallel xet (same fix as qwen-image; unauthenticated was ~8 MB/s here)
+            - { name: HF_XET_HIGH_PERFORMANCE, value: "1" }
+            - name: HF_TOKEN                                       # read-only token, secret apps/hf-token.enc.yaml
+              valueFrom: { secretKeyRef: { name: hf-token, key: HF_TOKEN } }
+          resources:
+            requests: { cpu: "500m", memory: 1Gi }
+            limits: { cpu: "2", memory: 4Gi }
+          volumeMounts:
+            - { name: models, mountPath: /models }
+      volumes:
+        - name: models
+          persistentVolumeClaim: { claimName: qwen4-35b-radiance-models }
