@@ -1,0 +1,39 @@
+# Make https://huggingface.co/dbirks/NVIDIA-Nemotron-3.5-Decision-8B-GGUF public (user OK 2026-12-15). The upload Job is
+# held (apps/nemotron-decision-hf-upload.yaml.hold). One-shot; retire to .yaml.hold when done.
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: nemotron-decision-hf-make-public
+  namespace: default
+spec:
+  backoffLimit: 3
+  ttlSecondsAfterFinished: 604800
+  template:
+    spec:
+      restartPolicy: Never
+      enableServiceLinks: false
+      automountServiceAccountToken: false
+      nodeSelector: { kubernetes.io/hostname: talos-210-73x }
+      containers:
+        - name: publish
+          image: python:3.12-slim
+          command: ["/bin/bash", "-c"]
+          args:
+            - |
+              set -euo pipefail
+              pip install --no-cache-dir -q "huggingface_hub==0.35.3"
+              python3 - <<'PY'
+              from huggingface_hub import HfApi
+              api = HfApi()
+              assert api.whoami()["name"] == "dbirks"
+              repo = "dbirks/NVIDIA-Nemotron-3.5-Decision-8B-GGUF"
+              api.update_repo_settings(repo_id=repo, private=False)
+              assert not api.model_info(repo).private
+              print(f"PUBLIC https://huggingface.co/{repo}")
+              PY
+          env:
+            - { name: HOME, value: /tmp }
+            - { name: HF_HUB_DISABLE_TELEMETRY, value: "1" }
+            - name: HF_TOKEN
+              valueFrom: { secretKeyRef: { name: hf-write-token, key: HF_TOKEN } }
+          resources: { requests: { cpu: 100m, memory: 128Mi }, limits: { memory: 1Gi } }

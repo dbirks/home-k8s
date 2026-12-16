@@ -1,3 +1,5 @@
+# WEIGHTS DELETED 2026-12-15 (user): held so Flux prunes the PVC and frees 24 GB on bigly for Qwen4-35B. To bring the model back,
+# rename to .yaml (re-downloads 24 GB; check bigly keeps 75+ GB free), then follow apps/qwen38-27b-radiance.yaml.
 # Qwen3.8-27B IQ6R-V4 (.rad container for StillDeadcode Radiance) for apps/qwen38-27b-radiance.yaml, issue #175.
 # Staging only: no GPU is touched. Runs on bigly (2x Radeon AI PRO R9700), the only node that will read it.
 #
