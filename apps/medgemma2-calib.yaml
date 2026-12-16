@@ -216,6 +216,7 @@ data:
 # WHAT IT DOES
 #   1. init: rebuilds the eval kit's calibration corpus from public data and PROVES it by sha256
 #      (d6f42ab829d7a7ba9e0a5823e501b61061bed0f7e070d402af64310601f0f2e1), in JSONL form, on tmpfs.
+#   (medgemma2-bf16.rad was DELETED 2026-12-15 to free bigly disk; rebuild it from the pad before re-running this)
 #   2. serves the all-bf16 container /work/out/medgemma2-bf16.rad (55,810,732,032 bytes on disk,
 #      51.97 GiB of weight data, 8473 tensors - rad-info as printed by the finished
 #      medgemma2-convert-bf16 Job) at --tp 2, and runs the corpus through prefill once per layer

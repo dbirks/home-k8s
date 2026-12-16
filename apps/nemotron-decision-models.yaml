@@ -99,14 +99,14 @@ spec:
   ports:
     - { name: http, port: 8080, targetPort: http }
 ---
-# Copy to bigly: wait for the build server, fetch the GGUF, check sha256, mark verified.
+# Copy Q8_0 (9 GB) to bigly: wait for the quant, fetch it, check sha256, mark verified. bigly evicts pods when /var has
+# less than 15% (74.6 GB) free: the 17 GB BF16 copy did that on 2026-12-15 and took Qwen-Image down. Check space first.
 apiVersion: batch/v1
 kind: Job
 metadata:
-  name: nemotron-decision-fetch
+  name: nemotron-decision-fetch-q8
   namespace: default
 spec:
-  suspend: true   # 2026-12-15: 17 GB put bigly under its 15% (74.6 GB) disk eviction floor and evicted Qwen-Image; resume only after space is freed
   backoffLimit: 20
   ttlSecondsAfterFinished: 604800
   template:
@@ -131,12 +131,12 @@ spec:
             - |
               import hashlib, os, time, urllib.request
               base = "http://nemotron-decision-build.default.svc.cluster.local:8080/"
-              name = "nemotron-3.5-decision-8b-bf16.gguf"
+              name = "nemotron-3.5-decision-8b-Q8_0.gguf"
               if os.path.exists("/models/.verified"):
                   print("already verified"); raise SystemExit(0)
               while True:
                   try:
-                      sha = urllib.request.urlopen(base + "SHA256SUM", timeout=10).read().decode().split()[0]; break
+                      sha = urllib.request.urlopen(base + name + ".sha256", timeout=10).read().decode().split()[0]; break
                   except Exception as e:
                       print("waiting for build:", e, flush=True); time.sleep(30)
               rev = urllib.request.urlopen(base + "REVISION", timeout=10).read().decode().strip()
@@ -206,33 +206,31 @@ spec:
         - name: build
           persistentVolumeClaim: { claimName: nemotron-decision-build-hdd }
 ---
-# Remove the partial BF16 copy that triggered DiskPressure on bigly (2026-12-15). Only that one file. node-critical
-# because the kubelet rejects every other pod while the node is under DiskPressure.
+# Free 73 GB on bigly (user OK 2026-12-15): the MedGemma 2 all-BF16 container and the superseded Q4-rtn one. Rebuildable
+# from the padded checkpoint (apps/medgemma2-quant.yaml). Kept: pad, q4-i8t, q5-i8t, q6-i8t (the one MedGemma serves).
 apiVersion: batch/v1
 kind: Job
 metadata:
-  name: nemotron-decision-partial-cleanup
+  name: medgemma2-old-rad-cleanup
   namespace: default
 spec:
   backoffLimit: 4
   template:
     spec:
       restartPolicy: Never
-      priorityClassName: system-node-critical
       enableServiceLinks: false
       automountServiceAccountToken: false
       nodeSelector: { kubernetes.io/hostname: bigly }
       tolerations:
         - { key: dedicated, operator: Equal, value: amd, effect: NoSchedule }
-        - { key: node.kubernetes.io/disk-pressure, operator: Exists, effect: NoSchedule }
       securityContext: { runAsNonRoot: true, runAsUser: 1000, runAsGroup: 1000, seccompProfile: { type: RuntimeDefault } }
       containers:
         - name: rm
           image: busybox:1.37
-          command: ["sh", "-c", "rm -fv /models/nemotron-3.5-decision-8b-bf16.gguf.part; ls -la /models; df -h /models"]
+          command: ["sh", "-ec", "cd /work/out; ls -l medgemma2-q6-i8t.rad; rm -fv medgemma2-bf16.rad medgemma2-q4-rtn.rad; ls -la; df -h /work"]
           securityContext: { allowPrivilegeEscalation: false, capabilities: { drop: ["ALL"] }, readOnlyRootFilesystem: true }
           volumeMounts:
-            - { name: models, mountPath: /models }
+            - { name: work, mountPath: /work }
       volumes:
-        - name: models
-          persistentVolumeClaim: { claimName: nemotron-decision-models }
+        - name: work
+          persistentVolumeClaim: { claimName: medgemma2-workspace }
