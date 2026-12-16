@@ -42,7 +42,7 @@ data:
         tp: 1                      # the pod is given exactly one card; no P2P on bigly -> TP1 (qwen38-27b-radiance skill)
         placement: all_vram        # --placement takes all_vram | layer_offload | expert_tiered | auto (core/config.cpp @v2.9.0; GUIDE's "vram" row is stale); only the PLE table is off-card
         weights-disk-tier: false   # never true here: #1162 disk tier + prefill-span fault; all non-PLE weights are VRAM-resident
-        max-model-len: 1048576     # native 1,048,576 (Qwen README); Radiance sizes the pool from free VRAM and only admits requests whose KV fits
+        max-model-len: 786432      # NOT the native 1048576: the KV pool must hold one full-length sequence (1M = 11.46 GiB), which left all_vram 2.11 GiB short and refused startup (2026-12-15). 28.30 claimable - 18.95 weights = ~9.35 GiB = ~855K tokens
         max-num-seqs: 6            # = run I's C6 / Collective concurrency 6 (apps/qwen4-35b-vllm.yaml)
         max-num-batched-tokens: 2048 # guide: 2048-4096 typical for large models; leave default-ish, 4096 pairs with prefill-span (#1162)
         kv-cache-dtype: i8         # model card's serve block; docs/QSA: Qwen4 QSA GQA8 4-token pages support BF16 + int8 KV on RDNA4 (i6r/i4r later, not tested for this container)
