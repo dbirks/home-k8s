@@ -1,0 +1,112 @@
+# Nemotron 3.5 Decision 8B: BF16 vs our Q8_0/Q6_K/Q5_K_M/Q4_K_M on LocalLLaMA/typed-decisions (test split, 400 cases,
+# 2,000 decisions, pinned rev), same llama.cpp image and flags as apps/nemotron-decision.yaml, on its R9700 (that
+# Deployment must be at replicas 0: one whole card). BF16 runs twice = run-to-run noise floor. One GGUF on bigly's disk
+# at a time (17 GB peak). Raw answers go to the log of container `client` as `R|<run>|<case>|<ms>|<json>`; score offline.
+# Retire to .yaml.hold when done.
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: nemotron-decision-quant-ab
+  namespace: default
+data:
+  client.py: |
+    import hashlib, json, os, shutil, time, urllib.request
+    import pyarrow.parquet as pq
+    SRC = "http://nemotron-decision-build.default.svc.cluster.local:8080/"
+    DS = "https://huggingface.co/datasets/LocalLLaMA/typed-decisions/resolve/fab1839aa329dab5429c3084a62b3e96ba2b3113/all/test-00000-of-00001.parquet"
+    API = "http://127.0.0.1:8000"
+    RUNS = [("bf16", "bf16"), ("bf16-repeat", "bf16"), ("Q8_0", "Q8_0"), ("Q6_K", "Q6_K"), ("Q5_K_M", "Q5_K_M"), ("Q4_K_M", "Q4_K_M")]
+    def get(u): return urllib.request.urlopen(u, timeout=60)
+    def post(body):
+        r = urllib.request.Request(API + "/v1/systemone", json.dumps(body).encode(), {"Content-Type": "application/json"})
+        return json.load(urllib.request.urlopen(r, timeout=120))
+    def rm(p):
+        if os.path.exists(p): os.remove(p)
+    try:
+        with open("/tmp/t.parquet", "wb") as f: f.write(get(DS).read())
+        rows = pq.read_table("/tmp/t.parquet").to_pylist()
+        print("cases", len(rows), flush=True)
+        have = None
+        for run, q in RUNS:
+            if q != have:
+                rm("/w/m.gguf")
+                name = f"nemotron-3.5-decision-8b-{q}.gguf"
+                sha = get(SRC + ("SHA256SUM" if q == "bf16" else name + ".sha256")).read().decode().split()[0]
+                h = hashlib.sha256()
+                with get(SRC + name) as r, open("/w/m.gguf", "wb") as f:
+                    while b := r.read(1 << 24): f.write(b); h.update(b)
+                assert h.hexdigest() == sha, name
+                have = q
+                print("verified", name, sha, "free GB", round(shutil.disk_usage("/w").free / 1e9, 1), flush=True)
+            rm("/w/stop"); rm("/w/stopped"); open("/w/go", "w").close()
+            for _ in range(300):
+                try:
+                    if get(API + "/health").status == 200: break
+                except Exception: pass
+                time.sleep(2)
+            else: raise SystemExit("server did not start")
+            for w in rows[:5]: post({"model": "m", "state": json.loads(w["state"]), "questions": json.loads(w["questions"])})
+            for w in rows:
+                t = time.perf_counter()
+                o = post({"model": "m", "state": json.loads(w["state"]), "questions": json.loads(w["questions"])})
+                ms = (time.perf_counter() - t) * 1000
+                print(f"R|{run}|{w['id']}|{ms:.1f}|" + json.dumps(o["answers"], separators=(",", ":")), flush=True)
+            open("/w/stop", "w").close()
+            while not os.path.exists("/w/stopped"): time.sleep(1)
+        print("ALL DONE", flush=True)
+    finally:
+        rm("/w/m.gguf"); open("/w/exit", "w").close(); open("/w/stop", "w").close()
+  server.sh: |
+    while [ ! -f /w/exit ]; do
+      if [ -f /w/go ]; then
+        rm -f /w/go
+        /app/llama-server --model /w/m.gguf --host 127.0.0.1 --port 8000 -ngl 999 -fa on --ctx-size 65536 --parallel 4 \
+          --batch-size 16384 --ubatch-size 16384 --load-mode dio --cache-ram 0 --threads 2 --no-webui >/tmp/s.log 2>&1 &
+        p=$!
+        while [ ! -f /w/stop ] && kill -0 $p 2>/dev/null; do sleep 1; done
+        kill $p 2>/dev/null; wait $p; tail -n 15 /tmp/s.log; touch /w/stopped
+      fi
+      sleep 1
+    done
+---
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: nemotron-decision-quant-ab
+  namespace: default
+spec:
+  backoffLimit: 0
+  activeDeadlineSeconds: 7200
+  template:
+    spec:
+      restartPolicy: Never
+      schedulerName: hami-scheduler
+      enableServiceLinks: false
+      automountServiceAccountToken: false
+      nodeSelector: { kubernetes.io/hostname: bigly, home-k8s/vendor: amd }
+      tolerations:
+        - { key: dedicated, operator: Equal, value: amd, effect: NoSchedule }
+      securityContext: { runAsNonRoot: true, runAsUser: 1000, runAsGroup: 1000, fsGroup: 1000, seccompProfile: { type: RuntimeDefault } }
+      containers:
+        - name: server
+          image: ghcr.io/ggml-org/llama.cpp:server-rocm-b13326@sha256:630232403d546bd1110463fa173882d9922cc20c1bc9170b943d8ea86c35b778
+          command: ["/bin/sh", "/s/server.sh"]
+          securityContext: { allowPrivilegeEscalation: false, capabilities: { drop: ["ALL"] } }
+          env: [{ name: HOME, value: /tmp }]
+          resources:
+            requests: { amd.com/gpu: "1", cpu: "1", memory: 2Gi }
+            limits: { amd.com/gpu: "1", cpu: "2", memory: 6Gi }
+          volumeMounts: [{ name: w, mountPath: /w }, { name: s, mountPath: /s }, { name: tmp, mountPath: /tmp }]
+        - name: client
+          image: python:3.12-slim
+          command: ["/bin/sh", "-c", "pip install -q --no-cache-dir --target /tmp/py pyarrow==25.0.0 || pip install -q --no-cache-dir --target /tmp/py pyarrow; PYTHONPATH=/tmp/py python3 /s/client.py || { touch /w/exit /w/stop; exit 1; }"]
+          securityContext: { allowPrivilegeEscalation: false, capabilities: { drop: ["ALL"] } }
+          env: [{ name: HOME, value: /tmp }]
+          resources: { requests: { cpu: 200m, memory: 256Mi }, limits: { memory: 1Gi } }
+          volumeMounts: [{ name: w, mountPath: /w }, { name: s, mountPath: /s }, { name: tmp2, mountPath: /tmp }]
+      volumes:
+        - { name: w, emptyDir: { sizeLimit: 20Gi } }
+        - { name: tmp, emptyDir: { sizeLimit: 1Gi } }
+        - { name: tmp2, emptyDir: { sizeLimit: 1Gi } }
+        - { name: s, configMap: { name: nemotron-decision-quant-ab } }

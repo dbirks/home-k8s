@@ -17,7 +17,7 @@ metadata:
   namespace: default
   labels: { app.kubernetes.io/name: nemotron-decision }
 spec:
-  replicas: 1
+  replicas: 0   # 2026-12-15: card lent to the quant A/B (apps/nemotron-decision-quant-ab.yaml); restore = 1
   strategy: { type: Recreate }
   selector:
     matchLabels: { app.kubernetes.io/name: nemotron-decision }
