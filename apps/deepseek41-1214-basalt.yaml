@@ -62,7 +62,9 @@ spec:
             - { name: pack, mountPath: /models, readOnly: true }
       containers:
         - name: main
-          image: ghcr.io/dbirks/basalt:v0.7.3@sha256:2825db31708a4652e160cea0df5f5103998e22c0ab2bf113b2a56b705fb32b4c
+          # 2026-12-18: Basalt v0.9.0 (DeepSeek-V4.1-Flash decode, shared-expert and prefill kernels; pack format still v2, no reconvert).
+          # ROLLBACK = ghcr.io/dbirks/basalt:v0.7.3@sha256:2825db31708a4652e160cea0df5f5103998e22c0ab2bf113b2a56b705fb32b4c
+          image: ghcr.io/dbirks/basalt:v0.9.0@sha256:7bab35c18ab5cb0f823e1d94c2d2199d489d521cd8f3031f1f5cdc4ec3fa4555
           args:
             - "/models/DeepSeek-V4.1-Flash-1214-GSQ-RCO-IQ2_XXS.basalt"
             - "--alias"
