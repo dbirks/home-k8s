@@ -1,0 +1,128 @@
+# NemoChonk Nano 95B-A7B Preview (= Mistral 5 Nano Preview, mistralai/NemoChonk-Nano-95B-A7B-Preview; Mistral 5 Ecosystem
+# Open-Weight License) on Basalt v0.9.0 on the RTX PRO 6000 (talos-210-73x), issue 194. 95.2B total / ~6.7B active MoE
+# (512 experts top-10 + shared), DeltaProduct linear attention + 8 sparse attention layers, MTP drafter, vision, 1M context.
+# Pack: apps/nemochonk-nano-basalt-pack.yaml (official jesdga/Mistral-5-Nano-Basalt, 55.15 GiB, MXFP4 experts as released).
+# Collective model id: nemochonk-nano (user's choice of name, 2026-12-18).
+# Takes the WHOLE card: it and apps/deepseek41-1214-basalt.yaml are never both at replicas 1 (flip them in one commit).
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: nemochonk-nano-basalt
+  namespace: default
+spec:
+  selector:
+    app.kubernetes.io/name: nemochonk-nano-basalt
+  ports:
+    - { name: http, port: 8000, targetPort: 8000 }
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: nemochonk-nano-basalt
+  namespace: default
+  labels:
+    app.kubernetes.io/name: nemochonk-nano-basalt
+spec:
+  replicas: 0                     # SWAP with apps/deepseek41-1214-basalt.yaml in one commit (one RTX PRO 6000)
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: nemochonk-nano-basalt
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: nemochonk-nano-basalt
+    spec:
+      runtimeClassName: nvidia
+      enableServiceLinks: false
+      automountServiceAccountToken: false
+      nodeSelector: { kubernetes.io/hostname: talos-210-73x }
+      terminationGracePeriodSeconds: 60
+      initContainers:
+        - name: wait-pack
+          image: python:3.12-slim
+          command: ["sh", "-c", "until [ -f /models/.verified ]; do echo waiting for pack; sleep 15; done"]
+          resources:
+            requests: { cpu: 10m, memory: 16Mi }
+            limits: { memory: 64Mi }
+          volumeMounts:
+            - { name: pack, mountPath: /models, readOnly: true }
+      containers:
+        - name: main
+          # 2026-12-18: Basalt v0.9.0 (DeepSeek-V4.1-Flash decode, shared-expert and prefill kernels; pack format still v2, no reconvert).
+          # ROLLBACK = ghcr.io/dbirks/basalt:v0.7.3@sha256:2825db31708a4652e160cea0df5f5103998e22c0ab2bf113b2a56b705fb32b4c
+          image: ghcr.io/dbirks/basalt:v0.9.0@sha256:7bab35c18ab5cb0f823e1d94c2d2199d489d521cd8f3031f1f5cdc4ec3fa4555
+          args:
+            - "/models/Mistral-5-Nano-Preview-MXFP4.basalt"
+            - "--alias"
+            - "nemochonk-nano"
+            - "--host"
+            - "0.0.0.0"
+            - "--port"
+            - "8000"
+            - "--allowed-host"
+            - "nemochonk-nano-basalt.default.svc.cluster.local"
+            - "--allowed-host"
+            - "nemochonk-nano-basalt"
+            - "--allowed-host"
+            - "127.0.0.1"
+            - "--allowed-host"
+            - "localhost"
+            - "--gpu"
+            - "0"
+            # Up to 64 per the pack card; 16 to start (Collective prod 14 + dev 2), raise after the sweep.
+            - "--max-running"
+            - "16"
+            - "--kv"
+            - "fp8"                        # docs/models/mistral5.md default; 1M positions = 6.4 GiB of pool
+            - "--max-context"
+            - "1048576"                    # the model's training length; Basalt refuses more
+            - "--vision"
+            - "dynamic"                    # the only image mode for mistral5 (encoder 3.1 GiB staged in page-locked RAM)
+            - "--ram-reserve-mib"
+            - "4096"
+            - "--vram-reserve-mib"
+            - "1024"                       # default 512; DeepSeek's 1M-prompt OOM lesson, a little headroom for graphs
+            - "--stall-seconds"
+            - "300"
+            # --spec left at the default 4 (MTP drafter: anchor + 3 drafts)
+          env:
+            - { name: NVIDIA_VISIBLE_DEVICES, value: "all" }
+            - { name: CUDA_DISABLE_CONTROL, value: "true" }
+          ports:
+            - containerPort: 8000
+          startupProbe:
+            httpGet: { path: /health, port: 8000 }
+            periodSeconds: 10
+            timeoutSeconds: 5
+            failureThreshold: 120          # 20 min: 55 GiB pack read from NVMe + expert copies on a cold start
+          livenessProbe:
+            httpGet: { path: /health, port: 8000 }
+            periodSeconds: 20
+            timeoutSeconds: 10
+            failureThreshold: 6
+          readinessProbe:
+            httpGet: { path: /health, port: 8000 }
+            periodSeconds: 10
+            timeoutSeconds: 5
+          resources:
+            # mistral5 keeps EVERY routed expert's home in page-locked RAM (47.7 GiB) and copies as many as fit to the card,
+            # plus the embedding and the 3.1 GiB vision weights in RAM: ~55 GiB of host memory. Node has ~94 GiB;
+            # DeepSeek's 74Gi limit is released in the same commit.
+            requests: { cpu: "8", memory: 56Gi }
+            limits: { cpu: "24", memory: 68Gi, nvidia.com/gpu: 1, nvidia.com/gpumem: 97800 }
+          volumeMounts:
+            - { name: pack, mountPath: /models, readOnly: true }
+            - { name: home, mountPath: /data }
+            - { name: dshm, mountPath: /dev/shm }
+      volumes:
+        - name: pack
+          persistentVolumeClaim:
+            claimName: nemochonk-nano-basalt-pack
+            readOnly: true
+        - name: home
+          emptyDir: { sizeLimit: 4Gi }
+        - name: dshm
+          emptyDir: { medium: Memory, sizeLimit: 2Gi }
