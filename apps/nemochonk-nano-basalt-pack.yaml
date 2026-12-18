@@ -33,32 +33,84 @@ spec:
       nodeSelector: { kubernetes.io/hostname: talos-210-73x }
       containers:
         - name: download
-          # curl, not hf: xet was OOMKilled twice at ~43/59 GB (3Gi, then 8Gi) and its "resume" restarts
-          # from 0; hf's plain-HTTP path leaked ~200 MB/min of anon memory. curl -C - resumes for real.
-          image: curlimages/curl:8.24.0@sha256:7e4453d5b75226300a567e6b7b865d8c0da503d1550bbf5cd57849d69c8d9d4c
-          securityContext: { runAsUser: 0 }   # the earlier partial under .cache is root-owned
-          command: ["/bin/sh", "-c"]
+          # Not hf: xet was OOMKilled twice at ~43/59 GB (3Gi, then 8Gi) and its "resume" restarts from 0;
+          # hf's plain-HTTP path refuses files this large. Single-stream curl ran at ~6 MB/s, so this is an
+          # 8-way ranged download with pwrite into one sparse file (no 2x disk) and per-chunk progress in
+          # a JSON sidecar, so a restart keeps every byte. sha256 verifies the result.
+          image: python:3.12-slim
+          command: ["/bin/bash", "-c"]
           args:
             - |
-              set -eu
+              set -euo pipefail
               cd /pack
               if [ -f .verified ]; then echo "already verified"; ls -l; exit 0; fi
-              REV=dfade8767dcf25d6c7114fe32c19e442d7b7beac
-              F=Mistral-5-Nano-Preview-MXFP4.basalt
-              SIZE=59214119810
-              URL="https://huggingface.co/jesdga/Mistral-5-Nano-Basalt/resolve/$REV/$F"
-              # keep the bytes hf's plain-HTTP download already wrote (a sequential prefix; sha256 checks it)
-              for p in .cache/huggingface/download/*.incomplete; do
-                if [ -s "$p" ] && [ ! -f "$F.part" ]; then mv "$p" "$F.part"; fi
-              done
-              rm -f .http-mode
-              while [ "$(stat -c %s "$F.part" 2>/dev/null || echo 0)" -lt "$SIZE" ]; do
-                curl -fsSL --retry 20 --retry-all-errors --retry-delay 10 --speed-limit 100000 --speed-time 120 \
-                  -C - -o "$F.part" "$URL" || { echo "curl failed, retrying"; sleep 10; }
-              done
+              export REV=dfade8767dcf25d6c7114fe32c19e442d7b7beac
+              export F=Mistral-5-Nano-Preview-MXFP4.basalt
+              export SIZE=59214119810
+              export URL="https://huggingface.co/jesdga/Mistral-5-Nano-Basalt/resolve/$REV/$F"
+              python3 -u - <<'PY'
+              import json, os, threading, time, urllib.request
+              URL, F, SIZE, N = os.environ["URL"], os.environ["F"], int(os.environ["SIZE"]), 8
+              part, prog = F + ".part", F + ".prog.json"
+              if not os.path.exists(part):
+                  open(part, "wb").close()
+              if os.path.exists(prog):
+                  chunks = json.load(open(prog))
+              else:
+                  # the earlier single-stream curl wrote a sequential prefix: it belongs to chunk 0
+                  cur = os.path.getsize(part)
+                  b = [SIZE * i // N >> 20 << 20 for i in range(N)] + [SIZE]
+                  chunks = [[b[i], b[i], b[i + 1]] for i in range(N)]
+                  chunks[0][1] = min(cur, b[1])
+              if os.path.getsize(part) < SIZE:
+                  os.truncate(part, SIZE)
+              fd = os.open(part, os.O_WRONLY)
+              lock = threading.Lock()
+              def save():
+                  os.fsync(fd)
+                  with open(prog + ".tmp", "w") as f:
+                      json.dump(chunks, f)
+                  os.replace(prog + ".tmp", prog)
+              with lock:
+                  save()
+              def worker(c):
+                  while c[1] < c[2]:
+                      try:
+                          req = urllib.request.Request(URL, headers={"Range": f"bytes={c[1]}-{c[2] - 1}"})
+                          with urllib.request.urlopen(req, timeout=60) as r:
+                              if r.status != 206:
+                                  raise RuntimeError(f"HTTP {r.status}, wanted 206")
+                              since = 0
+                              while c[1] < c[2]:
+                                  buf = r.read(1 << 20)
+                                  if not buf:
+                                      break
+                                  os.pwrite(fd, buf, c[1])
+                                  with lock:
+                                      c[1] += len(buf)
+                                  since += len(buf)
+                                  if since >= 256 << 20:
+                                      with lock:
+                                          save()
+                                      since = 0
+                      except Exception as e:
+                          print("chunk", c[0], "retry after", repr(e), flush=True)
+                          time.sleep(5)
+              ts = [threading.Thread(target=worker, args=(c,)) for c in chunks]
+              for t in ts:
+                  t.start()
+              t0, d0 = time.time(), sum(c[1] - c[0] for c in chunks)
+              while any(t.is_alive() for t in ts):
+                  time.sleep(30)
+                  d = sum(c[1] - c[0] for c in chunks)
+                  print(f"{d / 1e9:.2f}/{SIZE / 1e9:.2f} GB  {(d - d0) / (time.time() - t0) / 1e6:.1f} MB/s", flush=True)
+              with lock:
+                  save()
+              assert all(c[1] == c[2] for c in chunks), chunks
+              PY
               echo "a4112e8130f4ac34979a4e3b41ef93327786e5cb85a8ccc64d8a25a653fcc200  $F.part" | sha256sum -c -
               mv "$F.part" "$F"
-              rm -rf /pack/.cache
+              rm -rf /pack/.cache "$F.prog.json"
               touch .verified && echo verified && ls -l
           env:
             - { name: HOME, value: /tmp }
