@@ -1,4 +1,7 @@
 # Talos laptop + Thunderbolt eGPU (RTX 5090) worker, v1.13.12 to match the cluster.
+# 2026-12-18: NVIDIA production branch (595.91.07 = CUDA 13.2, for Muse Glimmer muse-inference) instead of lts 580.178.04.
+# Previous schematic (lts 580): 3db1175d83c7769336f0461dfd4158894164ea3e07cffa72c90dc56495bbc506 (rollback: talosctl rollback,
+# or upgrade --image factory.talos.dev/metal-installer/<that id>:v1.13.12).
 customization:
   extraKernelArgs:
     # eGPU stability baseline from the working RTX 5080/TB5 Linux report (NVIDIA forum 366919):
@@ -10,8 +13,8 @@ customization:
   systemExtensions:
     officialExtensions:
       - siderolabs/thunderbolt
-      - siderolabs/nvidia-open-gpu-kernel-modules-lts
-      - siderolabs/nvidia-container-toolkit-lts
+      - siderolabs/nvidia-open-gpu-kernel-modules-production
+      - siderolabs/nvidia-container-toolkit-production
       - siderolabs/intel-ucode
       - siderolabs/amd-ucode
       - siderolabs/i915
