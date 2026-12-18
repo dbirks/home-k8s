@@ -43,15 +43,17 @@ spec:
               REV=dfade8767dcf25d6c7114fe32c19e442d7b7beac
               F=Mistral-5-Nano-Preview-MXFP4.basalt
               pip install --no-cache-dir -q "huggingface_hub[hf_xet]==0.35.3"
-              hf download jesdga/Mistral-5-Nano-Basalt "$F" --revision "$REV" --local-dir /pack
+              # xet was OOMKilled twice at ~43/59 GB (3Gi, then 8Gi) and its "resume" restarts from 0.
+              # Plain HTTP (no xet) resumes the .incomplete with a Range request. Drop the xet partial once.
+              if [ ! -f /pack/.http-mode ]; then rm -f /pack/.cache/huggingface/download/*.incomplete; touch /pack/.http-mode; fi
+              HF_HUB_DISABLE_XET=1 HF_HUB_DOWNLOAD_TIMEOUT=60 hf download jesdga/Mistral-5-Nano-Basalt "$F" --revision "$REV" --local-dir /pack
               echo "a4112e8130f4ac34979a4e3b41ef93327786e5cb85a8ccc64d8a25a653fcc200  $F" | sha256sum -c -
-              rm -rf /pack/.cache
+              rm -rf /pack/.cache /pack/.http-mode
               touch .verified && echo verified && ls -l
           env:
             - { name: HOME, value: /tmp }
           resources:
             requests: { cpu: 100m, memory: 16Mi }
-            # 3Gi with HF_XET_HIGH_PERFORMANCE=1 was OOMKilled at 44/59 GB (2026-12-18)
             limits: { memory: 8Gi }
           volumeMounts:
             - { name: pack, mountPath: /pack }
