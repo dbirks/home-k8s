@@ -43,7 +43,7 @@ spec:
               REV=dfade8767dcf25d6c7114fe32c19e442d7b7beac
               F=Mistral-5-Nano-Preview-MXFP4.basalt
               pip install --no-cache-dir -q "huggingface_hub[hf_xet]==0.35.3"
-              HF_XET_HIGH_PERFORMANCE=1 hf download jesdga/Mistral-5-Nano-Basalt "$F" --revision "$REV" --local-dir /pack
+              hf download jesdga/Mistral-5-Nano-Basalt "$F" --revision "$REV" --local-dir /pack
               echo "a4112e8130f4ac34979a4e3b41ef93327786e5cb85a8ccc64d8a25a653fcc200  $F" | sha256sum -c -
               rm -rf /pack/.cache
               touch .verified && echo verified && ls -l
@@ -51,7 +51,8 @@ spec:
             - { name: HOME, value: /tmp }
           resources:
             requests: { cpu: 100m, memory: 16Mi }
-            limits: { memory: 3Gi }
+            # 3Gi with HF_XET_HIGH_PERFORMANCE=1 was OOMKilled at 44/59 GB (2026-12-18)
+            limits: { memory: 8Gi }
           volumeMounts:
             - { name: pack, mountPath: /pack }
       volumes:
