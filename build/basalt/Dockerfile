@@ -27,7 +27,9 @@ RUN curl -fsSL -o /tmp/basalt.tgz \
          && rm -rf /tmp/uv; \
        fi \
     && .venv/bin/python -c "import sys; sys.path.insert(0, '.'); import serve.server" \
-    && ldd /opt/basalt/bin/basalt | grep -q 'libcublas.so.13 => /' \
+    && { ldd /opt/basalt/bin/basalt | grep -q 'libcublas.so.13 => /' \
+         || ldconfig -p | grep -q 'libcublas.so.13 '; } \
+    # 0.9.0+ no longer links cuBLAS: it dlopens libcublas.so.13 / libcublasLt.so.13 via the system loader (docs/building.md)
     && echo "${BASALT_VERSION}" > /opt/basalt/VERSION
 # FFmpeg (video input only) is left out: no video requests here.
 
