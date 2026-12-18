@@ -30,7 +30,7 @@ metadata:
   namespace: default
   labels: { app.kubernetes.io/name: qwen4-35b-vllm }
 spec:
-  replicas: 1                                    # LIVE: RUN I (2026-12-10), run G is the rollback. Basalt trial 2026-12-11 parked (apps/qwen4-35b-basalt.yaml, qwen4-serving skill) Gizlang A/B 2026-12-09 lost on trust, deleted (qwen4-serving skill, #181)
+  replicas: 0                                    # PARKED 2026-12-18: the 5090 now runs Muse Glimmer 1.5 (apps/muse-glimmer.yaml). Qwen4 serves the Collective from the R9700 (apps/qwen4-35b-radiance.yaml). Was RUN I (2026-12-10); Collective backend already parked 12-15
   strategy: { type: Recreate }                   # one 5090; never surge a second copy
   selector:
     matchLabels: { app.kubernetes.io/name: qwen4-35b-vllm }
