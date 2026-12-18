@@ -17,10 +17,19 @@ RUN curl -fsSL -o /tmp/basalt.tgz \
     && tar xzf /tmp/basalt.tgz -C /opt \
     && mv "/opt/basalt-${BASALT_VERSION}-linux-x64" /opt/basalt \
     && rm -rf /tmp/basalt.tgz /opt/basalt/docs \
-    && python3 -m venv /opt/basalt/.venv \
-    && /opt/basalt/.venv/bin/pip install --no-cache-dir -r /opt/basalt/requirements.txt \
+    && cd /opt/basalt \
+    && if [ -f requirements.txt ]; then \
+         python3 -m venv .venv && .venv/bin/pip install --no-cache-dir -r requirements.txt; \
+       else \
+         # 0.9.0+: pyproject.toml + uv.lock, no requirements.txt; `uv sync --frozen` builds .venv where `basalt serve` looks
+         python3 -m venv /tmp/uv && /tmp/uv/bin/pip install --no-cache-dir uv==0.14.0 \
+         && UV_PYTHON_DOWNLOADS=never /tmp/uv/bin/uv sync --frozen --no-dev --python /usr/bin/python3 --no-cache \
+         && rm -rf /tmp/uv; \
+       fi \
+    && .venv/bin/python -c "import sys; sys.path.insert(0, '.'); import serve.server" \
     && ldd /opt/basalt/bin/basalt | grep -q 'libcublas.so.13 => /' \
     && echo "${BASALT_VERSION}" > /opt/basalt/VERSION
+# FFmpeg (video input only) is left out: no video requests here.
 
 ENV HOME=/data \
     PYTHONUNBUFFERED=1 \
