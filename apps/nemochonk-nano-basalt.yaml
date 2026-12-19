@@ -87,7 +87,8 @@ spec:
             - "1024"                       # default 512; DeepSeek's 1M-prompt OOM lesson, a little headroom for graphs
             - "--stall-seconds"
             - "300"
-            # --spec left at the default 4 (MTP drafter: anchor + 3 drafts)
+            - "--spec"
+            - "0"                          # VARIANT: verify window (MTP anchor + drafts, max 4)
           env:
             - { name: NVIDIA_VISIBLE_DEVICES, value: "all" }
             - { name: CUDA_DISABLE_CONTROL, value: "true" }
