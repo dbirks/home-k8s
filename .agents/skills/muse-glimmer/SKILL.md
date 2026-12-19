@@ -8,6 +8,8 @@ description: Run Meta Muse Glimmer 1.5 (30B dense, NVFP4 ExecuTorch export, DFla
 `apps/muse-glimmer.yaml` (+ PVC `apps/muse-glimmer-data.yaml`, 40Gi). The header of the manifest has the model facts.
 muse-inference = Meta's thin FastAPI server around ExecuTorch AOTI CUDA exports (a `.pte` program + a `.ptd` weight blob).
 Serves `glimmer_1_5` on `/v1/chat/completions`. Not in the Collective yet (bench it by port-forward).
+Live config (2026-12-19): muse-inference **0.1.0rc6** + Meta's **`cuda-int4-text-vision`** export (images work on CUDA),
+chosen by `MUSE_VARIANT` in both containers; `cuda-nvfp4-text` (text only) is the other case in the init script.
 
 ## Prerequisites (each one failed first)
 - **CUDA 13.2 driver**: the laptop runs NVIDIA production 595.91.07 (`talos/egpu-laptop-schematic.yaml`). The GTX 1070
@@ -34,7 +36,19 @@ Always smoke-test a chat, and with 4 concurrent requests, never just the readine
 
 Count errors after a test: `kubectl logs deploy/muse-glimmer -c main | grep -oE 'mailbox overflow|cannot allocate|Too Many Requests|restart required' | sort | uniq -c`
 
-## Measured (2026-12-19, context 131072, concurrency 4, 15 drafts)
+## Engine and export comparison (2026-12-19, same tests, 4 users x 131072 context)
+| Setup | coding C1 | coding C4 per req (aggregate) | 99K needle prefill | VRAM | images |
+|---|---|---|---|---|---|
+| muse-inference rc6, INT4 + vision (LIVE) | 451 | 188 (723) | 17 s | 30.5 GB | yes |
+| muse-inference rc5, NVFP4 text | 484 | 174 (622) | 14 s | ~28 GB | no |
+| llama.cpp b13489, Meta INT4-Q4_K GGUF + DFlash-2, f16 KV (apps/glimmer-llamacpp.yaml, parked) | 267 | 99 (375) | 34 s | 26.4 GB | yes |
+
+llama.cpp notes: the release tarball needs libgomp (init container installs it), b13489 rejects `--flag=value` (one arg
+per token), and without `--kv-unified` the `--kv-unified-per-slot` cap is ignored (slots = ctx-size / parallel). Its only
+edge is ~6 GB more free VRAM. Community (Reddit/HN, 12-19): nobody beats muse-inference + DFlash-2 on a 5090;
+vLLM/SGLang support is still draft PRs (SGLang test image `lmsysorg/sglang:dev-muse-glimmer-15`, BF16 KV only on SM120).
+
+## Measured, first config (NVFP4 text export, context 131072, concurrency 4, 15 drafts)
 - Coding bench (nemochonk-nano-basalt skill's `codebench.py`, `MODEL=glimmer_1_5`): C1 mean **484 tok/s** per request
   (explain ~170, code tasks 500-650); C4 **174 per request, 622 aggregate**.
 - Plain sweep C1 100-360 (drafter acceptance varies a lot by prompt), C4 ~200 aggregate; 4 x 32K prompts 84 aggregate,
