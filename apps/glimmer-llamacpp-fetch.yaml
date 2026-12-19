@@ -1,0 +1,55 @@
+# Muse Glimmer 1.5 on llama.cpp (trial, 2026-12-19): download Job, no GPU. Runs on the laptop (talos-8me-tcy) so the
+# local-path PVC lands there. Fetches, pins and sha256-checks:
+#   - llama.cpp b13489 (first release with Glimmer 1.5 vision/video, PR 35153) Linux CUDA 12.8 x64 build + its
+#     cudart bundle; the 12.8 build because the laptop driver is CUDA 13.2 (the 13.5 build would want a newer one).
+#   - meta-models/Muse-Glimmer-1.5-30B-GGUF @916bf4e6: INT4-Q4_K target (QAT, 14.61 GiB), DFlash-2 drafter, mmproj.
+# Re-run: delete the Job after Flux shows the new revision (Flux re-creates it). Verify: kubectl logs job/glimmer-llamacpp-fetch
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: glimmer-llamacpp-fetch
+  namespace: default
+spec:
+  backoffLimit: 6
+  template:
+    spec:
+      restartPolicy: OnFailure
+      nodeSelector: { home-k8s/egpu: rtx5090 }
+      automountServiceAccountToken: false
+      containers:
+        - name: fetch
+          image: ubuntu:24.04@sha256:b70dd3c4c01054b2d52f59986b17a9b070612a0a8eee1bc8a8dde885bd120e18
+          command: ["/bin/bash", "-c"]
+          args:
+            - |
+              set -euo pipefail
+              apt-get update -qq && apt-get install -y -qq curl ca-certificates >/dev/null
+              cd /data
+              get() {  # url file sha256: resumable (curl -C -), verified, idempotent
+                [ -f "$2.ok" ] && { echo "have $2"; return; }
+                until curl -fL --retry 20 --retry-all-errors -C - -o "$2" "$1"; do sleep 10; done
+                echo "$3  $2" | sha256sum -c - && touch "$2.ok"
+              }
+              R=https://github.com/ggml-org/llama.cpp/releases/download/b13489
+              get $R/llama-b13489-bin-ubuntu-cuda-12.8-x64.tar.gz llama.tar.gz fd516abf3b9074d71195a0f6c920f7b2649a1aebcbc7e4a7c2cf6d7389d00dfe
+              get $R/cudart-llama-b13489-bin-ubuntu-cuda-12.8-x64.tar.gz cudart.tar.gz 9d438ae3f734860ef512a60695941c4094c5822a3f393c43c159011cd8bf67d6
+              if [ ! -f bin/.ok ]; then
+                rm -rf bin && mkdir bin
+                tar -xzf llama.tar.gz -C bin --strip-components=1 && tar -xzf cudart.tar.gz -C bin --strip-components=1 || true
+                ls bin | head -40; touch bin/.ok
+              fi
+              H=https://huggingface.co/meta-models/Muse-Glimmer-1.5-30B-GGUF/resolve/916bf4e6737f6e99751310a7d4c569f21da516aa
+              get $H/Muse-Glimmer-1.5-30B-INT4-Q4_K.gguf model.gguf ded20b3bb3e98b9872a53e6e4c59b4b2e4c77d793c9559ac5c534d415addeb91
+              get $H/dflash-Muse-Glimmer-1.5-30B-INT4-Q4_K.gguf dflash.gguf f60ab6dee1087d830cea161e8b9aa0190fe4e1dd857a78caa892aa2664f461d2
+              get $H/mmproj-Muse-Glimmer-1.5-30B-INT4.gguf mmproj.gguf 7b7ccaf0d05732d42c6c41add16616086cffdf426c7c55b9460db82429da2827
+              # which shared libraries the server still lacks in a plain ubuntu image (informational)
+              LD_LIBRARY_PATH=/data/bin ldd bin/llama-server | grep -i 'not found' || echo "ldd: all libraries found"
+              ls -la /data; echo FETCH-DONE
+          resources:
+            requests: { cpu: 200m, memory: 256Mi }
+            limits: { memory: 1Gi }
+          volumeMounts:
+            - { name: data, mountPath: /data }
+      volumes:
+        - name: data
+          persistentVolumeClaim: { claimName: glimmer-llamacpp-data }   # apps/glimmer-llamacpp-data.yaml

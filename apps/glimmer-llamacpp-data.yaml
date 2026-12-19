@@ -1,0 +1,13 @@
+# PVC for the llama.cpp trial of Muse Glimmer 1.5 on the laptop RTX 5090 (apps/glimmer-llamacpp.yaml).
+# Holds the llama.cpp b13489 CUDA release and Meta's INT4-Q4_K GGUF + DFlash-2 drafter + mmproj (~18 GB).
+# Own file so a hold/rename of the Deployment never prunes it.
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: glimmer-llamacpp-data
+  namespace: default
+spec:
+  accessModes: [ReadWriteOnce]
+  storageClassName: local-path
+  resources:
+    requests: { storage: 30Gi }
