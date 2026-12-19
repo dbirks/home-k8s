@@ -88,7 +88,7 @@ spec:
             - "--stall-seconds"
             - "300"
             - "--spec"
-            - "0"                          # VARIANT: verify window (MTP anchor + drafts, max 4)
+            - "3"                          # VARIANT: verify window (MTP anchor + drafts, max 4)
           env:
             - { name: NVIDIA_VISIBLE_DEVICES, value: "all" }
             - { name: CUDA_DISABLE_CONTROL, value: "true" }
