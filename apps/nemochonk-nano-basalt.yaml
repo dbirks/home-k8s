@@ -1,5 +1,5 @@
 # NemoChonk Nano 95B-A7B Preview (= Mistral 5 Nano Preview, mistralai/NemoChonk-Nano-95B-A7B-Preview; Mistral 5 Ecosystem
-# Open-Weight License) on Basalt v0.9.0 on the RTX PRO 6000 (talos-210-73x), issue 194. 95.2B total / ~6.7B active MoE
+# Open-Weight License) on Basalt v0.10.0 on the RTX PRO 6000 (talos-210-73x), issue 194. 95.2B total / ~6.7B active MoE
 # (512 experts top-10 + shared), DeltaProduct linear attention + 8 sparse attention layers, MTP drafter, vision, 1M context.
 # Pack: apps/nemochonk-nano-basalt-pack.yaml (official jesdga/Mistral-5-Nano-Basalt, 55.15 GiB, MXFP4 experts as released).
 # Collective model id: mistral-5-nano-95b-a7b (renamed 2026-12-19 from nemochonk-nano; the engine's served name below stays nemochonk-nano).
@@ -52,8 +52,9 @@ spec:
       containers:
         - name: main
           # 2026-12-18: Basalt v0.9.0 (DeepSeek-V4.1-Flash decode, shared-expert and prefill kernels; pack format still v2, no reconvert).
-          # ROLLBACK = ghcr.io/dbirks/basalt:v0.7.3@sha256:2825db31708a4652e160cea0df5f5103998e22c0ab2bf113b2a56b705fb32b4c
-          image: ghcr.io/dbirks/basalt:v0.9.0@sha256:7bab35c18ab5cb0f823e1d94c2d2199d489d521cd8f3031f1f5cdc4ec3fa4555
+          # 2026-12-19: Basalt v0.10.0 (faster sparse-attention + MTP kernels; notes say ~10% slower decode with expert homes kept in RAM).
+          # ROLLBACK = ghcr.io/dbirks/basalt:v0.9.0@sha256:7bab35c18ab5cb0f823e1d94c2d2199d489d521cd8f3031f1f5cdc4ec3fa4555
+          image: ghcr.io/dbirks/basalt:v0.10.0@sha256:b6fd1abc181f97b121afca8c823b13fb921a7fb1bea1d38bcce1e08e2d5bcf47
           args:
             - "/models/Mistral-5-Nano-Preview-MXFP4.basalt"
             - "--alias"
@@ -70,6 +71,8 @@ spec:
             - "127.0.0.1"
             - "--allowed-host"
             - "localhost"
+            - "--allowed-host"
+            - "basalt.beluga-wyvern.ts.net"   # built-in web UI (GET /) via apps/nemochonk-nano-basalt-tailscale-ingress.yaml
             - "--gpu"
             - "0"
             # Up to 64 per the pack card; 16 to start (Collective prod 14 + dev 2), raise after the sweep.

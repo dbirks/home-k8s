@@ -1,0 +1,28 @@
+# Basalt built-in web UI (chat, dashboard, slots/hardware/logs, requests, model controls) for the
+# Mistral 5 Nano engine (apps/nemochonk-nano-basalt.yaml) -> https://basalt.beluga-wyvern.ts.net, tailnet only.
+# Basalt serves it at GET / and /api-monitor (assets /web/*, Swagger at /docs) on the API port; no --api-key is
+# set, so the UI and its controls are open to anyone on the tailnet. Its Host check needs the name in
+# --allowed-host (added in the Deployment). Docs: github.com/jesdga95/basalt/blob/v0.9.0/docs/running.md
+# Rollback: delete this file and the basalt.beluga-wyvern.ts.net --allowed-host line.
+---
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: basalt-ts
+  namespace: default
+spec:
+  ingressClassName: tailscale
+  tls:
+    - hosts:
+        - basalt
+  rules:
+    - host: basalt
+      http:
+        paths:
+          - path: /
+            pathType: Prefix
+            backend:
+              service:
+                name: nemochonk-nano-basalt
+                port:
+                  name: http
