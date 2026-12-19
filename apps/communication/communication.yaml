@@ -209,7 +209,7 @@ spec:
             # the worker's chat key from communication-worker-secrets — no new
             # secret, never a literal.
             - {name: COMMUNICATION_ASSISTANT_BASE_URL, value: "https://llm-collective.e-gineering.com/v1"}
-            - {name: COMMUNICATION_ASSISTANT_MODEL, value: david-birks/qwen3-8-flash-next}
+            - {name: COMMUNICATION_ASSISTANT_MODEL, value: david-birks/qwen4-35b-a3b}
             - name: COMMUNICATION_ASSISTANT_API_KEY
               valueFrom:
                 secretKeyRef: {name: communication-worker-secrets, key: COMMUNICATION_MODEL_CHAT_API_KEY, optional: false}
@@ -222,11 +222,11 @@ spec:
               valueFrom:
                 secretKeyRef: {name: communication-worker-secrets, key: COMMUNICATION_MODEL_CHAT_API_KEY, optional: false}
             - {name: COMMUNICATION_DECISION_BASE_URL, value: "https://llm-collective.e-gineering.com/v1"}
-            - {name: COMMUNICATION_DECISION_MODEL, value: david-birks/qwen3-8-flash-next}
+            - {name: COMMUNICATION_DECISION_MODEL, value: david-birks/qwen4-35b-a3b}
             # Operations shows the workflow model steps' endpoint and model; the key stays
             # worker-only (serve reports "key unknown here").
             - {name: COMMUNICATION_MODEL_CHAT_BASE_URL, value: "https://llm-collective.e-gineering.com/v1"}
-            - {name: COMMUNICATION_MODEL_CHAT_MODELS, value: david-birks/qwen3-8-flash-next}
+            - {name: COMMUNICATION_MODEL_CHAT_MODELS, value: david-birks/qwen4-35b-a3b}
             - name: COMMUNICATION_DECISION_API_KEY
               valueFrom:
                 secretKeyRef: {name: communication-worker-secrets, key: COMMUNICATION_MODEL_CHAT_API_KEY, optional: false}
@@ -581,7 +581,7 @@ spec:
             # ADR-0095: serve's address as agent sandboxes reach it (project orchestrator session tools).
             - {name: COMMUNICATION_ORCHESTRATOR_URL, value: "http://communication.default.svc.cluster.local"}
             - {name: COMMUNICATION_MODEL_CHAT_BASE_URL, value: "https://llm-collective.e-gineering.com/v1"}
-            - {name: COMMUNICATION_MODEL_CHAT_MODELS, value: david-birks/qwen3-8-flash-next}
+            - {name: COMMUNICATION_MODEL_CHAT_MODELS, value: david-birks/qwen4-35b-a3b}
             # Where the claude launcher finds its login (launchers.go AuthEnvVars);
             # the worker grants this dir rw into the nono sandbox per ADR-0019 D4.
             - {name: CLAUDE_CONFIG_DIR, value: /harness/claude}
@@ -594,7 +594,7 @@ spec:
             # home's models.json per turn. Same Collective key as the chat steps.
             - {name: COMMUNICATION_PI_API_KEY_FILE, value: /run/pi-key/key}
             - {name: COMMUNICATION_PI_BASE_URL, value: "https://llm-collective.e-gineering.com/v1"}
-            - {name: COMMUNICATION_PI_MODEL, value: david-birks/qwen3-8-flash-next}
+            - {name: COMMUNICATION_PI_MODEL, value: david-birks/qwen4-35b-a3b}
             # Codex launcher credential dir (ADR-0019 D4): a writable, persistent home.
             - {name: CODEX_HOME, value: /harness/codex}
             # Agent egress (ADR-0035): Anthropic for Claude Code, OpenAI's ChatGPT-login and API hosts
