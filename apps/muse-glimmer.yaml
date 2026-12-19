@@ -12,8 +12,9 @@
 # Why the laptop: the 5090 is SM120 (NVFP4 tensor cores); the RTX PRO 6000 runs NemoChonk (Basalt).
 # Driver: muse-inference needs a CUDA 13.2 driver -> the laptop moved to NVIDIA production 595.91.07
 # on 2026-12-18 (talos/egpu-laptop-schematic.yaml, schematic d402fad2). The wheel bundles libcudart.so.13
-# and its own libstdc++, so a plain python slim image (glibc 2.36 >= 2.34 required) is enough: Astral's uv image
-# (uv 0.14.0 at pin time, 2026-12-18) builds the venv on the PVC with uv; the server runs from that venv.
+# and its own libstdc++, so a plain python slim image is enough, but the AOTI kernels it writes out need
+# glibc >= 2.38 (bookworm's 2.36 fails with `GLIBC_2.38 not found`): Astral's uv image on Debian trixie
+# (glibc 2.41; uv 0.14.0 at pin time, 2026-12-19) builds the venv on the PVC with uv; the server runs from it.
 #
 # Replaces apps/qwen4-35b-vllm.yaml on this card (parked the same day; Qwen4 keeps serving the Collective
 # from the R9700, apps/qwen4-35b-radiance.yaml). Both take the whole 5090: only one may be at replicas 1.
@@ -49,12 +50,12 @@ spec:
         # Install + download in an init container: hf_xet's memory grows with the bytes it fetches
         # (it was OOMKilled at 3Gi/8Gi on a 59 GB file elsewhere), so it gets its own, larger limit.
         - name: setup
-          image: ghcr.io/astral-sh/uv:python3.12-bookworm-slim@sha256:e5b65587bce7de595f299855d7385fe7fca39b8a74baa261ba1b7147afa78e58
+          image: ghcr.io/astral-sh/uv:python3.12-trixie-slim@sha256:fd279291e8bc9a27f105c097ecb4827625ef874b142a214bad13304dbeaaab91
           command: ["/bin/bash", "-c"]
           args:
             - |
               set -euo pipefail
-              V=0.1.0rc5
+              V=0.1.0rc5-trixie     # the venv's python comes from this image: rebuild it when the image changes
               if [ "$(cat /data/venv/.muse-version 2>/dev/null)" != "$V" ]; then
                 rm -rf /data/venv
                 uv venv --python /usr/local/bin/python3 /data/venv
@@ -91,7 +92,7 @@ spec:
             - { name: data, mountPath: /data }
       containers:
         - name: main
-          image: ghcr.io/astral-sh/uv:python3.12-bookworm-slim@sha256:e5b65587bce7de595f299855d7385fe7fca39b8a74baa261ba1b7147afa78e58
+          image: ghcr.io/astral-sh/uv:python3.12-trixie-slim@sha256:fd279291e8bc9a27f105c097ecb4827625ef874b142a214bad13304dbeaaab91
           command: ["/data/venv/bin/muse-inference", "serve"]
           args:
             - --host=0.0.0.0
@@ -108,6 +109,9 @@ spec:
             - { name: HF_HOME, value: /data/hf }
             - { name: XDG_DATA_HOME, value: /data/xdg }
             - { name: HF_HUB_OFFLINE, value: "1" }        # the init container did the download
+            # The AOTI CUDA libraries the worker writes to /tmp need an executable stack, which glibc >= 2.41
+            # refuses by default ("cannot enable executable stack"): muse-inference issues #82 / #86.
+            - { name: GLIBC_TUNABLES, value: "glibc.rtld.execstack=2" }
           ports:
             - { name: http, containerPort: 8000 }
           resources:
