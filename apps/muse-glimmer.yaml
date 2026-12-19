@@ -55,12 +55,13 @@ spec:
           args:
             - |
               set -euo pipefail
-              V=0.1.0rc5-trixie     # the venv's python comes from this image: rebuild it when the image changes
-              if [ "$(cat /data/venv/.muse-version 2>/dev/null)" != "$V" ]; then
+              V=0.1.0rc5
+              M="$V-trixie"         # venv marker: the venv's python comes from this image, rebuild when it changes
+              if [ "$(cat /data/venv/.muse-version 2>/dev/null)" != "$M" ]; then
                 rm -rf /data/venv
                 uv venv --python /usr/local/bin/python3 /data/venv
                 uv pip install --python /data/venv/bin/python --no-cache "muse-inference==$V"
-                echo "$V" > /data/venv/.muse-version
+                echo "$M" > /data/venv/.muse-version
               fi
               # rc5's catalog pins HF revision 714575d, which no longer exists (repo history rewritten):
               # `muse-inference pull` 404s. Upstream fix = muse-inference PR #83 (re-pins 35b06e84, same
