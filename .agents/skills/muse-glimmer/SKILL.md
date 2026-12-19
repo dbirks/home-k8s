@@ -41,7 +41,7 @@ Count errors after a test: `kubectl logs deploy/muse-glimmer -c main | grep -oE 
 |---|---|---|---|---|---|
 | muse-inference rc6, INT4 + vision (LIVE) | 451 | 188 (723) | 17 s | 30.5 GB | yes |
 | muse-inference rc5, NVFP4 text | 484 | 174 (622) | 14 s | ~28 GB | no |
-| llama.cpp b13489, Meta INT4-Q4_K GGUF + DFlash-2, f16 KV (apps/glimmer-llamacpp.yaml, parked) | 267 | 99 (375) | 34 s | 26.4 GB | yes |
+| llama.cpp b13489, Meta INT4-Q4_K GGUF + DFlash-2, f16 KV (apps/glimmer-llamacpp.yaml.hold, held; files deleted for disk space) | 267 | 99 (375) | 34 s | 26.4 GB | yes |
 
 llama.cpp notes: the release tarball needs libgomp (init container installs it), b13489 rejects `--flag=value` (one arg
 per token), and without `--kv-unified` the `--kv-unified-per-slot` cap is ignored (slots = ctx-size / parallel). Its only

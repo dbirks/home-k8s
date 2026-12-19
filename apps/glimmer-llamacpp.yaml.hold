@@ -1,3 +1,4 @@
+# HELD 2026-12-19 (parked after the trial; files deleted from the PVC). Revive: un-hold apps/glimmer-llamacpp-fetch.yaml first.
 # ============================================================================
 # Muse Glimmer 1.5 on llama.cpp b13489 (TRIAL, 2026-12-19) on the laptop RTX 5090 (talos-8me-tcy), against
 # apps/muse-glimmer.yaml (Meta's muse-inference). Both take the whole 5090: only one may be at replicas 1.

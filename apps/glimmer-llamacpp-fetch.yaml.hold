@@ -1,3 +1,5 @@
+# HELD 2026-12-19: its GGUFs and release tarballs were deleted from the PVC to clear laptop disk pressure (86%).
+# Revive = rename back (.yaml) and let the Job re-fetch (~18 GB).
 # Muse Glimmer 1.5 on llama.cpp (trial, 2026-12-19): download Job, no GPU. Runs on the laptop (talos-8me-tcy) so the
 # local-path PVC lands there. Fetches, pins and sha256-checks:
 #   - llama.cpp b13489 (first release with Glimmer 1.5 vision/video, PR 35153) Linux CUDA 12.8 x64 build + its
