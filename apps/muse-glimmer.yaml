@@ -116,6 +116,11 @@ spec:
             # The AOTI CUDA libraries the worker writes to /tmp need an executable stack, which glibc >= 2.41
             # refuses by default ("cannot enable executable stack"): muse-inference issues #82 / #86.
             - { name: GLIBC_TUNABLES, value: "glibc.rtld.execstack=2" }
+            # HAMi-core's CUDA hook breaks ExecuTorch's stream-ordered allocator: the first prompt got
+            # `cudaFreeAsync failed: unrecognized error code`, then `cudaMallocFromPoolAsync ... out of memory`
+            # for 64 MiB with ~14 GB free, and the worker died (fatal assert). Same switch the Basalt pods use;
+            # the pod still holds the whole card through the nvidia.com/gpu limit below.
+            - { name: CUDA_DISABLE_CONTROL, value: "true" }
           ports:
             - { name: http, containerPort: 8000 }
           resources:
