@@ -121,7 +121,10 @@ spec:
             # 32.6 GB idle; its first OOMs turned out to be the HAMi hook (see CUDA_DISABLE_CONTROL below), but a
             # ~60K-token prompt still ran out of KV memory at 262144 (`offgraph_kv: cannot allocate ...`, then
             # "model restart required" while /v1/models stays 200). 2026-12-19, being tuned.
-            - --context=131072         # 262144 x 4 still hit KV OOM under a 4-user sweep (drafter caches are full precision)
+            # Trial 2026-12-19: the INT4 export keeps its global-layer KV in fp16 (startup log), so 4-bit KV is a runtime
+            # choice here (the NVFP4 export refused it). 131072 x 4 with fp16 KV used 30.5 of 32.6 GB.
+            - --context=262144
+            - --kv-storage=q4_gs32_zpf16
             - --concurrency=4          # rc5 default; raise after measuring VRAM per session
             # Prompt-prefix snapshots live in VRAM (default 8). The global-layer KV is already NVFP4 in this
             # program (fixed at compile time: --kv-storage q4_gs32_zpf16 is refused).
