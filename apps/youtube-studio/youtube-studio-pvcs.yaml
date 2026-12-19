@@ -1,0 +1,31 @@
+# YouTube Studio PVCs, kept in their own file so a bad edit/split of youtube-studio.yaml can never get them pruned by Flux.
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: youtube-studio-postgres-data
+  namespace: default
+spec:
+  accessModes: [ReadWriteOnce]
+  storageClassName: local-path
+  resources: {requests: {storage: 10Gi}}
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: youtube-studio-media
+  namespace: default
+spec:
+  accessModes: [ReadWriteOnce]
+  storageClassName: local-path
+  resources: {requests: {storage: 50Gi}}
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: youtube-studio-spool
+  namespace: default
+spec:
+  accessModes: [ReadWriteOnce]
+  storageClassName: local-path
+  resources: {requests: {storage: 20Gi}}

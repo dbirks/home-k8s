@@ -1,0 +1,278 @@
+# YouTube Studio (dbirks/youtube-studio, public): voice-note -> script -> narrated, rendered video studio.
+# Tailnet-only at https://youtube-studio.beluga-wyvern.ts.net (HTTPS matters: the Capture screen records the mic,
+# which browsers allow only on a secure origin). No app login: the tailnet is the boundary. Never public.
+#
+# Mirrors the repo's compose.yaml (the tested reference) and docs/deployment.md:
+#   postgres  - Postgres 18, db/user `studio`, own PVC
+#   app       - STUDIO_ROLES=api, :8000, runs `alembic upgrade head` on start (/healthz liveness, /readyz readiness)
+#   director  - same image, `studio worker`, STUDIO_ROLES=worker, exactly ONE (fixed DBOS executor id "director")
+#   renderer  - bubblewrap + Chromium sandbox; no DB, no secrets. Needs hostUsers:false + procMount:Unmasked
+#               (= compose systempaths=unconfined), seccomp/apparmor Unconfined, read-only root, uid 10001.
+# Media (app + director) and spool (app + director + renderer) are RWO local-path PVCs, so every pod is pinned to
+# talos-210-73x (same node = all pods can mount them). All three share uid/gid/fsGroup 10001.
+# Real YouTube publishing is OFF: no YouTube credentials, STUDIO_YOUTUBE_BASE_URL unset.
+#
+# IMAGES: built by the app repo's CI (public since 2026-12-19, so Actions runs) on every push to main:
+# ghcr.io/dbirks/youtube-studio/studio-{app,renderer}, tags sha-<short> + latest. Pinned by sha tag + digest below; bump after
+# a new main build. Pull secret `ghcr-pull` (default ns) kept in case a package stays private. Started EMPTY 2026-12-19 (the owner chose not to migrate the local yts-use stack).
+# PVCs live in youtube-studio-pvcs.yaml (own file, Flux prune safety).
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: youtube-studio-config
+  namespace: default
+data:
+  STUDIO_HOST: 0.0.0.0
+  STUDIO_PORT: "8000"
+  STUDIO_MEDIA_DIR: /data/media
+  STUDIO_RENDERER_SPOOL: /data/spool
+  STUDIO_ALLOWED_ORIGINS: https://youtube-studio.beluga-wyvern.ts.net
+  STUDIO_INFERENCE_BASE_URL: https://llm-collective.e-gineering.com/v1
+  STUDIO_RENDER_SLOTS: "1"
+  STUDIO_RENDERER_WAITING_AFTER_S: "120"
+  STUDIO_RECOVER_OTHER_EXECUTORS: "true"
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: youtube-studio-postgres
+  namespace: default
+spec:
+  replicas: 1
+  strategy: {type: Recreate}
+  selector:
+    matchLabels: {app: youtube-studio-postgres}
+  template:
+    metadata:
+      labels: {app: youtube-studio-postgres}
+    spec:
+      enableServiceLinks: false
+      automountServiceAccountToken: false
+      nodeSelector: {kubernetes.io/hostname: talos-210-73x}
+      containers:
+        - name: postgres
+          image: postgres:18.6
+          ports:
+            - {containerPort: 5432, name: postgres}
+          env:
+            - {name: POSTGRES_USER, value: studio}
+            - {name: POSTGRES_DB, value: studio}
+            - name: POSTGRES_PASSWORD
+              valueFrom: {secretKeyRef: {name: youtube-studio-secrets, key: POSTGRES_PASSWORD}}
+          readinessProbe:
+            exec: {command: [pg_isready, -U, studio, -d, studio]}
+            periodSeconds: 5
+          resources:
+            requests: {cpu: 100m, memory: 256Mi}
+            limits: {memory: 2Gi}
+          volumeMounts:
+            # postgres:18+ keeps data in a major-version directory under /var/lib/postgresql
+            - {name: data, mountPath: /var/lib/postgresql}
+      volumes:
+        - name: data
+          persistentVolumeClaim: {claimName: youtube-studio-postgres-data}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: youtube-studio-postgres
+  namespace: default
+spec:
+  selector: {app: youtube-studio-postgres}
+  ports:
+    - {name: postgres, port: 5432, targetPort: postgres}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: youtube-studio
+  namespace: default
+spec:
+  replicas: 1
+  strategy: {type: Recreate}
+  selector:
+    matchLabels: {app: youtube-studio}
+  template:
+    metadata:
+      labels: {app: youtube-studio}
+    spec:
+      enableServiceLinks: false
+      automountServiceAccountToken: false
+      nodeSelector: {kubernetes.io/hostname: talos-210-73x}
+      imagePullSecrets:
+        - name: ghcr-pull
+      securityContext: {runAsUser: 10001, runAsGroup: 10001, fsGroup: 10001, runAsNonRoot: true}
+      containers:
+        - name: app
+          image: ghcr.io/dbirks/youtube-studio/studio-app:sha-68d0554@sha256:85f9c047d4818fd302f5d3585af0b4ae8747b12877b2fd6ff8ae9a7ca9ce2a2b
+          envFrom:
+            - configMapRef: {name: youtube-studio-config}
+          env:
+            - {name: STUDIO_ROLES, value: api}
+            - name: STUDIO_DATABASE_URL
+              valueFrom: {secretKeyRef: {name: youtube-studio-secrets, key: STUDIO_DATABASE_URL}}
+            - name: LLMC_API_KEY
+              valueFrom: {secretKeyRef: {name: youtube-studio-secrets, key: LLMC_API_KEY}}
+          ports:
+            - {containerPort: 8000, name: http}
+          startupProbe:          # the entrypoint migrates before serving
+            httpGet: {path: /healthz, port: http}
+            periodSeconds: 5
+            failureThreshold: 60
+          livenessProbe:
+            httpGet: {path: /healthz, port: http}
+            periodSeconds: 20
+          readinessProbe:
+            httpGet: {path: /readyz, port: http}
+            periodSeconds: 10
+          resources:
+            requests: {cpu: 250m, memory: 512Mi}
+            limits: {memory: 4Gi}
+          volumeMounts:
+            - {name: media, mountPath: /data/media}
+            - {name: spool, mountPath: /data/spool}
+      volumes:
+        - name: media
+          persistentVolumeClaim: {claimName: youtube-studio-media}
+        - name: spool
+          persistentVolumeClaim: {claimName: youtube-studio-spool}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: youtube-studio-director
+  namespace: default
+spec:
+  replicas: 1                      # never more than one: they would share the DBOS executor id
+  strategy: {type: Recreate}
+  selector:
+    matchLabels: {app: youtube-studio-director}
+  template:
+    metadata:
+      labels: {app: youtube-studio-director}
+    spec:
+      enableServiceLinks: false
+      automountServiceAccountToken: false
+      nodeSelector: {kubernetes.io/hostname: talos-210-73x}
+      imagePullSecrets:
+        - name: ghcr-pull
+      securityContext: {runAsUser: 10001, runAsGroup: 10001, fsGroup: 10001, runAsNonRoot: true}
+      containers:
+        - name: director
+          image: ghcr.io/dbirks/youtube-studio/studio-app:sha-68d0554@sha256:85f9c047d4818fd302f5d3585af0b4ae8747b12877b2fd6ff8ae9a7ca9ce2a2b
+          command: [studio, worker]
+          envFrom:
+            - configMapRef: {name: youtube-studio-config}
+          env:
+            - {name: STUDIO_ROLES, value: worker}
+            - {name: STUDIO_SKIP_MIGRATIONS, value: "1"}
+            - {name: STUDIO_EXECUTOR_ID, value: director}
+            - name: STUDIO_DATABASE_URL
+              valueFrom: {secretKeyRef: {name: youtube-studio-secrets, key: STUDIO_DATABASE_URL}}
+            - name: LLMC_API_KEY
+              valueFrom: {secretKeyRef: {name: youtube-studio-secrets, key: LLMC_API_KEY}}
+          resources:
+            requests: {cpu: 250m, memory: 512Mi}
+            limits: {memory: 4Gi}
+          volumeMounts:
+            - {name: media, mountPath: /data/media}
+            - {name: spool, mountPath: /data/spool}
+      volumes:
+        - name: media
+          persistentVolumeClaim: {claimName: youtube-studio-media}
+        - name: spool
+          persistentVolumeClaim: {claimName: youtube-studio-spool}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: youtube-studio-renderer
+  namespace: default
+spec:
+  replicas: 1
+  strategy: {type: Recreate}
+  selector:
+    matchLabels: {app: youtube-studio-renderer}
+  template:
+    metadata:
+      labels: {app: youtube-studio-renderer}
+    spec:
+      enableServiceLinks: false
+      automountServiceAccountToken: false
+      hostUsers: false                     # required by procMount: Unmasked
+      nodeSelector: {kubernetes.io/hostname: talos-210-73x}
+      imagePullSecrets:
+        - name: ghcr-pull
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        runAsGroup: 10001
+        fsGroup: 10001
+        seccompProfile: {type: Unconfined}  # Chromium's and bwrap's own namespaces
+      containers:
+        - name: renderer
+          image: ghcr.io/dbirks/youtube-studio/studio-renderer:sha-68d0554@sha256:7fa1e22785cbbc5dd3dd0979ca9a56c9493b2c8ce5c2276c983017a287445f6c
+          env:
+            - {name: HOME, value: /tmp}
+            - {name: RENDERER_SPOOL, value: /spool}
+            - {name: RENDERER_BROWSER_DIR, value: /ms-playwright}
+          securityContext:
+            procMount: Unmasked             # = compose systempaths=unconfined
+            appArmorProfile: {type: Unconfined}
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: {drop: [ALL]}
+          resources:
+            requests: {cpu: "2", memory: 4Gi}   # two renders at once need ~3.2 GiB; the sandbox pins 2 CPUs per job
+            limits: {cpu: "4", memory: 8Gi}
+          volumeMounts:
+            - {name: spool, mountPath: /spool}
+            - {name: tmp, mountPath: /tmp}
+      volumes:
+        - name: spool
+          persistentVolumeClaim: {claimName: youtube-studio-spool}
+        - name: tmp
+          emptyDir: {medium: Memory, sizeLimit: 768Mi}
+---
+# The renderer needs no network. (Note: flannel does not enforce NetworkPolicy, so this documents intent; the
+# renderer has no secrets and no credentials either way.)
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: youtube-studio-renderer-deny-all
+  namespace: default
+spec:
+  podSelector:
+    matchLabels: {app: youtube-studio-renderer}
+  policyTypes: [Ingress, Egress]
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: youtube-studio
+  namespace: default
+spec:
+  selector: {app: youtube-studio}
+  ports:
+    - {name: http, port: 80, targetPort: http}
+---
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: youtube-studio-ts
+  namespace: default
+spec:
+  ingressClassName: tailscale
+  tls:
+    - hosts: [youtube-studio]
+  rules:
+    - host: youtube-studio
+      http:
+        paths:
+          - path: /
+            pathType: Prefix
+            backend:
+              service:
+                name: youtube-studio
+                port: {number: 80}
