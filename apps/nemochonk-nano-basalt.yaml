@@ -24,7 +24,7 @@ metadata:
   labels:
     app.kubernetes.io/name: nemochonk-nano-basalt
 spec:
-  replicas: 0                     # SWAP with apps/deepseek41-1214-basalt.yaml in one commit (one RTX PRO 6000)
+  replicas: 1                     # LIVE 2026-12-18 (#194): DeepSeek V4.1 Flash parked in the same commit (one RTX PRO 6000)
   strategy:
     type: Recreate
   selector:

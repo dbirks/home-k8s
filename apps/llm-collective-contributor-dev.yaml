@@ -74,28 +74,49 @@ data:
             # --vision on since 2026-10-17 (data-URI image verified). Video parts also work engine-side;
             # the Collective has no video input type, so they ride under image.
       #       inputs: [text, image]
-      # DeepSeek-V4.1-Flash-1214 GSQ-RCO IQ2_XXS on Basalt v0.7.3, whole RTX PRO 6000 (apps/deepseek41-1214-basalt.yaml, #194),
-      # 2026-12-15 in place of Pennyroyal Flash-Next. --max-running 12 (prod 10 + dev 2), 1M context, fp8 KV in one elastic
-      # pool, --spec 3. Agg ~120 tok/s from C8 (~25/stream), C1 ~110/stream; needles 5/5 at 775K tokens; tools incl. parallel.
-      # Basalt advertises reasoning none/low/medium/high/xhigh/max (probed: none skips thinking; off/minimal also map to none).
-      - name: deepseek41-1214-basalt
-        url: http://deepseek41-1214-basalt.default.svc.cluster.local:8000
-        protocols: [openai, anthropic]   # Basalt serves both ("ready ... openai+anthropic")
-        concurrency: 2           # shares prod's 12 Basalt slots
+      # NemoChonk Nano 95B-A7B Preview (= Mistral 5 Nano Preview) on Basalt v0.9.0, whole RTX PRO 6000
+      # (apps/nemochonk-nano-basalt.yaml, #194), 2026-12-18 in place of DeepSeek V4.1 Flash. --max-running 16 (shares prod's 16 Basalt slots), 1M context,
+      # fp8 KV, MTP drafter --spec 4. Reasoning low/high/max (minimal->low, medium->high, xhigh->max); always thinks, no "none".
+      - name: nemochonk-nano-basalt
+        url: http://nemochonk-nano-basalt.default.svc.cluster.local:8000
+        protocols: [openai, anthropic]
+        concurrency: 2
         models:
-          - alias: deepseek-v4-1-flash
-            model: deepseek-v4.1-flash
+          - alias: nemochonk-nano
+            model: nemochonk-nano
             limits:
               context: 1048576
             reasoning:
               levels:
-                - none
                 - low
                 - medium
                 - high
                 - xhigh
                 - max
             inputs: [text, image]   # --vision dynamic
+      # PARKED 2026-12-18 for the NemoChonk Nano trial (#194); was LIVE 2026-12-15..12-18. Rollback = uncomment, flip replicas.
+      # DeepSeek-V4.1-Flash-1214 GSQ-RCO IQ2_XXS on Basalt v0.7.3, whole RTX PRO 6000 (apps/deepseek41-1214-basalt.yaml, #194),
+      # 2026-12-15 in place of Pennyroyal Flash-Next. --max-running 12 (prod 10 + dev 2), 1M context, fp8 KV in one elastic
+      # pool, --spec 3. Agg ~120 tok/s from C8 (~25/stream), C1 ~110/stream; needles 5/5 at 775K tokens; tools incl. parallel.
+      # Basalt advertises reasoning none/low/medium/high/xhigh/max (probed: none skips thinking; off/minimal also map to none).
+      # - name: deepseek41-1214-basalt
+      #   url: http://deepseek41-1214-basalt.default.svc.cluster.local:8000
+      #   protocols: [openai, anthropic]   # Basalt serves both ("ready ... openai+anthropic")
+      #   concurrency: 2           # shares prod's 12 Basalt slots
+      #   models:
+      #     - alias: deepseek-v4-1-flash
+      #       model: deepseek-v4.1-flash
+      #       limits:
+      #         context: 1048576
+      #       reasoning:
+      #         levels:
+      #           - none
+      #           - low
+      #           - medium
+      #           - high
+      #           - xhigh
+      #           - max
+      #       inputs: [text, image]   # --vision dynamic
       # PARKED 2026-12-15 for the DeepSeek 1214 Basalt trial (#194). Rollback = uncomment, flip replicas.
       # - name: pennyroyal
         # url: http://pennyroyal-flashnext.default.svc.cluster.local:8001

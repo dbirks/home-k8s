@@ -50,19 +50,19 @@ data:
   # Model: Rakazo's pi agent runtime on the LLM Collective (no hosted key). Uses David's own
   # Collective key (the one his pi uses, LLMC_API_KEY), stored as RAKAZO_LOCAL_MODELS_API_KEY in
   # rakazo-secrets. The david-birks/ prefix pins requests to our contributor rather than any
-  # contributor serving that name. Default is DeepSeek V4.1 Flash (2026-12-16, user; was qwen3-8-flash-next, parked
-  # 12-15); Qwen4-35B is the second choice in the app's picker. Both take images and reasoning_effort.
+  # contributor serving that name. Qwen4-35B only since 2026-12-18 (user): DeepSeek V4.1 Flash (default 12-16..12-18)
+  # was parked for the NemoChonk Nano trial, and the user chose not to put NemoChonk in Rakazo. Takes images and reasoning_effort.
   # These ids must be live on the Collective: update this file whenever the primary engine changes.
   # Fallback without the Collective: http://pennyroyal-flashnext.default.svc.cluster.local:8001/v1,
   # model id "pennyroyal", no key.
-  RAKAZO_LOCAL_MODELS: david-birks/deepseek-v4-1-flash,david-birks/qwen4-35b-a3b
+  RAKAZO_LOCAL_MODELS: david-birks/qwen4-35b-a3b
   RAKAZO_LOCAL_MODELS_URL: https://llm-collective.e-gineering.com/v1
   RAKAZO_LOCAL_CONTEXT_WINDOW: "131072"
   RAKAZO_LOCAL_MAX_TOKENS: "16384"
-  RAKAZO_LOCAL_VISION_MODELS: david-birks/deepseek-v4-1-flash,david-birks/qwen4-35b-a3b
-  RAKAZO_LOCAL_REASONING_MODELS: david-birks/deepseek-v4-1-flash,david-birks/qwen4-35b-a3b
+  RAKAZO_LOCAL_VISION_MODELS: david-birks/qwen4-35b-a3b
+  RAKAZO_LOCAL_REASONING_MODELS: david-birks/qwen4-35b-a3b
   PI_DEFAULT_PROVIDER: local
-  PI_DEFAULT_MODEL: david-birks/deepseek-v4-1-flash
+  PI_DEFAULT_MODEL: david-birks/qwen4-35b-a3b
   PI_DEFAULT_CREDENTIALS: host
   # Web search through our SearXNG (JSON format already enabled for Open WebUI).
   WEB_PROVIDER: searxng
