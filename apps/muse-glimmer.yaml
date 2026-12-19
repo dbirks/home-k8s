@@ -33,7 +33,7 @@ metadata:
   namespace: default
   labels: { app.kubernetes.io/name: muse-glimmer }
 spec:
-  replicas: 0                     # 2026-12-19: llama.cpp trial on the 5090 (apps/glimmer-llamacpp.yaml); back = 1
+  replicas: 1
   strategy: { type: Recreate }
   selector:
     matchLabels: { app.kubernetes.io/name: muse-glimmer }

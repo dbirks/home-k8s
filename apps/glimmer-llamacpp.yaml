@@ -18,7 +18,11 @@ metadata:
   namespace: default
   labels: { app.kubernetes.io/name: glimmer-llamacpp }
 spec:
-  replicas: 1                     # TRIAL 2026-12-19: muse-glimmer at 0 in the same commit
+  # PARKED 2026-12-19 after the trial (same tests as muse-glimmer, 4 slots x 131072, f16 KV): coding 267 tok/s per
+  # request at C1 / 99 (375 aggregate) at C4 vs muse-inference INT4 451 / 188 (723); prefill ~2x slower (99K-token
+  # needle 34 s vs 17 s). Vision, quality 12/12 and needles OK; same missed XML-argument tool call. Its one edge:
+  # 26.4 GB used of 32.6 (muse 30.5), so more context would fit. Revive = replicas 1 + muse-glimmer replicas 0.
+  replicas: 0
   strategy: { type: Recreate }
   selector:
     matchLabels: { app.kubernetes.io/name: glimmer-llamacpp }
