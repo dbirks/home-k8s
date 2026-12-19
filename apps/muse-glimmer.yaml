@@ -108,6 +108,11 @@ spec:
             # while the HTTP server kept answering /v1/models (looks Ready, every chat 500s). 2026-12-19.
             - --context=262144
             - --concurrency=4          # rc5 default; raise after measuring VRAM per session
+            # A ~60K-token prompt after a coding run hit `offgraph_kv: cannot allocate ... out of memory` and
+            # left the worker needing a restart. 4-bit global-layer KV (about a third of the memory) and half
+            # the default 8 prompt-prefix snapshots, which also live in VRAM. 2026-12-19.
+            - --kv-storage=q4_gs32_zpf16
+            - --prefix-cache-entries=4
           env:
             - { name: HOME, value: /data/home }
             - { name: HF_HOME, value: /data/hf }
