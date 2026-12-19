@@ -241,7 +241,7 @@ data:
         protocols: [openai, anthropic]
         concurrency: 14
         models:
-          - alias: nemochonk-nano
+          - alias: mistral-5-nano-95b-a7b
             model: nemochonk-nano
             limits:
               context: 1048576
@@ -260,12 +260,12 @@ data:
       - name: muse-glimmer
         url: http://muse-glimmer.default.svc.cluster.local:8000
         protocols: [openai]
-        concurrency: 3
+        concurrency: 2
         models:
-          - alias: muse-glimmer-1-5-30b   # = justin-dickey's alias, so the two pool (his 262144 ctx, ours 131072)
+          - alias: muse-glimmer-1-5-30b   # = justin-dickey's alias, so the two pool (both 262144 ctx)
             model: glimmer_1_5
             limits:
-              context: 131072
+              context: 262144
             reasoning:
               levels:
                 - low

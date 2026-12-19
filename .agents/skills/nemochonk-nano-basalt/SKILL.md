@@ -1,17 +1,17 @@
 ---
 name: nemochonk-nano-basalt
-description: Operate NemoChonk Nano 95B-A7B (Mistral 5 Nano Preview) on Basalt 0.9.0 on the RTX PRO 6000 as the Collective model nemochonk-nano (issue 194) - downloading the 59 GB pack reliably, the swap with DeepSeek V4.1 Flash, flags and why (1M context, FP8 KV, MTP --spec), measured speeds, and a coding-speed and pi agent test kit. Use when operating, re-tuning, re-downloading or swapping this model, or benchmarking any Collective coding model the same way.
+description: Operate NemoChonk Nano 95B-A7B (Mistral 5 Nano Preview) on Basalt 0.9.0 on the RTX PRO 6000 as the Collective model mistral-5-nano-95b-a7b (issue 194) - downloading the 59 GB pack reliably, the swap with DeepSeek V4.1 Flash, flags and why (1M context, FP8 KV, MTP --spec), measured speeds, and a coding-speed and pi agent test kit. Use when operating, re-tuning, re-downloading or swapping this model, or benchmarking any Collective coding model the same way.
 ---
 
 # NemoChonk Nano on Basalt (RTX PRO 6000)
 
 - Engine: `apps/nemochonk-nano-basalt.yaml` (Basalt 0.9.0 knows it as `mistral5`). Pack PVC + download Job:
   `apps/nemochonk-nano-basalt-pack.yaml` (official `jesdga/Mistral-5-Nano-Basalt`, MXFP4 experts, 59.2 GB, sha256 checked).
-- Collective alias `nemochonk-nano` (the user's chosen name; don't publish it as "Mistral 5"). Backend blocks in
+- Collective alias `mistral-5-nano-95b-a7b` (renamed 2026-12-19 from nemochonk-nano: user's choice, Mistral's product name + params per the family-version-params convention; Mistral 5 Nano Preview IS NemoChonk-Nano-95B-A7B-Preview, same weights. The engine still serves it internally as `nemochonk-nano`, which the contributor's `model:` maps). Backend blocks in
   `apps/llm-collective-contributor.yaml` (prod 14) and `-dev.yaml` (dev 2), context 1048576, reasoning low..max, text+image.
 - Whole card. It and `apps/deepseek41-1214-basalt.yaml` are never both at `replicas: 1`; swap them in ONE commit
   (replicas + the two contributor backend blocks; comment the parked one as PARKED with a date).
-- Hermes default model and the pi `models.json` entry point at `nemochonk-nano` (hermes-agent skill).
+- Hermes default model and the pi `models.json` entry point at `mistral-5-nano-95b-a7b` (hermes-agent skill).
 
 ## Flags that matter
 `--max-running 16 --kv fp8 --max-context 1048576 --vision dynamic`, `CUDA_DISABLE_CONTROL=true` (HAMi hook off, like every

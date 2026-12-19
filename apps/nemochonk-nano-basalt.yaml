@@ -2,7 +2,7 @@
 # Open-Weight License) on Basalt v0.9.0 on the RTX PRO 6000 (talos-210-73x), issue 194. 95.2B total / ~6.7B active MoE
 # (512 experts top-10 + shared), DeltaProduct linear attention + 8 sparse attention layers, MTP drafter, vision, 1M context.
 # Pack: apps/nemochonk-nano-basalt-pack.yaml (official jesdga/Mistral-5-Nano-Basalt, 55.15 GiB, MXFP4 experts as released).
-# Collective model id: nemochonk-nano (user's choice of name, 2026-12-18).
+# Collective model id: mistral-5-nano-95b-a7b (renamed 2026-12-19 from nemochonk-nano; the engine's served name below stays nemochonk-nano).
 # Takes the WHOLE card: it and apps/deepseek41-1214-basalt.yaml are never both at replicas 1 (flip them in one commit).
 ---
 apiVersion: v1

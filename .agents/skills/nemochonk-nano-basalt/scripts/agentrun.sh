@@ -1,6 +1,6 @@
 #!/bin/bash
 # usage: agentrun.sh MODEL_ID [THINKING] [N]  - run pi N times on a fresh copy of the fixture, report time + tests
-# MODEL_ID e.g. collective/david-birks/nemochonk-nano
+# MODEL_ID e.g. collective/david-birks/mistral-5-nano-95b-a7b
 set -u
 NC=$(cd "$(dirname "$0")" && pwd); WORK=${WORK:-${TMPDIR:-/tmp}}
 M=$1; TH=${2:-medium}; N=${3:-2}

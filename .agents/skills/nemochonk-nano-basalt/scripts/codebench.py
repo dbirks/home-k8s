@@ -1,6 +1,6 @@
 """Coding-workflow decode speed: how the drafter does on different kinds of coding output.
 
-usage: codebench.py BASE [concurrency ...]   (env MODEL, default nemochonk-nano; REASONING, default low)
+usage: codebench.py BASE [concurrency ...]   (env MODEL, default mistral-5-nano-95b-a7b; REASONING, default low)
 Each task is streamed; decode tok/s = completion tokens / (last token - first token). Prints one row per
 task kind per concurrency level, plus the mean, and appends JSON lines to $OUT (default /tmp/codebench.jsonl; env TAG labels them).
 """
@@ -14,7 +14,7 @@ import urllib.request
 
 BASE = sys.argv[1]
 LEVELS = [int(x) for x in sys.argv[2:]] or [1, 4]
-MODEL = os.environ.get("MODEL", "nemochonk-nano")
+MODEL = os.environ.get("MODEL", "mistral-5-nano-95b-a7b")
 EFFORT = os.environ.get("REASONING", "low")
 TAG = os.environ.get("TAG", "")
 

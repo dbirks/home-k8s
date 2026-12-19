@@ -101,7 +101,7 @@ API CRDs are all gone. History: issues #95, #105, #135, #144 and git history.
 What serves models today:
 
 - **Current (2026-12-19):** RTX PRO 6000 = **NemoChonk Nano** on Basalt 0.9.0 (`apps/nemochonk-nano-basalt.yaml`, Collective
-  `nemochonk-nano`, 1M context, #194; DeepSeek V4.1 Flash `apps/deepseek41-1214-basalt.yaml` parked in the same swap).
+  `mistral-5-nano-95b-a7b`, 1M context, #194; DeepSeek V4.1 Flash `apps/deepseek41-1214-basalt.yaml` parked in the same swap).
   Laptop RTX 5090 = **Muse Glimmer 1.5** on Meta's muse-inference (`apps/muse-glimmer.yaml`, Collective `muse-glimmer-1-5-30b`, pooled with Justin's;
   Qwen4 vLLM parked there). Skills: nemochonk-nano-basalt, muse-glimmer. The list below is older history.
 - **Pennyroyal (SGLang fork) serving Qwen3.8-Flash-Next NVFP4** (`apps/pennyroyal-flashnext.yaml`) is the primary
