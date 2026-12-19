@@ -7,7 +7,7 @@ description: Run Meta Muse Glimmer 1.5 (30B dense, NVFP4 ExecuTorch export, DFla
 
 `apps/muse-glimmer.yaml` (+ PVC `apps/muse-glimmer-data.yaml`, 40Gi). The header of the manifest has the model facts.
 muse-inference = Meta's thin FastAPI server around ExecuTorch AOTI CUDA exports (a `.pte` program + a `.ptd` weight blob).
-Serves `glimmer_1_5` on `/v1/chat/completions`. Collective alias `muse-glimmer-1-5-30b` (Justin's naming: family-version-params, so his backend and ours pool under one model; his runs 262144 ctx, ours 131072). 4-bit KV (`--kv-storage=q4_gs32_zpf16`) works on the INT4 export; 262144 x 4 users OOMed on 4 x 100K prompts, so it stays 131072.
+Serves `glimmer_1_5` on `/v1/chat/completions`. Collective alias `muse-glimmer-1-5-30b` (Justin's naming: family-version-params, so his backend and ours pool under one model; both 262144 ctx). 4-bit KV (`--kv-storage=q4_gs32_zpf16`) works on the INT4 export. 262144 x 4 sessions OOMed on 4 x 100K prompts ("model restart required"); live since 2026-12-19 is **262144 x 2 sessions**: 2 concurrent 240K-token needle prompts both 5/5 in 129 s, 2 x 155K both 5/5 in 65 s. The log still shows `offgraph_kv: cannot allocate ...` lines while the pool grows to 1310080 slots, but they are non-fatal at 2 sessions (no restart-required, serving afterwards); treat a "model restart required" line, not those, as the failure signal.
 Live config (2026-12-19): muse-inference **0.1.0rc6** + Meta's **`cuda-int4-text-vision`** export (images work on CUDA),
 chosen by `MUSE_VARIANT` in both containers; `cuda-nvfp4-text` (text only) is the other case in the init script.
 
