@@ -40,9 +40,9 @@ layers `client_secret` on PKCE (`HERMES_DASHBOARD_OIDC_CLIENT_SECRET`), and tsid
 ## config.yaml is Hermes-owned state (on the PVC), set by hand — re-apply after a PVC loss
 ```bash
 kubectl exec deploy/hermes -- hermes config set dashboard.trusted_proxies '["10.244.0.0/16"]'   # ts proxy pods -> trust X-Forwarded-Proto
-kubectl exec deploy/hermes -- hermes config set providers.collective "{api: \"https://llm-collective.e-gineering.com/v1\", key_env: COLLECTIVE_API_KEY, transport: openai_chat, default_model: deepseek-v4-1-flash, models: {deepseek-v4-1-flash: {context_length: 1048576}, qwen3-8-flash-next: {context_length: 524288}, qwen3-8-27b: {context_length: 262144}, ripple-65b: {context_length: 131072}}}"
+kubectl exec deploy/hermes -- hermes config set providers.collective "{api: \"https://llm-collective.e-gineering.com/v1\", key_env: COLLECTIVE_API_KEY, transport: openai_chat, default_model: nemochonk-nano, models: {nemochonk-nano: {context_length: 1048576}, qwen4-35b-a3b: {context_length: 262144}, deepseek-v4-1-flash: {context_length: 1048576}, qwen3-8-flash-next: {context_length: 524288}, qwen3-8-27b: {context_length: 262144}}}"
 kubectl exec deploy/hermes -- hermes config set model.provider collective
-kubectl exec deploy/hermes -- hermes config set model.default deepseek-v4-1-flash   # since 2026-12-15 (Basalt, #194); follow whichever engine is primary (AGENTS.md serving section)
+kubectl exec deploy/hermes -- hermes config set model.default nemochonk-nano   # since 2026-12-19 (NemoChonk Nano on Basalt, #194; was deepseek-v4-1-flash 12-15..12-18); follow whichever engine is primary (AGENTS.md serving section)
 ```
 (`hermes config set model '{…}'` is refused; set `model.*` keys individually.) Restart to apply dashboard changes:
 `kubectl delete pod -l app=hermes`.
