@@ -253,6 +253,26 @@ data:
                 - xhigh
                 - max
             inputs: [text, image]   # --vision dynamic
+      # Muse Glimmer 1.5 (Meta, 30B dense) on muse-inference rc6, INT4 + vision export, DFlash-2, laptop RTX 5090
+      # (apps/muse-glimmer.yaml), 2026-12-19. Server --concurrency 4 (prod 3 + dev 1; a 5th request gets 429),
+      # --context 131072. OpenAI API only (no /v1/messages); reasoning low..xhigh (none/minimal/max -> 400).
+      # Coding ~450 tok/s single stream, ~720 aggregate at 4 (muse-glimmer skill).
+      - name: muse-glimmer
+        url: http://muse-glimmer.default.svc.cluster.local:8000
+        protocols: [openai]
+        concurrency: 3
+        models:
+          - alias: muse-glimmer
+            model: glimmer_1_5
+            limits:
+              context: 131072
+            reasoning:
+              levels:
+                - low
+                - medium
+                - high
+                - xhigh
+            inputs: [text, image]   # cuda-int4-text-vision export
       # PARKED 2026-12-18 for the NemoChonk Nano trial (#194); was LIVE 2026-12-15..12-18. Rollback = uncomment, flip replicas.
       # DeepSeek-V4.1-Flash-1214 GSQ-RCO IQ2_XXS on Basalt v0.7.3, whole RTX PRO 6000 (apps/deepseek41-1214-basalt.yaml, #194),
       # 2026-12-15 in place of Pennyroyal Flash-Next. --max-running 12 (prod 10 + dev 2), 1M context, fp8 KV in one elastic
