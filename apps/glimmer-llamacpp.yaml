@@ -43,25 +43,42 @@ spec:
         - name: main
           image: ubuntu:24.04@sha256:b70dd3c4c01054b2d52f59986b17a9b070612a0a8eee1bc8a8dde885bd120e18
           command: ["/data/bin/llama-server"]
-          args:
-            - --host=0.0.0.0
-            - --port=8000
-            - --alias=glimmer_1_5              # same model id as muse-inference, so tests and clients don't change
-            - --model=/data/model.gguf         # meta-models INT4-Q4_K (QAT)
-            - --mmproj=/data/mmproj.gguf       # images (and video frames)
-            - --model-draft=/data/dflash.gguf  # DFlash-2 drafter (5 layers)
-            - --spec-type=draft-dflash2
-            - --spec-draft-n-max=15            # Glimmer's drafter block (clamped to the trained size)
-            - --n-gpu-layers=999
-            - --spec-draft-ngl=999
-            - --flash-attn=on
+          args:                                # flag and value as separate items: b13489 rejects --flag=value
+            - --host
+            - "0.0.0.0"
+            - --port
+            - "8000"
+            - --alias              # same model id as muse-inference, so tests and clients don't change
+            - "glimmer_1_5"
+            - --model         # meta-models INT4-Q4_K (QAT)
+            - "/data/model.gguf"
+            - --mmproj       # images (and video frames)
+            - "/data/mmproj.gguf"
+            - --model-draft  # DFlash-2 drafter (5 layers)
+            - "/data/dflash.gguf"
+            - --spec-type
+            - "draft-dflash2"
+            - --spec-draft-n-max            # Glimmer's drafter block (clamped to the trained size)
+            - "15"
+            - --n-gpu-layers
+            - "999"
+            - --spec-draft-ngl
+            - "999"
+            - --flash-attn
+            - "on"
             - --jinja
-            - --parallel=4                     # 4 slots, like muse-inference --concurrency 4
-            - --ctx-size=524288                # one shared (unified) KV pool ...
-            - --kv-unified-per-slot=262144     # ... with up to 256K per conversation; full pool -> preempt, not fail
-            - --temp=1.0
-            - --top-p=0.95
-            - --top-k=64
+            - --parallel                     # 4 slots, like muse-inference --concurrency 4
+            - "4"
+            - --ctx-size                # one shared (unified) KV pool ...
+            - "524288"
+            - --kv-unified-per-slot     # ... with up to 256K per conversation; full pool -> preempt, not fail
+            - "262144"
+            - --temp
+            - "1.0"
+            - --top-p
+            - "0.95"
+            - --top-k
+            - "64"
           env:
             - { name: LD_LIBRARY_PATH, value: /data/bin:/libs }   # the release's libs + its cudart bundle + libgomp
             - { name: NVIDIA_VISIBLE_DEVICES, value: all }
