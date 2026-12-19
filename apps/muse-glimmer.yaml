@@ -103,7 +103,10 @@ spec:
             # parser) but not the catalog variant's serving settings, so set them as rc5's catalog does:
             - --dflash                 # DFlash-2 speculative decoding (off by default for a local CUDA .pte)
             - --dflash-n-draft=15      # most the CUDA 16-row verify block takes
-            - --context=876544         # this variant's exported limit (catalog)
+            # The variant's exported limit is 876,544 (catalog), but at 876544 x 4 sessions the worker sat at
+            # 28.5 of 32.6 GB idle and died with a CUDA OOM (fatal assert) on the first concurrent prompts,
+            # while the HTTP server kept answering /v1/models (looks Ready, every chat 500s). 2026-12-19.
+            - --context=262144
             - --concurrency=4          # rc5 default; raise after measuring VRAM per session
           env:
             - { name: HOME, value: /data/home }
