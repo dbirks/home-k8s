@@ -1,0 +1,43 @@
+---
+name: muse-glimmer
+description: Run Meta Muse Glimmer 1.5 (30B dense, NVFP4 ExecuTorch export, DFlash-2 drafter) on the laptop RTX 5090 with Meta's muse-inference server (apps/muse-glimmer.yaml) - the driver, glibc and HF-revision prerequisites, the four traps that make it look Ready while every chat fails (HAMi hook, KV OOM, 64-token stream mailbox, the wrong kv-storage flag), sizing, and measured speeds. Use when operating, upgrading, re-tuning or debugging Glimmer or any muse-inference / ExecuTorch AOTI CUDA model.
+---
+
+# Muse Glimmer 1.5 on muse-inference (laptop RTX 5090)
+
+`apps/muse-glimmer.yaml` (+ PVC `apps/muse-glimmer-data.yaml`, 40Gi). The header of the manifest has the model facts.
+muse-inference = Meta's thin FastAPI server around ExecuTorch AOTI CUDA exports (a `.pte` program + a `.ptd` weight blob).
+Serves `glimmer_1_5` on `/v1/chat/completions`. Not in the Collective yet (bench it by port-forward).
+
+## Prerequisites (each one failed first)
+- **CUDA 13.2 driver**: the laptop runs NVIDIA production 595.91.07 (`talos/egpu-laptop-schematic.yaml`). The GTX 1070
+  node (dave-droid) can't take that branch, so Glimmer can't go there.
+- **glibc >= 2.38**: the AOTI `.so` files it writes out need it. Use the trixie uv image; also
+  `GLIBC_TUNABLES=glibc.rtld.execstack=2` (newer glibc refuses the exec-stack those `.so` files ask for).
+- **rc5's catalog pins a deleted HF revision** (`muse-inference pull` 404s). The init container downloads
+  `cuda-nvfp4-text/*` at revision 35b06e84 with `hf download` and checks sha256 itself.
+- Install with **uv**, pinned (`muse-inference==0.1.0rc5`). The venv marker on the PVC is a separate string
+  (`<version>-trixie`): don't feed the marker to the version pin (uv rejects `0.1.0rc5-trixie`).
+
+## Traps: /v1/models stays 200 (pod Ready) while every chat 500s/400s
+Always smoke-test a chat, and with 4 concurrent requests, never just the readiness probe.
+1. **HAMi CUDA hook** breaks ExecuTorch's stream-ordered allocator: `cudaFreeAsync failed: unrecognized error code`, then
+   `cudaMallocFromPoolAsync ... out of memory` with GBs free, fatal assert. Fix: `CUDA_DISABLE_CONTROL=true`.
+2. **KV OOM**: `offgraph_kv: cannot allocate ... out of memory`, then `whole draft cache invalidated; model restart
+   required`. 262144 context x 4 sessions still OOMed under a 4-user sweep; **131072 x 4** is clean. Idle 18-28 GB of 32.6.
+3. **64-token stream mailbox**: `worker token mailbox overflow` (code `slow_consumer`) -> empty replies and 429s under
+   load. 15-token DFlash bursts overrun a hardcoded `mailbox_capacity: int = 64` in
+   `muse_inference/_vendor/llm_server/multiplexed_worker_client.py`; no flag reaches it. The init container seds it to 4096
+   on every start (prints `2` = both defaults patched). Re-check after any muse-inference upgrade.
+4. `--kv-storage q4_gs32_zpf16` is refused for this export: its global-layer KV is NVFP4, fixed at compile time.
+   `--prefix-cache-entries 2` (default 8) because prefix snapshots also live in VRAM.
+
+Count errors after a test: `kubectl logs deploy/muse-glimmer -c main | grep -oE 'mailbox overflow|cannot allocate|Too Many Requests|restart required' | sort | uniq -c`
+
+## Measured (2026-12-19, context 131072, concurrency 4, 15 drafts)
+- Coding bench (nemochonk-nano-basalt skill's `codebench.py`, `MODEL=glimmer_1_5`): C1 mean **484 tok/s** per request
+  (explain ~170, code tasks 500-650); C4 **174 per request, 622 aggregate**.
+- Plain sweep C1 100-360 (drafter acceptance varies a lot by prompt), C4 ~200 aggregate; 4 x 32K prompts 84 aggregate,
+  TTFT ~12.7 s.
+- Needles 5/5 at 50K, 99K and 194K (when context was 262144; 194K prefill 37 s).
+- Quality 12/12. Tools: plain and parallel calls OK; a call whose argument contains XML tags is NOT emitted (atem parser).

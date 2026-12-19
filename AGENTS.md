@@ -100,6 +100,10 @@ API CRDs are all gone. History: issues #95, #105, #135, #144 and git history.
 
 What serves models today:
 
+- **Current (2026-12-19):** RTX PRO 6000 = **NemoChonk Nano** on Basalt 0.9.0 (`apps/nemochonk-nano-basalt.yaml`, Collective
+  `nemochonk-nano`, 1M context, #194; DeepSeek V4.1 Flash `apps/deepseek41-1214-basalt.yaml` parked in the same swap).
+  Laptop RTX 5090 = **Muse Glimmer 1.5** on Meta's muse-inference (`apps/muse-glimmer.yaml`, not in the Collective;
+  Qwen4 vLLM parked there). Skills: nemochonk-nano-basalt, muse-glimmer. The list below is older history.
 - **Pennyroyal (SGLang fork) serving Qwen3.8-Flash-Next NVFP4** (`apps/pennyroyal-flashnext.yaml`) is the primary
   engine again since 2026-11-05: Collective model `qwen3-8-flash-next` (prod 8 / dev 2 over SGLang's effective 4
   running = 24 mamba slots // 5), context 524,288, FP8 KV, ~1M-token pool, HiCache 10 GB host tier, vision.
@@ -184,6 +188,8 @@ The `--mode powercycle` is the key part: it escalates to the BMC to actually cut
 ## Pitfalls learned the hard way
 
 - **Changing anything under `prereqs/` can silently freeze the whole repo.** The HAMi chart requires one `hami-scheduler` pod per hostname and the Deployment uses the API-default RollingUpdate, so on this one-node cluster the surge pod can never be placed: the HelmRelease times out at 5 min, Flux rolls your change back, the `prereqs` Kustomization stays unhealthy, and `infra`/`apps` are blocked behind it via `dependsOn` — nothing reconciles. Live fix: `hami-scheduler` strategy is `Recreate` (out-of-band, because this cluster's `helmreleases` v2 CRD has no `spec.postRender`). Assert/diagnose with `.agents/skills/hami-gpu-accounting/scripts/hami-rollout-guard.sh --check|--enforce|--post|--unstick`.
+- `talosctl upgrade` defaults to `--drain=true` and hangs forever if a pod is stuck Terminating; on the laptop node use
+  `--drain=false --wait=false` (run in the background; the node pulls the installer image slowly).
 - A bare `kubectl get node -o jsonpath='{.status...}'` returns **nothing**: it's a List. Use `{.items[0]...}` or name the node.
 
 - NVFP4 on SM120 (Blackwell): dense models always work. MoE was broken but is now LARGELY FIXED (mid-2026) — **W4A4** NVFP4 MoE serves natively via FlashInfer b12x/CUTLASS on SM120 (vLLM PR #40082 merged 2026-05, flashinfer ≥0.6.13), needs a recent vLLM (~v0.24+) and may need `VLLM_USE_FLASHINFER_MOE_FP4` until auto-select (vLLM PR #47577) merges. Caveat: weight-only **W4A16**-NVFP4 MoE exports still fall back to Marlin (#47749) — export W4A4 for MoE. AutoRound can produce MoE-NVFP4 today.
