@@ -102,7 +102,7 @@ What serves models today:
 
 - **Current (2026-12-19):** RTX PRO 6000 = **NemoChonk Nano** on Basalt 0.9.0 (`apps/nemochonk-nano-basalt.yaml`, Collective
   `nemochonk-nano`, 1M context, #194; DeepSeek V4.1 Flash `apps/deepseek41-1214-basalt.yaml` parked in the same swap).
-  Laptop RTX 5090 = **Muse Glimmer 1.5** on Meta's muse-inference (`apps/muse-glimmer.yaml`, not in the Collective;
+  Laptop RTX 5090 = **Muse Glimmer 1.5** on Meta's muse-inference (`apps/muse-glimmer.yaml`, Collective `muse-glimmer-1-5-30b`, pooled with Justin's;
   Qwen4 vLLM parked there). Skills: nemochonk-nano-basalt, muse-glimmer. The list below is older history.
 - **Pennyroyal (SGLang fork) serving Qwen3.8-Flash-Next NVFP4** (`apps/pennyroyal-flashnext.yaml`) is the primary
   engine again since 2026-11-05: Collective model `qwen3-8-flash-next` (prod 8 / dev 2 over SGLang's effective 4

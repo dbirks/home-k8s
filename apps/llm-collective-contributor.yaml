@@ -262,7 +262,7 @@ data:
         protocols: [openai]
         concurrency: 3
         models:
-          - alias: muse-glimmer
+          - alias: muse-glimmer-1-5-30b   # = justin-dickey's alias, so the two pool (his 262144 ctx, ours 131072)
             model: glimmer_1_5
             limits:
               context: 131072

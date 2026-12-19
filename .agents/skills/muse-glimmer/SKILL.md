@@ -7,7 +7,7 @@ description: Run Meta Muse Glimmer 1.5 (30B dense, NVFP4 ExecuTorch export, DFla
 
 `apps/muse-glimmer.yaml` (+ PVC `apps/muse-glimmer-data.yaml`, 40Gi). The header of the manifest has the model facts.
 muse-inference = Meta's thin FastAPI server around ExecuTorch AOTI CUDA exports (a `.pte` program + a `.ptd` weight blob).
-Serves `glimmer_1_5` on `/v1/chat/completions`. Not in the Collective yet (bench it by port-forward).
+Serves `glimmer_1_5` on `/v1/chat/completions`. Collective alias `muse-glimmer-1-5-30b` (Justin's naming: family-version-params, so his backend and ours pool under one model; his runs 262144 ctx, ours 131072). 4-bit KV (`--kv-storage=q4_gs32_zpf16`) works on the INT4 export; 262144 x 4 users OOMed on 4 x 100K prompts, so it stays 131072.
 Live config (2026-12-19): muse-inference **0.1.0rc6** + Meta's **`cuda-int4-text-vision`** export (images work on CUDA),
 chosen by `MUSE_VARIANT` in both containers; `cuda-nvfp4-text` (text only) is the other case in the init script.
 
