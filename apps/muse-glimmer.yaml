@@ -55,7 +55,7 @@ spec:
           args:
             - |
               set -euo pipefail
-              V=0.1.0rc5
+              V=0.1.0rc6
               M="$V-trixie"         # venv marker: the venv's python comes from this image, rebuild when it changes
               if [ "$(cat /data/venv/.muse-version 2>/dev/null)" != "$M" ]; then
                 rm -rf /data/venv
@@ -63,27 +63,34 @@ spec:
                 uv pip install --python /data/venv/bin/python --no-cache "muse-inference==$V"
                 echo "$M" > /data/venv/.muse-version
               fi
-              # rc5's worker client buffers at most 64 tokens per stream before it cancels the request as a
+              # The worker client buffers at most 64 tokens per stream before it cancels the request as a
               # "slow consumer" ("worker token mailbox overflow"); with 15-token DFlash bursts and 4 streams a
               # brief event-loop stall trips it (empty replies under load). No flag reaches it: raise the default.
+              # Prints how many defaults it patched (2 on rc5/rc6); 0 means upstream changed the code: re-check.
               W=/data/venv/lib/python3.12/site-packages/muse_inference/_vendor/llm_server/multiplexed_worker_client.py
               sed -i 's/mailbox_capacity: int = 64,/mailbox_capacity: int = 4096,/' "$W"
-              grep -c 'mailbox_capacity: int = 4096,' "$W"
-              # rc5's catalog pins HF revision 714575d, which no longer exists (repo history rewritten):
-              # `muse-inference pull` 404s. Upstream fix = muse-inference PR #83 (re-pins 35b06e84, same
-              # files). Until a release carries it, fetch the variant at that revision ourselves and check
-              # the sha256s rc5's catalog expects, then serve it as a local export (main container args).
-              # Drop this block and go back to `muse-inference pull glimmer_1_5` once #83 ships.
-              D=/data/models/cuda-nvfp4-text
+              grep -c 'mailbox_capacity: int = 4096,' "$W" || true
+              # Fetch the export ourselves at a pinned revision and check sha256s (rc5's catalog pointed at a deleted
+              # revision; rc6 fixed that, but pinning keeps restarts offline and reproducible), then serve it as a
+              # local export (main container --model=/data/models/$(MUSE_VARIANT)).
+              D=/data/models/$MUSE_VARIANT
+              case "$MUSE_VARIANT" in
+                cuda-nvfp4-text)        # text only, NVFP4 QAD
+                  REV=35b06e8412666ad27d6a640388c97e738ca0e702
+                  SUMS="d4f4e28bd6d9fb2af4f9833a98489d20d4de9793b65d9cae4bbc7e44b1866c03 model.pte
+              e1d736d10002381dc382f8226f117350c63cd4cdd7332bd3474fe452a5fd89be aoti_cuda_blob.ptd" ;;
+                cuda-int4-text-vision)  # INT4 QAT + vision (Meta: 271.8 tok/s on a 5090 vs 258.6 for NVFP4)
+                  REV=e290bb1556dce9ffc4d90b19ee819ea3b5ad89f9
+                  SUMS="63f67d331fdcf2392f6c0bea2bc3e5112eedaae4ac8497f07d68a281d2593af9 model.pte
+              a980e5d0e740365c76ffefec142afacba81a4a03ef5cefa699ff072251346e9d aoti_cuda_blob.ptd
+              271ebba764adc9076a3ff1afcf04c8d53aecc38ee7484efaa3f13425f8a7f828 pos_embed.bin" ;;
+                *) echo "unknown MUSE_VARIANT $MUSE_VARIANT"; exit 1 ;;
+              esac
               if [ ! -f "$D/.verified" ]; then
                 /data/venv/bin/hf download meta-models/Muse-Glimmer-1.5-30B-ExecuTorch \
-                  --revision 35b06e8412666ad27d6a640388c97e738ca0e702 \
-                  --include 'cuda-nvfp4-text/*' --local-dir /data/models
+                  --revision "$REV" --include "$MUSE_VARIANT/*" --local-dir /data/models
                 cd "$D"
-                printf '%s  %s\n' \
-                  d4f4e28bd6d9fb2af4f9833a98489d20d4de9793b65d9cae4bbc7e44b1866c03 model.pte \
-                  e1d736d10002381dc382f8226f117350c63cd4cdd7332bd3474fe452a5fd89be aoti_cuda_blob.ptd \
-                  | sha256sum -c -
+                echo "$SUMS" | sed 's/^ *//; s/ /  /' | sha256sum -c -
                 touch .verified
               fi
               ls -la "$D"
@@ -91,7 +98,8 @@ spec:
             - { name: HOME, value: /data/home }
             - { name: HF_HOME, value: /data/hf }
             - { name: XDG_DATA_HOME, value: /data/xdg }
-            - { name: NVIDIA_VISIBLE_DEVICES, value: all }   # the pull probes the GPU's SM to pick the variant
+            - { name: NVIDIA_VISIBLE_DEVICES, value: all }
+            - { name: MUSE_VARIANT, value: cuda-int4-text-vision }   # keep in step with the main container
           resources:
             requests: { cpu: 500m, memory: 1Gi }
             limits: { memory: 16Gi }
@@ -104,7 +112,7 @@ spec:
           args:
             - --host=0.0.0.0
             - --port=8000
-            - --model=/data/models/cuda-nvfp4-text
+            - --model=/data/models/$(MUSE_VARIANT)
             # A local .pte gets the default profile (glimmer_1_5 id, tokenizer, batching worker, atem tool
             # parser) but not the catalog variant's serving settings, so set them as rc5's catalog does:
             - --dflash                 # DFlash-2 speculative decoding (off by default for a local CUDA .pte)
@@ -123,6 +131,9 @@ spec:
             - { name: HF_HOME, value: /data/hf }
             - { name: XDG_DATA_HOME, value: /data/xdg }
             - { name: HF_HUB_OFFLINE, value: "1" }        # the init container did the download
+            # Export to serve (both containers): cuda-int4-text-vision (trial 2026-12-19: INT4 + images) or
+            # cuda-nvfp4-text (first config, measured in the muse-glimmer skill). Rollback = set it back.
+            - { name: MUSE_VARIANT, value: cuda-int4-text-vision }
             # The AOTI CUDA libraries the worker writes to /tmp need an executable stack, which glibc >= 2.41
             # refuses by default ("cannot enable executable stack"): muse-inference issues #82 / #86.
             - { name: GLIBC_TUNABLES, value: "glibc.rtld.execstack=2" }
