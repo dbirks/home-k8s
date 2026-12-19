@@ -19,7 +19,7 @@ jobs:
       run:
         working-directory: docker/comfyui-qwen-image
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: astral-sh/setup-uv@v10.4.0
       - run: uv run --python 3.12 --group dev pytest -q
 
@@ -31,7 +31,7 @@ jobs:
       contents: read
       packages: write
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - name: Free up disk space
         run: |
