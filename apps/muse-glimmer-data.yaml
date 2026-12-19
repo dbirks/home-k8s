@@ -1,0 +1,15 @@
+# Muse Glimmer 1.5 (Meta, 30B dense, Apache-2.0) on the laptop RTX 5090: PVC for the muse-inference venv,
+# the Hugging Face cache (meta-models/Muse-Glimmer-1.5-30B-ExecuTorch, cuda-nvfp4-text = 16.4 GiB) and
+# muse-inference's selection state. Own file so a manifest rename can never prune it (Flux prune safety).
+# Used by apps/muse-glimmer.yaml. Rollback: scale that Deployment to 0; delete this file to free the disk.
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: muse-glimmer-data
+  namespace: default
+spec:
+  accessModes: [ReadWriteOnce]
+  storageClassName: local-path
+  resources:
+    requests:
+      storage: 40Gi

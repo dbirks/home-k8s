@@ -1,0 +1,121 @@
+# ============================================================================
+# Muse Glimmer 1.5 (Meta, released 2026-12-18, Apache-2.0) on the laptop RTX 5090 (talos-8me-tcy),
+# served by Meta's own engine muse-inference 0.1.0rc5 (https://github.com/meta-models/muse-inference).
+#
+# Model: 30B dense, 52 layers (13 global NoPE + 39 sliding-window 2048), 2 KV heads, vision/video encoder
+# (CUDA builds are TEXT-ONLY in rc5), reasoning efforts low/medium/high/xhigh, tool calls (atem parser).
+# Weights: meta-models/Muse-Glimmer-1.5-30B-ExecuTorch, variant cuda-nvfp4-text (SM120 only, 16.4 GiB:
+# model.pte + aoti_cuda_blob.ptd), QAD-trained NVFP4 + the DFlash-2 drafter (15 drafts a step). The
+# catalog caps this variant at 876,544 tokens of context (the INT4 variant reaches 1,048,560).
+# Meta's 5090 numbers (model card / blog, single stream): 258.6 tok/s at 128 tokens, 162.1 at 128K.
+#
+# Why the laptop: the 5090 is SM120 (NVFP4 tensor cores); the RTX PRO 6000 runs NemoChonk (Basalt).
+# Driver: muse-inference needs a CUDA 13.2 driver -> the laptop moved to NVIDIA production 595.91.07
+# on 2026-12-18 (talos/egpu-laptop-schematic.yaml, schematic d402fad2). The wheel bundles libcudart.so.13
+# and its own libstdc++, so a plain python slim image (glibc 2.36 >= 2.34 required) is enough: Astral's uv image
+# (uv 0.14.0 at pin time, 2026-12-18) builds the venv on the PVC with uv; the server runs from that venv.
+#
+# Replaces apps/qwen4-35b-vllm.yaml on this card (parked the same day; Qwen4 keeps serving the Collective
+# from the R9700, apps/qwen4-35b-radiance.yaml). Both take the whole 5090: only one may be at replicas 1.
+#
+# Startup: uv-install the pinned wheel into the PVC venv (once), `muse-inference pull glimmer_1_5` (resumes,
+# reuses a complete download offline; picks cuda-nvfp4-text on SM120), then serve on 0.0.0.0:8000.
+# OpenAI API: GET /v1/models (id glimmer_1_5), POST /v1/chat/completions.
+# Verify: kubectl logs deploy/muse-glimmer; kubectl port-forward svc/muse-glimmer 18601:8000;
+#   curl localhost:18601/v1/models
+# Rollback: replicas 0 here and replicas 1 in apps/qwen4-35b-vllm.yaml.
+# ============================================================================
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: muse-glimmer
+  namespace: default
+  labels: { app.kubernetes.io/name: muse-glimmer }
+spec:
+  replicas: 1
+  strategy: { type: Recreate }
+  selector:
+    matchLabels: { app.kubernetes.io/name: muse-glimmer }
+  template:
+    metadata:
+      labels: { app.kubernetes.io/name: muse-glimmer }
+    spec:
+      runtimeClassName: nvidia
+      enableServiceLinks: false
+      automountServiceAccountToken: false
+      nodeSelector: { home-k8s/egpu: rtx5090 }
+      terminationGracePeriodSeconds: 30
+      initContainers:
+        # Install + download in an init container: hf_xet's memory grows with the bytes it fetches
+        # (it was OOMKilled at 3Gi/8Gi on a 59 GB file elsewhere), so it gets its own, larger limit.
+        - name: setup
+          image: ghcr.io/astral-sh/uv:python3.12-bookworm-slim@sha256:e5b65587bce7de595f299855d7385fe7fca39b8a74baa261ba1b7147afa78e58
+          command: ["/bin/bash", "-c"]
+          args:
+            - |
+              set -euo pipefail
+              V=0.1.0rc5
+              if [ "$(cat /data/venv/.muse-version 2>/dev/null)" != "$V" ]; then
+                rm -rf /data/venv
+                uv venv --python /usr/local/bin/python3 /data/venv
+                uv pip install --python /data/venv/bin/python --no-cache "muse-inference==$V"
+                echo "$V" > /data/venv/.muse-version
+              fi
+              /data/venv/bin/muse-inference pull glimmer_1_5
+              /data/venv/bin/muse-inference pull --list
+          env:
+            - { name: HOME, value: /data/home }
+            - { name: HF_HOME, value: /data/hf }
+            - { name: XDG_DATA_HOME, value: /data/xdg }
+            - { name: NVIDIA_VISIBLE_DEVICES, value: all }   # the pull probes the GPU's SM to pick the variant
+          resources:
+            requests: { cpu: 500m, memory: 1Gi }
+            limits: { memory: 16Gi }
+          volumeMounts:
+            - { name: data, mountPath: /data }
+      containers:
+        - name: main
+          image: ghcr.io/astral-sh/uv:python3.12-bookworm-slim@sha256:e5b65587bce7de595f299855d7385fe7fca39b8a74baa261ba1b7147afa78e58
+          command: ["/data/venv/bin/muse-inference", "serve"]
+          args:
+            - --host=0.0.0.0
+            - --port=8000
+            - --concurrency=4          # rc5 default; raise after measuring VRAM per session
+          env:
+            - { name: HOME, value: /data/home }
+            - { name: HF_HOME, value: /data/hf }
+            - { name: XDG_DATA_HOME, value: /data/xdg }
+            - { name: HF_HUB_OFFLINE, value: "1" }        # the init container did the download
+          ports:
+            - { name: http, containerPort: 8000 }
+          resources:
+            requests: { cpu: "2", memory: 4Gi }
+            limits: { nvidia.com/gpu: "1", nvidia.com/gpumem-percentage: "100", cpu: "6", memory: 24Gi }
+          startupProbe:
+            httpGet: { path: /v1/models, port: http }
+            periodSeconds: 10
+            failureThreshold: 90       # first start loads 16.4 GiB and autotunes
+          readinessProbe:
+            httpGet: { path: /v1/models, port: http }
+            periodSeconds: 15
+          volumeMounts:
+            - { name: data, mountPath: /data }
+            - { name: dshm, mountPath: /dev/shm }
+      volumes:
+        - name: data
+          persistentVolumeClaim:
+            claimName: muse-glimmer-data   # apps/muse-glimmer-data.yaml
+        - name: dshm
+          emptyDir: { medium: Memory, sizeLimit: 2Gi }
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: muse-glimmer
+  namespace: default
+  labels: { app.kubernetes.io/name: muse-glimmer }
+spec:
+  type: ClusterIP
+  selector: { app.kubernetes.io/name: muse-glimmer }
+  ports:
+    - { name: http, port: 8000, targetPort: http }
