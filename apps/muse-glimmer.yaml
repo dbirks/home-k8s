@@ -63,6 +63,12 @@ spec:
                 uv pip install --python /data/venv/bin/python --no-cache "muse-inference==$V"
                 echo "$M" > /data/venv/.muse-version
               fi
+              # rc5's worker client buffers at most 64 tokens per stream before it cancels the request as a
+              # "slow consumer" ("worker token mailbox overflow"); with 15-token DFlash bursts and 4 streams a
+              # brief event-loop stall trips it (empty replies under load). No flag reaches it: raise the default.
+              W=/data/venv/lib/python3.12/site-packages/muse_inference/_vendor/llm_server/multiplexed_worker_client.py
+              sed -i 's/mailbox_capacity: int = 64,/mailbox_capacity: int = 4096,/' "$W"
+              grep -c 'mailbox_capacity: int = 4096,' "$W"
               # rc5's catalog pins HF revision 714575d, which no longer exists (repo history rewritten):
               # `muse-inference pull` 404s. Upstream fix = muse-inference PR #83 (re-pins 35b06e84, same
               # files). Until a release carries it, fetch the variant at that revision ourselves and check

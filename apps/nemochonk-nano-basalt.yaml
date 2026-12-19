@@ -87,8 +87,9 @@ spec:
             - "1024"                       # default 512; DeepSeek's 1M-prompt OOM lesson, a little headroom for graphs
             - "--stall-seconds"
             - "300"
-            - "--spec"
-            - "2"                          # VARIANT: verify window (MTP anchor + drafts, max 4)
+            # --spec left at the default 4 (MTP anchor + 3 drafts). Measured 2026-12-19 (coding bench, tok/s
+            # per request, C1 / C4): spec4 320 / 174, spec3 306 / 169, spec2 266 / 158, spec0 184 / 119.
+            # By C16 all settle near 47 per request (~580 aggregate), so the drafter never costs anything.
           env:
             - { name: NVIDIA_VISIBLE_DEVICES, value: "all" }
             - { name: CUDA_DISABLE_CONTROL, value: "true" }
