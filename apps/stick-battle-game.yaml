@@ -34,7 +34,7 @@ spec:
         seccompProfile: { type: RuntimeDefault }
       containers:
         - name: web
-          image: ghcr.io/dbirks/stick-battle-game:sha-09bc7c5@sha256:2f4d2b2430930d70568b763137709fefa1dd8c23b5bff142ebe075045e76a153
+          image: ghcr.io/dbirks/stick-battle-game:sha-c38dca0@sha256:cb68a98014f15595a741dfeef1f02ff9409aa236d4f5e22d67da57db2d406169
           ports:
             - { name: http, containerPort: 8080 }
           readinessProbe:
