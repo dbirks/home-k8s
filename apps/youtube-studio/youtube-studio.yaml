@@ -29,6 +29,10 @@ data:
   STUDIO_RENDERER_SPOOL: /data/spool
   STUDIO_ALLOWED_ORIGINS: https://youtube-studio.beluga-wyvern.ts.net
   STUDIO_INFERENCE_BASE_URL: https://llm-collective.e-gineering.com/v1
+  # Per-contributor Collective id: the shared qwen4-35b-a3b alias 404s since 2026-12-19 ~17:45 (youtube-studio agent).
+  STUDIO_CREATIVE_SCRIPT_MODEL: david-birks/qwen4-35b-a3b
+  STUDIO_CREATIVE_SCENE_MODEL: david-birks/qwen4-35b-a3b
+  STUDIO_CREATIVE_VISION_MODEL: david-birks/qwen4-35b-a3b
   STUDIO_RENDER_SLOTS: "1"
   STUDIO_RENDERER_WAITING_AFTER_S: "120"
   STUDIO_RECOVER_OTHER_EXECUTORS: "true"
