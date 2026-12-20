@@ -23,6 +23,8 @@ spec:
       labels: { app.kubernetes.io/name: stick-battle-game }
     spec:
       nodeSelector: { kubernetes.io/hostname: dave-droid }
+      tolerations:
+        - { key: dedicated, operator: Equal, value: pascal, effect: NoSchedule }
       enableServiceLinks: false
       automountServiceAccountToken: false
       securityContext:
