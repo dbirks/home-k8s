@@ -1,0 +1,86 @@
+# Stick Battle Game (github.com/dbirks/stick-battle-game, public): a Godot 4.7.2 single-threaded web export served by
+# nginx-unprivileged. Tailnet-only at https://stick-battle-game.beluga-wyvern.ts.net. Static: no env, secrets,
+# volumes or GPU. Runs on dave-droid (CPU-only node with pod headroom).
+# IMAGE: built by the game repo's CI (.github/workflows/image.yml) on every push to main, tags sha-<7> + latest,
+# public on GHCR. Pinned by sha tag + digest; bump after a new main build.
+# Verify: curl https://stick-battle-game.beluga-wyvern.ts.net/healthz -> ok; from ~/dev/stick-battle-game:
+#   SBG_WEB_URL=https://stick-battle-game.beluga-wyvern.ts.net/ uv run --project harness pytest -q harness/web/test_web_smoke.py
+# Rollback: previous image line from git history; remove the app by renaming this file to .yaml.hold.
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: stick-battle-game
+  namespace: default
+  labels: { app.kubernetes.io/name: stick-battle-game }
+spec:
+  replicas: 1
+  strategy: { type: Recreate }
+  selector:
+    matchLabels: { app.kubernetes.io/name: stick-battle-game }
+  template:
+    metadata:
+      labels: { app.kubernetes.io/name: stick-battle-game }
+    spec:
+      nodeSelector: { kubernetes.io/hostname: dave-droid }
+      enableServiceLinks: false
+      automountServiceAccountToken: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 101
+        runAsGroup: 101
+        seccompProfile: { type: RuntimeDefault }
+      containers:
+        - name: web
+          image: ghcr.io/dbirks/stick-battle-game:sha-26a6ca8@sha256:6329c7d03828d3e8c0829e46ecedd27a958db8e235e37d6076fd385eba050477
+          ports:
+            - { name: http, containerPort: 8080 }
+          readinessProbe:
+            httpGet: { path: /healthz, port: http }
+            periodSeconds: 10
+          livenessProbe:
+            httpGet: { path: /healthz, port: http }
+            periodSeconds: 30
+          resources:
+            requests: { cpu: 10m, memory: 32Mi }
+            limits: { memory: 128Mi }
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: { drop: [ALL] }
+          volumeMounts:
+            - { name: tmp, mountPath: /tmp }
+            - { name: nginx-cache, mountPath: /var/cache/nginx }
+      volumes:
+        - { name: tmp, emptyDir: { sizeLimit: 64Mi } }
+        - { name: nginx-cache, emptyDir: { sizeLimit: 64Mi } }
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: stick-battle-game
+  namespace: default
+spec:
+  selector: { app.kubernetes.io/name: stick-battle-game }
+  ports:
+    - { name: http, port: 80, targetPort: http }
+---
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: stick-battle-game-ts
+  namespace: default
+spec:
+  ingressClassName: tailscale
+  tls:
+    - hosts: [stick-battle-game]
+  rules:
+    - host: stick-battle-game
+      http:
+        paths:
+          - path: /
+            pathType: Prefix
+            backend:
+              service:
+                name: stick-battle-game
+                port: { name: http }
