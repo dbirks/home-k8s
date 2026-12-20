@@ -1,0 +1,12 @@
+# Enable unprivileged user namespaces on talos-210-73x (2026-12-19) for YouTube Studio's renderer
+# (apps/youtube-studio): the pod runs with hostUsers: false (Kubernetes user namespaces, stable in v1.36) and
+# its bubblewrap/Chromium sandbox unshares more namespaces inside. Talos hardens user.max_user_namespaces to 0,
+# which makes every such sandbox fail with "fork/exec /proc/self/exe: no space left on device".
+# 11255 is the usual distro-style value (kubelet needs room for 65536-wide pod mappings, not many namespaces).
+# MAIN NODE ONLY. Sysctls apply live, no reboot. Applied with a merge-style patch (never `talhelper gencommand apply`):
+#   talosctl --talosconfig _newconfig/talosconfig -e $NODE_IP -n $NODE_IP patch mc --patch @talos/patches/user-namespaces.yaml
+# Verify: talosctl ... read /proc/sys/user/max_user_namespaces  -> 11255
+# Rollback: patch the key back to "0" (the renderer then can't start).
+machine:
+  sysctls:
+    user.max_user_namespaces: "11255"
