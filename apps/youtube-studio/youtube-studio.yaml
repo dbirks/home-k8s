@@ -109,7 +109,7 @@ spec:
       securityContext: {runAsUser: 10001, runAsGroup: 10001, fsGroup: 10001, runAsNonRoot: true}
       containers:
         - name: app
-          image: ghcr.io/dbirks/youtube-studio/studio-app:sha-ac9e247@sha256:b6438def9d3a76787c9017861caa7bfd78dd3ff53744ff5fcbe3cde6327e8f1a
+          image: ghcr.io/dbirks/youtube-studio/studio-app:sha-ac8aa7b@sha256:6e35df0e3e410b1a225013ada63cbfe8569f33141c70ea3adef47f5bdc260e51
           envFrom:
             - configMapRef: {name: youtube-studio-config}
           env:
@@ -164,7 +164,7 @@ spec:
       securityContext: {runAsUser: 10001, runAsGroup: 10001, fsGroup: 10001, runAsNonRoot: true}
       containers:
         - name: director
-          image: ghcr.io/dbirks/youtube-studio/studio-app:sha-ac9e247@sha256:b6438def9d3a76787c9017861caa7bfd78dd3ff53744ff5fcbe3cde6327e8f1a
+          image: ghcr.io/dbirks/youtube-studio/studio-app:sha-ac8aa7b@sha256:6e35df0e3e410b1a225013ada63cbfe8569f33141c70ea3adef47f5bdc260e51
           command: [studio, worker]
           envFrom:
             - configMapRef: {name: youtube-studio-config}
@@ -216,7 +216,7 @@ spec:
         seccompProfile: {type: Unconfined}  # Chromium's and bwrap's own namespaces
       containers:
         - name: renderer
-          image: ghcr.io/dbirks/youtube-studio/studio-renderer:sha-ac9e247@sha256:0737ebbe62ab32381cca304014f49a70201e1ed6c47a0460eb74d858e21223c8
+          image: ghcr.io/dbirks/youtube-studio/studio-renderer:sha-ac8aa7b@sha256:a16a6cbd69c69b08393e741e976162ebd8e4e783c0e3ef04e3347431688a5e0d
           env:
             - {name: HOME, value: /tmp}
             - {name: RENDERER_SPOOL, value: /spool}
