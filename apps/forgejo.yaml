@@ -23,7 +23,8 @@ spec:
   url: oci://code.forgejo.org/forgejo-helm/forgejo
   ref:
     # Chart version = OCI tag. Latest: https://code.forgejo.org/forgejo-helm/forgejo-helm
-    tag: "17.1.4"
+    # 2026-12-21: 17.1.4 (Forgejo 15.0.6) -> 17.3.5 (Forgejo 15.0.14 LTS, supported to 2027-07-15; fixes CVE-2026-89094 RCE).
+    tag: "17.3.5"
 ---
 apiVersion: helm.toolkit.fluxcd.io/v2
 kind: HelmRelease
