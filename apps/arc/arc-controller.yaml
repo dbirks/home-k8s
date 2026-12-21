@@ -1,0 +1,69 @@
+# Official GitHub Actions Runner Controller (ARC) autoscaling scale-set controller.
+# Installs the manager and actions.github.com CRDs in arc-systems; runner scale sets
+# live separately in arc-runners. Docs:
+#   https://docs.github.com/en/actions/concepts/runners/actions-runner-controller
+#   https://github.com/actions/actions-runner-controller/releases/tag/gha-runner-scale-set-0.15.1
+# Chart 0.15.1 is the latest stable release as of 2026-12-21. Before upgrading, read
+# the release notes; install/upgrade CRDs=CreateReplace is intentional because Helm
+# does not upgrade CRDs. The 0.15.0 -> 0.15.1 upgrade needs no CRD replacement, but
+# later releases may differ. The controller image is pinned by tag and digest.
+# Naming derivation: https://github.com/actions/actions-runner-controller/blob/gha-runner-scale-set-0.15.1/charts/gha-runner-scale-set-controller/templates/_helpers.tpl
+# Token secret: SOPS file apps/arc/arc-github-token.enc.yaml, Secret arc-github-token
+# in arc-runners (key github_token), referenced by the scale-set manifest; not created here.
+# Add a repo: copy arc-intune-scheckcorp.yaml, remove its duplicate shared OCIRepository,
+# then rename the HelmRelease and change githubConfigUrl/runnerScaleSetName.
+# Verify: kubectl get hr -n arc-systems arc-controller; kubectl get pods -n arc-systems
+# Rollback: restore the previous chart tag and values through GitOps; review CRD notes first.
+---
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: arc-systems
+---
+apiVersion: source.toolkit.fluxcd.io/v1
+kind: OCIRepository
+metadata:
+  name: arc-controller
+  namespace: flux-system
+spec:
+  interval: 1h
+  url: oci://ghcr.io/actions/actions-runner-controller-charts/gha-runner-scale-set-controller
+  ref:
+    tag: "0.15.1"
+  layerSelector:
+    mediaType: application/vnd.cncf.helm.chart.content.v1.tar+gzip
+    operation: copy
+---
+apiVersion: helm.toolkit.fluxcd.io/v2
+kind: HelmRelease
+metadata:
+  name: arc-controller
+  namespace: arc-systems
+spec:
+  interval: 30m
+  # Explicit release name makes the controller ServiceAccount arc-controller-gha-rs-controller.
+  releaseName: arc-controller
+  targetNamespace: arc-systems
+  install:
+    crds: CreateReplace
+    remediation:
+      retries: 3
+  upgrade:
+    crds: CreateReplace
+    remediation:
+      retries: 3
+  chartRef:
+    kind: OCIRepository
+    name: arc-controller
+    namespace: flux-system
+  values:
+    replicaCount: 1
+    image:
+      repository: ghcr.io/actions/gha-runner-scale-set-controller
+      # The chart appends this tag field to the repository; include the digest here.
+      tag: "0.15.1@sha256:4b51a20db717b194e2f3fa96cfe2ddcb21602811f79053c75fd1a383517b9f90"
+    resources:
+      requests: { cpu: 100m, memory: 128Mi }
+      limits: { cpu: "1", memory: 512Mi }
+    nodeSelector:
+      kubernetes.io/hostname: talos-210-73x

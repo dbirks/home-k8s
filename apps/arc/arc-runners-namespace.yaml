@@ -1,0 +1,9 @@
+# Dedicated namespace for ARC ephemeral runners and their SOPS-encrypted GitHub token.
+# Keep arc-github-token.enc.yaml beside this file; never put a plaintext token in Git.
+# Verify: kubectl get namespace arc-runners
+# Rollback: restore the previous Namespace manifest version through GitOps.
+---
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: arc-runners
