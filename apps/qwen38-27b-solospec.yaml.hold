@@ -1,0 +1,244 @@
+# ============================================================================
+# Qwen3.8-27B SoloSpec (two-pass LoRA + LiteTree) on the laptop RTX 5090
+# (talos-8me-tcy, 32 GB, SM120, x86-64, driver 580.178.04), issue: none
+# assigned (task solospec-sglang-5090).
+#
+# WHAT: NVIDIA's released SGLang integration (NVlabs/SoloSpec @
+# 054ba23889a14c2757ccd1f12d75d0833759fdb0, serving/sglang_qwen38), serving the
+# target nvidia/Qwen3.8-27B-NVFP4 @ 482ca0f3 + adapter/head
+# nvidia/Qwen3.8-27B-SoloSpec @ 2e1c77c5, as model id `qwen3-8-27b` on ClusterIP
+# Service qwen38-27b-solospec:8000. Weights/adapter on the PVC from
+# apps/qwen38-27b-solospec-models.yaml.hold (the same PVC carries the runtime
+# built at init). Held until the orchestrator's laptop run is approved.
+#
+# IMAGE (registry API, Docker Hub 2026-12-16): NVIDIA's README cites
+# lmsysorg/sglang@sha256:ee633047... which is the arm64-only manifest inside the
+# OCI index sha256:a04d9a1a7ffe... (tag dev-nemotron3-5-lightning, built
+# 2026-08-11, SGLANG_BUILD_COMMIT d59c1ddf..., CUDA_VERSION=13.0.3,
+# Python 3.12). Its amd64 sibling is sha256:cfced3bc3ed04... from the same
+# build; pin the amd64 digest below. The image's NVIDIA_REQUIRE_CUDA list ends
+# at driver<576, so driver 580 must bypass the stale check with
+# NVIDIA_DISABLE_REQUIRE=1 (CUDA 13.0.3 matches 580's CUDA 13.0 ceiling).
+#
+# WHY ENV OVERRIDES + TWO RUNTIME PATCHES (evidence in the plan MD):
+#  * --fp4-gemm-backend: launcher defaults to flashinfer_cutedsl (SM100-only in
+#    FlashInfer 0.6.15: cute-dsl supports CC [100,103]); SM120 is supported by
+#    flashinfer_b12x (CC [120,121], CUDA>=13) or flashinfer_cutlass. Set b12x.
+#  * --host 0.0.0.0 + --served-model-name qwen3-8-27b: launcher passes neither
+#    (SGLang defaults host 127.0.0.1 / name=model_path) so the Service and the
+#    served id would not work. initContainer patches the copied launcher.
+#  * MAX_TOTAL_TOKENS=16384: bound the KV pool. SGLang resorts only 1 slot
+#    (74.8 MiB) of GDN state in its budget, but MambaPool allocates 2 slots +
+#    a 4.5 GiB intermediate_ssm buffer (32 draft tokens) because DLLM sets
+#    speculative_num_draft_tokens=32 while speculative_algorithm stays unset.
+#    Capping the pool at 16,384 tokens (1 GiB) leaves ~2.1 GiB for CUDA graphs
+#    and activations; raise only after measuring the "Post..." / free memory
+#    logs.
+#  * Dense LoRA deltas: the non-rolling setup() keeps ~3.75 GiB of dense BF16
+#    LoRA deltas on GPU past _bake_dual_weights_into_graphs() (unless graph
+#    capture is deferred, which it is not). initContainer replaces their
+#    storage with empty tensors after baking the 3.78 GiB draft NVFP4 copies;
+#    without this, 32 GB cannot even hold weights+state before KV (31.2 GiB
+#    excluding head, > 32 with head). The patch keeps the truthy marker list
+#    for eager swap paths and updates request_runtime.py's verified hash.
+#  * CHUNKED_PREFILL_SIZE=2048: 8,192-row prefill activations do not fit the
+#    remaining headroom on 32 GB.
+#
+# Images are pinned amd64 digests; no self-built image (runtime built into the
+# PVC by initContainer build-runtime). Runtime build compiles FlashInfer/CUTLASS
+# JIT on first boot: allow 40 min startup probe.
+#
+# Verify: wait-models init passes, build-runtime logs "runtime patches applied",
+# curl svc/qwen38-27b-solospec:8000/health and /get_model_info (or
+# /v1/models), then test /generate with the documented prompt; check logs for
+# "LinearSpec LoRA loaded", "DRAFT_NVFP4_ATTN ...", "Mamba Cache is allocated",
+# "Memory pool end"/"Load weight end" and free GPU memory. Rollback: hold this
+# Deployment (remove replicas 1) and keep the PVC; the runtime directory can be
+# rebuilt from git by deleting /data markers. Do not co-reside with another
+# whole-GPU engine on the laptop.
+# ============================================================================
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: qwen38-27b-solospec
+  namespace: default
+  labels: { app.kubernetes.io/name: qwen38-27b-solospec }
+spec:
+  replicas: 1
+  strategy: { type: Recreate }       # one 5090; never surge a second copy
+  selector:
+    matchLabels: { app.kubernetes.io/name: qwen38-27b-solospec }
+  template:
+    metadata:
+      labels: { app.kubernetes.io/name: qwen38-27b-solospec }
+    spec:
+      runtimeClassName: nvidia
+      enableServiceLinks: false
+      automountServiceAccountToken: false
+      nodeSelector: { home-k8s/egpu: rtx5090 }
+      terminationGracePeriodSeconds: 60
+      initContainers:
+        - name: wait-models
+          image: docker.io/library/python:3.12-slim@sha256:4a68d3169325c47e1bafbb86425220f03fbdff6f079a419e8d39407183288217
+          command: ["/bin/sh", "-c"]
+          args:
+            - "until [ -f /data/models/.verified-qwen38-27b-nvfp4-482ca0f3832238542f8f5295dde86b5f22711d80 ] && [ -f /data/models/.verified-solospec-pair-2e1c77c5e46b2553cb15bafde6ea8a33852eb879 ]; do echo waiting for models; sleep 15; done"
+          resources:
+            requests: { cpu: 10m, memory: 16Mi }
+            limits: { memory: 64Mi }
+          volumeMounts:
+            - { name: data, mountPath: /data, readOnly: true }
+        - name: build-runtime
+          image: docker.io/lmsysorg/sglang@sha256:cfced3bc3ed04ed98d6f1741cfda753bc653911e7a5352685286008e4b968519
+          command: ["/bin/bash", "-lc"]
+          args:
+            - |
+              set -euo pipefail
+              COMMIT=054ba23889a14c2757ccd1f12d75d0833759fdb0
+              mkdir -p /data/models /data/cache /data/run
+              # Pin NVlabs/SoloSpec exactly (shallow fetch by commit). setup.sh then
+              # fetches SGLang fec61318, downloads+patches FlashInfer 0.6.15, and
+              # applies the SoloSpec patches into /data/runtime.
+              if [ ! -f "/data/.solospec-src-$COMMIT" ]; then
+                rm -rf /data/solospec; mkdir -p /data/solospec
+                git -C /data/solospec init -q
+                git -C /data/solospec fetch -q --depth 1 https://github.com/NVlabs/SoloSpec.git "$COMMIT"
+                git -C /data/solospec checkout -q --detach FETCH_HEAD
+                touch "/data/.solospec-src-$COMMIT"
+              fi
+              if [ ! -f "/data/.solospec-runtime-$COMMIT" ]; then
+                cd /data/solospec/serving/sglang_qwen38
+                bash setup.sh /data/runtime
+                touch "/data/.solospec-runtime-$COMMIT"
+              fi
+              # Apply the two 32 GB/Service workarounds idempotently, keep the
+              # verified linear_spec.py hash in sync, and syntax-check it.
+              python3 - <<'PY'
+              import hashlib, re
+              from pathlib import Path
+              p = Path('/data/solospec/serving/sglang_qwen38/_launch_server.sh')
+              s = p.read_text()
+              if 'SGLANG_HTTP_HOST' not in s:
+                  needle = '    --port "$PORT"\n'
+                  assert s.count(needle) == 1
+                  s = s.replace(
+                      needle,
+                      '    --host "${SGLANG_HTTP_HOST:-0.0.0.0}" --served-model-name qwen3-8-27b --port "$PORT"\n',
+                  )
+                  p.write_text(s)
+              p = Path('/data/runtime/sglang/python/sglang/srt/dllm/algorithm/linear_spec.py')
+              s = p.read_text()
+              marker = '# 32GB workaround: release dense LoRA delta storage after baked draft copies'
+              if marker not in s:
+                  anchor = '\n    def _load_lora_deltas(self, model_runner: ModelRunner) -> None:\n'
+                  assert s.count(anchor) == 1
+                  insert = '''
+                      # 32GB workaround: release dense LoRA delta storage after baked draft copies; keep marker list truthy for eager swap paths
+                      if self._lora_deltas:
+                          self._lora_deltas = [
+                              (p, torch.empty(0, dtype=torch.bfloat16, device=p.device), m)
+                              for p, _old, m in self._lora_deltas
+                          ]
+              '''
+                  s = s.replace(anchor, insert + anchor, 1)
+                  p.write_text(s)
+              p = Path('/data/solospec/serving/sglang_qwen38/request_runtime.py')
+              s = p.read_text()
+              newhash = hashlib.sha256(
+                  Path('/data/runtime/sglang/python/sglang/srt/dllm/algorithm/linear_spec.py').read_bytes()
+              ).hexdigest()
+              pat = re.compile(r'("dllm/algorithm/linear_spec\.py":\s*")([0-9a-f]{64})(")')
+              m = pat.search(s)
+              assert m, 'request_runtime hash entry missing'
+              if m.group(2) != newhash:
+                  s = s[:m.start(2)] + newhash + s[m.end(2):]
+                  p.write_text(s)
+              print('runtime patches applied; linear_spec sha', newhash)
+              PY
+              python3 -m py_compile /data/runtime/sglang/python/sglang/srt/dllm/algorithm/linear_spec.py
+          env:
+            - { name: HOME, value: /tmp }
+            - { name: PIP_NO_CACHE_DIR, value: "1" }
+          resources:
+            requests: { cpu: 500m, memory: 512Mi }
+            limits: { cpu: "4", memory: 4Gi }
+          volumeMounts:
+            - { name: data, mountPath: /data }
+      containers:
+        - name: main
+          image: docker.io/lmsysorg/sglang@sha256:cfced3bc3ed04ed98d6f1741cfda753bc653911e7a5352685286008e4b968519
+          command: ["python3"]
+          args:
+            - /data/solospec/serving/sglang_qwen38/launch.py
+            - --runtime
+            - /data/runtime
+            - --model-dir
+            - /data/models/qwen38-27b-nvfp4
+            - --pair
+            - /data/models/solospec-adapter
+            - --output
+            - /data/run
+            - --port
+            - "8000"
+            - --gpu
+            - "0"
+          env:
+            - { name: HOME, value: /data/cache }
+            - { name: SOLOSPEC_CACHE_ROOT, value: /data/cache/solospec }
+            - { name: TORCH_EXTENSIONS_DIR, value: /data/cache/torch_extensions }
+            - { name: PYTHONDONTWRITEBYTECODE, value: "1" }
+            - { name: HF_HUB_OFFLINE, value: "1" }
+            - { name: TRANSFORMERS_OFFLINE, value: "1" }
+            - { name: HF_HUB_DISABLE_TELEMETRY, value: "1" }
+            - { name: SGLANG_DISABLE_USAGE_STATS, value: "1" }
+            - { name: DO_NOT_TRACK, value: "1" }
+            - { name: NVIDIA_VISIBLE_DEVICES, value: "all" }
+            - { name: CUDA_DISABLE_CONTROL, value: "true" }    # HAMi allocator passthrough; sole GPU tenant
+            - { name: NVIDIA_DISABLE_REQUIRE, value: "1" }     # image REQUIRE list stops at driver<576; 580 supports CUDA 13.0
+            - { name: SGLANG_HTTP_HOST, value: "0.0.0.0" }
+            - { name: MEM_FRACTION_STATIC, value: "0.78" }
+            - { name: CHUNKED_PREFILL_SIZE, value: "2048" }
+            - { name: MAX_TOTAL_TOKENS, value: "16384" }
+            - { name: FP4_GEMM_BACKEND, value: "flashinfer_b12x" }   # SM120 native; fallback flashinfer_cutlass
+          ports:
+            - { name: http, containerPort: 8000 }
+          startupProbe:                  # first boot compiles FlashInfer/CUTLASS JIT; allow 40 min
+            httpGet: { path: /health, port: http }
+            periodSeconds: 10
+            timeoutSeconds: 5
+            failureThreshold: 240
+          livenessProbe:
+            httpGet: { path: /health, port: http }
+            periodSeconds: 20
+            timeoutSeconds: 10
+            failureThreshold: 6
+          readinessProbe:
+            httpGet: { path: /health, port: http }
+            periodSeconds: 10
+            timeoutSeconds: 10
+          resources:
+            # whole 5090 through HAMi, mirroring apps/qwen4-35b-vllm.yaml. 27 Gi
+            # leaves ~3.5 GiB of the 30.5 GiB allocatable host RAM for the node.
+            limits: { nvidia.com/gpu: "1", nvidia.com/gpumem-percentage: "100", cpu: "6", memory: 27Gi }
+            requests: { cpu: "2", memory: 12Gi }
+          volumeMounts:
+            - { name: data, mountPath: /data }
+            - { name: dshm, mountPath: /dev/shm }
+      volumes:
+        - name: data
+          persistentVolumeClaim:
+            claimName: qwen38-27b-solospec-models
+        - name: dshm
+          emptyDir: { medium: Memory, sizeLimit: 2Gi }
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: qwen38-27b-solospec
+  namespace: default
+  labels: { app.kubernetes.io/name: qwen38-27b-solospec }
+spec:
+  type: ClusterIP
+  selector: { app.kubernetes.io/name: qwen38-27b-solospec }
+  ports:
+    - { name: http, port: 8000, targetPort: http }

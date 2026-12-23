@@ -1,0 +1,19 @@
+# (from nemotron-decision-models.yaml) # NVIDIA Nemotron 3.5 Decision 8B (OpenMDW-1.1) -> BF16 GGUF for llama.cpp on a bigly R9700 (apps/nemotron-decision.yaml).
+# (from nemotron-decision-models.yaml) # No official GGUF exists, and Radiance has no plugin for this arch (NemotronForDecision / model_type ministral3), so we
+# (from nemotron-decision-models.yaml) # convert with llama.cpp's own converter (decision support: ggml-org/llama.cpp#33620, first in b13263; we pin b13326).
+# (from nemotron-decision-models.yaml) # BF16, not quantized: 17 GB fits the 32 GB card with 64K of KV, and keeps option probabilities identical to the reference.
+# (from nemotron-decision-models.yaml) # bigly has ~86 GB free on /var with a ~50 GB eviction floor, so the 17 GB download + 17 GB GGUF are built on the main
+# (from nemotron-decision-models.yaml) # node's HDD, served over a ClusterIP Service, and only the GGUF (sha256-checked) is copied to bigly's NVMe.
+# (from nemotron-decision-models.yaml) # Once nemotron-decision-fetch has written /models/.verified, rename this file's build half to .hold (or delete the Jobs).
+# Build workspace PVC split out 2026-12-23 so holding the bigly weights file (issue 196) does not prune it.
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: nemotron-decision-build-hdd
+  namespace: default
+spec:
+  accessModes: ["ReadWriteOnce"]
+  storageClassName: local-path-hdd
+  resources:
+    requests:
+      storage: 60Gi
