@@ -57,8 +57,8 @@ data:
         placement: all_vram       # 19.93 GiB weights on-card; only the 2.50 GiB embedding is off-card (card layout)
         weights-disk-tier: false  # never true here: #1162 disk tier + prefill-span fault
         max-model-len: 262144     # card-tested; i8 KV pool 9.82 GiB = 5.7 full sessions (we run 2 slots)
-        max-num-seqs: 2           # = the 5090 Collective concurrency (apps/llm-collective-contributor.yaml); the card
-                                  # tested 8 slots - the KV pool has room, but pooling duty is 2 concurrent
+        max-num-seqs: 4           # 2026-12-23 first start at 2: KV 3.48 GiB for 2 x 262,144, 6.55 GiB VRAM "unusable"
+                                  # (both sides at their ceiling) -> 4 slots use it (~6.96 GiB). Card tested 8.
         max-num-batched-tokens: 2048  # card-tested; guide: 2048-4096 typical for large models
         kv-cache-dtype: i8        # card's serve block; #1618 regression closed but fix release unconfirmed -> needle-test
         vision-tower-placement: vram  # BF16 tower is in the .rad and card-resident in the measured layout; host RAM is tight
@@ -146,8 +146,8 @@ spec:
             failureThreshold: 6
           resources:
             requests: { amd.com/gpu: "1", cpu: "1", memory: 4Gi }
-            limits: { amd.com/gpu: "1", cpu: "2", memory: 6Gi }   # sizing math in the header; raise to 8Gi if the first
-                                                                 # load is OOMKilled (loader-buffer peak unconfirmed)
+            limits: { amd.com/gpu: "1", cpu: "2", memory: 10Gi }  # 6Gi was OOMKilled during load 2026-12-23 (loader
+                                                                 # buffers + 2.51 GiB pinned embedding); qwen4 steady ~4.6 of its 9Gi
           volumeMounts:
             - { name: models, mountPath: /models, readOnly: true }
             - { name: config, mountPath: /config, readOnly: true }
