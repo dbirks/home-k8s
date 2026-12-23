@@ -177,7 +177,7 @@ metadata:
   namespace: default
   labels: { app.kubernetes.io/name: amphionlive-voice-control }
 spec:
-  replicas: 0   # PARKED (#196): the 5090 runs Valen whole-card (gpu-memory-utilization 0.60 ~ 19.2 GiB);
+  replicas: 1   # 2026-12-23: NF4, beside Valen FP8 on the 5090 (#196)
                 # AmphionLive BF16 needs ~22.5-28 GiB, so the two cannot share. Scale Valen to 0 first.
   strategy: { type: Recreate }
   selector:
@@ -230,6 +230,8 @@ spec:
               uv pip install --python "$PY" -r "$A/model_serving/requirements-nemo.txt" -c "$A/model_serving/constraints.txt"
               # The adapter sidecar (ConfigMap amphionlive-adapter) needs aiohttp.
               uv pip install --python "$PY" aiohttp==3.14.5
+              # NF4 Thinker (AMPHIONLIVE_THINKER_NF4=1, model.py:491) needs bitsandbytes; not in upstream requirements.
+              uv pip install --python "$PY" bitsandbytes==0.51.0
               echo "$STAMP" > /data/venv/.amphion-stamp
               fi
               # Same smoke check setup_env.sh runs: NeMo ASR imports + Silero VAD load.
@@ -283,11 +285,14 @@ spec:
             - { name: XDG_DATA_HOME, value: /data/xdg }
             - { name: HF_HUB_OFFLINE, value: "1" }        # init container did the download; --local-files-only
             - { name: NVIDIA_VISIBLE_DEVICES, value: all }
-            - { name: CUDA_DISABLE_CONTROL, value: "true" }   # HAMi hook off; whole card via the limits below
+            - { name: CUDA_DISABLE_CONTROL, value: "true" }   # HAMi hook off (it breaks CUDA graphs/torch); the slice below is ledger only
+            # 2026-12-23 (#196): 4-bit NF4 Thinker (~12-13 GiB) so it shares the 5090 with Valen FP8 (~15 GB). Upstream's
+            # VoiceControl path calls amphionlive1.model.load_model, which reads this. Quality vs BF16 is unvalidated upstream.
+            - { name: AMPHIONLIVE_THINKER_NF4, value: "1" }
           resources:
             requests: { cpu: "2", memory: 4Gi }
-            # BF16 is constructed on CPU then moved to CUDA: the loader can transiently hold CPU copies.
-            limits: { nvidia.com/gpu: "1", nvidia.com/gpumem-percentage: "100", cpu: "6", memory: 24Gi }
+            # HAMi ledger: valen 15360 + amphion 16384 = 31744 of 32607 MiB. gpucores 50 so the two pods can share.
+            limits: { nvidia.com/gpu: "1", nvidia.com/gpumem: "16384", nvidia.com/gpucores: "50", cpu: "6", memory: 20Gi }
           volumeMounts:
             - { name: data, mountPath: /data }
             - { name: token, mountPath: /run/amphion }

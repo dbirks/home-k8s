@@ -134,7 +134,7 @@ spec:
             - { name: VLLM_PLUGINS, value: valen }
             - { name: VLLM_USE_V2_MODEL_RUNNER, value: "0" }
             - { name: NVIDIA_VISIBLE_DEVICES, value: all }
-            - { name: CUDA_DISABLE_CONTROL, value: "true" }   # HAMi hook off (it would make vLLM see a 20 GB card); sole tenant
+            - { name: CUDA_DISABLE_CONTROL, value: "true" }   # HAMi hook off (it would make vLLM see only its slice; util is vs the full card)
             - { name: VLLM_NO_USAGE_STATS, value: "1" }
             - { name: DO_NOT_TRACK, value: "1" }
             - { name: PYTHONUNBUFFERED, value: "1" }
@@ -156,7 +156,9 @@ spec:
             failureThreshold: 6
           resources:
             requests: { cpu: "2", memory: 4Gi }
-            limits: { nvidia.com/gpu: "1", nvidia.com/gpumem-percentage: "100", cpu: "6", memory: 16Gi }   # sole tenant for now (as muse-glimmer / qwen4-vllm)
+            # 2026-12-23: shares the 5090 with AmphionLive NF4. HAMi hook is off (CUDA_DISABLE_CONTROL), so this is a ledger
+            # slice; the real cap is --gpu-memory-utilization 0.44 (~13.8 GiB; measured 15.1 GB total with CUDA context).
+            limits: { nvidia.com/gpu: "1", nvidia.com/gpumem: "15360", nvidia.com/gpucores: "50", cpu: "6", memory: 16Gi }
           volumeMounts:
             - { name: models, mountPath: /models, readOnly: true }
             - { name: plugins, mountPath: /plugins, readOnly: true }
