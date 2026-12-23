@@ -32,7 +32,7 @@ metadata:
   namespace: default
   labels: { app.kubernetes.io/name: valen-decision-gguf }
 spec:
-  replicas: 1   # 2026-12-23 trial on card 0 (Glimmer parked)
+  replicas: 0   # PARKED 2026-12-23 after the trial: works (answers match the 5090 copy), ~2.0 s per screenshot read vs ~0.11 s on the 5090
   strategy: { type: Recreate }
   selector:
     matchLabels: { app.kubernetes.io/name: valen-decision-gguf }

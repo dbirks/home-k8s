@@ -88,7 +88,7 @@ metadata:
   namespace: default
   labels: { app.kubernetes.io/name: muse-glimmer-radiance }
 spec:
-  replicas: 0   # 2026-12-23 trial: card 0 lent to Valen GGUF on HIP (apps/valen-decision-gguf.yaml), user OK'd booting Glimmer
+  replicas: 1
   strategy: { type: Recreate }
   selector:
     matchLabels: { app.kubernetes.io/name: muse-glimmer-radiance }

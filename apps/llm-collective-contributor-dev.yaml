@@ -101,23 +101,22 @@ data:
       # 2026-12-23 (#196): MOVED to bigly R9700 card 0, Danielkgr IQ4R pack on Radiance 2.10.0 (apps/muse-glimmer-radiance.yaml),
       # freeing the 5090 for Valen/AmphionLive. 3 seqs x 262,144 (prod 2 + dev 1). Tested chat/tools/vision; ~81 tok/s single stream.
       # Rollback: url http://muse-glimmer..., model glimmer_1_5, apps/muse-glimmer.yaml replicas 1.
-      # PARKED 2026-12-23: card 0 lent to the Valen HIP trial (#196).
-      # - name: muse-glimmer
-      #   url: http://muse-glimmer-radiance.default.svc.cluster.local:8000
-      #   protocols: [openai]
-      #   concurrency: 1
-      #   models:
-      #     - alias: muse-glimmer-1-5-30b   # = justin-dickey's alias, so the two pool (both 262144 ctx)
-      #       model: muse-glimmer-1-5-30b
-      #       limits:
-      #         context: 262144
-      #       reasoning:
-      #         levels:
-      #           - low
-      #           - medium
-      #           - high
-      #           - xhigh
-      #       inputs: [text, image]   # Radiance IQ4R pack: BF16 vision tower
+      - name: muse-glimmer
+        url: http://muse-glimmer-radiance.default.svc.cluster.local:8000
+        protocols: [openai]
+        concurrency: 1
+        models:
+          - alias: muse-glimmer-1-5-30b   # = justin-dickey's alias, so the two pool (both 262144 ctx)
+            model: muse-glimmer-1-5-30b
+            limits:
+              context: 262144
+            reasoning:
+              levels:
+                - low
+                - medium
+                - high
+                - xhigh
+            inputs: [text, image]   # Radiance IQ4R pack: BF16 vision tower
       # PARKED 2026-12-18 for the NemoChonk Nano trial (#194); was LIVE 2026-12-15..12-18. Rollback = uncomment, flip replicas.
       # DeepSeek-V4.1-Flash-1214 GSQ-RCO IQ2_XXS on Basalt v0.7.3, whole RTX PRO 6000 (apps/deepseek41-1214-basalt.yaml, #194),
       # 2026-12-15 in place of Pennyroyal Flash-Next. --max-running 12 (prod 10 + dev 2), 1M context, fp8 KV in one elastic
