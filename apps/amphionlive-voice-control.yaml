@@ -218,6 +218,8 @@ spec:
                           "https://codeload.github.com/NVIDIA-NeMo/Speech/tar.gz/097dfe9e2f55baf653b83035868bdc89849f1b47"):
                   tarfile.open(fileobj=io.BytesIO(urllib.request.urlopen(url, timeout=600).read())).extractall("/data/src")
               PY
+              # texterrors (from requirements-nemo) has no wheel for py3.12 and compiles C++; the slim image has no compiler.
+              command -v g++ >/dev/null || { apt-get update -qq && apt-get install -y -qq --no-install-recommends g++ >/dev/null; }
               uv venv --python /usr/local/bin/python3 /data/venv
               PY=/data/venv/bin/python
               # Order per upstream model_serving/scripts/setup_env.sh --voice-control: torch from the
