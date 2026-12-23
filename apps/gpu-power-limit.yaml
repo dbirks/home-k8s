@@ -114,7 +114,7 @@ spec:
               # 2026-12-23: PRO 6000 -> 400 W, user's explicit request ("up the power cap to 400w and see how the speeds
               # fare"), NemoChonk on Basalt alone on the card. History above: 400 W FULLCHIP-reset twice before (with more
               # co-resident processes). Roll back = drop the "PRO 6000=400" entry (falls back to TARGET_WATTS 300).
-              value: "RTX 5090=575,PRO 6000=400"
+              value: "RTX 5090=575"   # PRO 6000=400 trialled 2026-12-23 (A/B vs 300 W); back to the 300 W fallback
             - name: INTERVAL
               value: "60"
             - name: HEARTBEAT_PASSES
