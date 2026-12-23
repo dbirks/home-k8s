@@ -1,0 +1,173 @@
+# Muse Glimmer 1.5 30B (Danielkgr IQ4R Radiance pack) on StillDeadcode Radiance 2.10.0, one bigly Radeon AI PRO
+# R9700 card 0 (#196; the card freed by parking nemotron-decision). User approved 2026-12-23.
+# Weights: apps/muse-glimmer-radiance-models.yaml (Muse-Glimmer-1.5-30B-IQ4R.rad @ b2cc2604, 22.44 GiB,
+#   sha256 ab4b0d5d...; IQ4R GPTQ-fitted + int8 head + BF16 vision tower + DFlash2 drafter + template, one RAD2 file).
+# Card facts (model card, measured on identical hardware - one R9700 gfx1201, Radiance 2.10.0, TP1):
+#   19.93 GiB weights on-card, 2.50 GiB token embedding pinned in HOST RAM, 9.82 GiB i8 KV = 5.7 full 262,144-token
+#   sessions, 31.49 GiB peak VRAM (engine takes all free memory), 256 MiB GPU headroom. 56.04 tok/s pooled in a
+#   medium-effort coding session; top-1 91.36% vs BF16, mean KL 0.108 (weakest published single-card 1.5 pack).
+# SIZING (bigly: 15.5 GiB host RAM total / 15.08 allocatable, no swap; qwen4-35b-radiance keeps card 1 with a 9Gi
+#   limit and a measured 4.6 GB peak):
+#   memory requests 4Gi / limit 6Gi = 2.5 GiB embedding pin + ~1.9 GiB checkpoint slots (Radiance caps slots at an
+#   eighth of host RAM) + loader buffers. UNCONFIRMED RISK: the qwen38 analog (22.6 GiB .rad) needed ~4 GiB of
+#   loader buffers at load (7.5-8.6 GB peak, 7Gi OOMKilled); if this pod is OOMKilled on first load, raise the
+#   limit to 8Gi - qwen4's REAL peak is 4.6 GB of its 9Gi, so the host has ~4 GiB under qwen4's ceiling.
+#   Node-wide pinned budget: amdgpu ttm.pages_limit = 7.77 GiB; qwen4 pins ~3.2 GiB, Glimmer ~4.4 GiB (embedding +
+#   slots) -> ~7.6 GiB total, AT the cap. Watch for "cannot be held in host memory" style failures; drop
+#   checkpoint-slots to 16 if the node-wide pin budget is the problem.
+# KNOWN ISSUES:
+#   - Quality gate before the Collective switch: 91.36% top-1 is narrow evidence; A/B against the 5090 baseline
+#     (apps/muse-glimmer.yaml, cuda-int4-text-vision) on coding/tools/needles. Until then use machine-qualified ids.
+#   - No spatial video pooling (needs >= 2.11.0 / PR #1433); still-image + short-video identification verified.
+#   - #1618 i8-KV long-context accuracy regression: CLOSED, fix release UNCONFIRMED -> run long-context needles
+#     before trusting this for Collective duty.
+#   - #1117 draft-window adaptive wrong prefix-cache hits: NEVER set adaptive. #1228 spec window >= 16 corrupts:
+#     15 exact. #1162 disk-tier fault: weights-disk-tier false. (Same trio handled in apps/qwen4-35b-radiance.yaml.)
+#   - RDNA3 (gfx11) cannot serve this pack (no SWA attention kernels until PRs #1442/#1443); we are gfx1201.
+#   - DOWNLOAD GUARD: as of 2026-12-23 bigly has 105.5 GB free and the download would leave ~79.3 GB < the 85 GB
+#     floor, so the Job refuses until a parked bigly PVC is freed (see the models file header).
+# VERIFY:
+#   kubectl logs deploy/muse-glimmer-radiance -c radiance   (startup; expect ~19.93 GiB on-card + 2.50 GiB host pin)
+#   kubectl port-forward svc/muse-glimmer-radiance 18602:8000
+#   curl localhost:18602/v1/models                          (id muse-glimmer-1-5-30b)
+#   curl localhost:18602/v1/chat/completions -d '{"model":"muse-glimmer-1-5-30b","messages":[{"role":"user","content":"hi"}]}'
+#   then an image-input chat (mm-max-patches 16384) and a long-context needle pair.
+# ROLLBACK: replicas 0 here. The 5090 apps/muse-glimmer.yaml stays as is for now; the orchestrator switches the
+#   Collective alias back to it. Keep BOTH models files applied: holding them makes Flux delete the weights.
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: muse-glimmer-radiance
+  namespace: default
+data:
+  radiance.yaml: |
+    server:
+      host: 0.0.0.0
+      port: 8000
+    memory:
+      gpu-headroom-mib: 256       # the card's measured setting ("the server used 256 MiB GPU headroom"); qwen4 uses 128
+      queue-reserve: 2            # live-engine convention: fewer ready hardware queues, more VRAM for KV
+      host-headroom-mib: 512      # Radiance budgets host pins against the pod cgroup minus this; the 4096 default
+                                  # refused loads (medgemma-radiance skill, qwen38-27b-radiance skill)
+    models:
+      muse-glimmer-1-5-30b:       # config key = the id clients send as "model" = the Collective alias
+        model: /models/Muse-Glimmer-1.5-30B-IQ4R.rad
+        tp: 1                     # the pod is given exactly one card (card 0); no P2P on bigly -> TP1
+        placement: all_vram       # 19.93 GiB weights on-card; only the 2.50 GiB embedding is off-card (card layout)
+        weights-disk-tier: false  # never true here: #1162 disk tier + prefill-span fault
+        max-model-len: 262144     # card-tested; i8 KV pool 9.82 GiB = 5.7 full sessions (we run 2 slots)
+        max-num-seqs: 2           # = the 5090 Collective concurrency (apps/llm-collective-contributor.yaml); the card
+                                  # tested 8 slots - the KV pool has room, but pooling duty is 2 concurrent
+        max-num-batched-tokens: 2048  # card-tested; guide: 2048-4096 typical for large models
+        kv-cache-dtype: i8        # card's serve block; #1618 regression closed but fix release unconfirmed -> needle-test
+        vision-tower-placement: vram  # BF16 tower is in the .rad and card-resident in the measured layout; host RAM is tight
+        checkpoint-slots: 32      # card-tested; ~1.9 GiB pinned (Radiance caps slots at 1/8 host RAM); see header pin budget
+        num-speculative-tokens: 15 # DFlash2 bundled; card-tested 15 (30.95% draft acceptance); >= 16 corrupts (#1228).
+                                   # Do NOT add draft-window: adaptive (#1117 wrong prefix-cache hits on tp1).
+        prefix-cache-mib: 0       # ZDR: no host-RAM prefix tier (card used 4096; our convention for Collective-facing
+                                  # engines is 0 - GPU prefix reuse stays on)
+        mm-max-patches: 16384     # card's vision setting
+        temp: 1.0                 # card's sampling defaults (Muse Glimmer's QAT-tuned sampling)
+        top-p: 0.95
+        top-k: 64
+        reasoning-effort-map: {max: xhigh}  # card-tested map: the template accepts low/medium/high/xhigh natively;
+                                   # only "max" needs mapping. The Collective's muse-glimmer block sends low..xhigh
+                                   # (no "none"), and the template handles thinking-off on plain chat natively.
+                                   # If the Collective starts sending "none", add "none": "off" (unconfirmed).
+        default-max-tokens: 16384 # card's values; relax if Collective workers ask for longer replies
+        max-tokens-cap: 16384
+        # No server.api-key (cluster-internal, same user decision as every LLM engine); no default chat-template-kwargs.
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: muse-glimmer-radiance
+  namespace: default
+  labels: { app.kubernetes.io/name: muse-glimmer-radiance }
+spec:
+  replicas: 1
+  strategy: { type: Recreate }
+  selector:
+    matchLabels: { app.kubernetes.io/name: muse-glimmer-radiance }
+  template:
+    metadata:
+      labels: { app.kubernetes.io/name: muse-glimmer-radiance }
+    spec:
+      schedulerName: hami-scheduler
+      enableServiceLinks: false
+      automountServiceAccountToken: false
+      shareProcessNamespace: true  # pause is PID 1 (upstream runs --init so SIGTERM reaches the engine)
+      terminationGracePeriodSeconds: 60
+      nodeSelector: { kubernetes.io/hostname: bigly, home-k8s/vendor: amd }
+      tolerations:
+        - { key: dedicated, operator: Equal, value: amd, effect: NoSchedule }
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1000
+        runAsGroup: 1000
+        seccompProfile: { type: RuntimeDefault }
+      initContainers:
+        # wait for the download Job's verified marker (the Job's guard refuses while disk is below the floor)
+        - name: wait-ready
+          image: docker.io/stilldeadcode/radiance:2.10.0@sha256:b2faff5c248335e575bbbec60327ccfa6848bce42ab2f016a3abe58795acfa44
+          command: ["busybox", "sh", "-c", "until [ -f /models/.verified-Muse-Glimmer-1.5-30B-IQ4R.rad-b2cc2604d3030ede81749d50f21e8d001f5c7340 ]; do echo waiting for weights; sleep 15; done"]
+          securityContext: { allowPrivilegeEscalation: false, capabilities: { drop: ["ALL"] }, readOnlyRootFilesystem: true }
+          resources:
+            requests: { cpu: 10m, memory: 16Mi }
+            limits: { memory: 64Mi }
+          volumeMounts:
+            - { name: models, mountPath: /models, readOnly: true }
+      containers:
+        - name: radiance
+          # 2.10.0: the version the pack was tested on (Danielkgr card); same digest as qwen4-35b-radiance.
+          image: docker.io/stilldeadcode/radiance:2.10.0@sha256:b2faff5c248335e575bbbec60327ccfa6848bce42ab2f016a3abe58795acfa44
+          args: ["--config", "/config/radiance.yaml"]
+          ports:
+            - { name: http, containerPort: 8000 }
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities: { drop: ["ALL"] }
+            readOnlyRootFilesystem: true
+          env:
+            - { name: HOME, value: /tmp }
+          startupProbe:            # 24.1 GB .rad cold load (19.93 GiB to VRAM + 2.50 GiB embedding pin); allow 10 min,
+            httpGet: { path: /health, port: http }   # same budget qwen4-35b-radiance settled on; raise if the first load
+            periodSeconds: 10      # needs more (unconfirmed - the card does not report load time)
+            failureThreshold: 60
+          readinessProbe:
+            httpGet: { path: /health, port: http }
+            periodSeconds: 10
+            timeoutSeconds: 5
+          livenessProbe:           # conservative: a long prefill must not look like a hang
+            httpGet: { path: /health, port: http }
+            periodSeconds: 30
+            timeoutSeconds: 10
+            failureThreshold: 6
+          resources:
+            requests: { amd.com/gpu: "1", cpu: "1", memory: 4Gi }
+            limits: { amd.com/gpu: "1", cpu: "2", memory: 6Gi }   # sizing math in the header; raise to 8Gi if the first
+                                                                 # load is OOMKilled (loader-buffer peak unconfirmed)
+          volumeMounts:
+            - { name: models, mountPath: /models, readOnly: true }
+            - { name: config, mountPath: /config, readOnly: true }
+            - { name: tmp, mountPath: /tmp }
+      volumes:
+        - name: models
+          persistentVolumeClaim: { claimName: muse-glimmer-radiance-models, readOnly: true }
+        - name: config
+          configMap: { name: muse-glimmer-radiance }
+        - name: tmp
+          emptyDir: { sizeLimit: 1Gi }
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: muse-glimmer-radiance
+  namespace: default
+  labels: { app.kubernetes.io/name: muse-glimmer-radiance }
+spec:
+  type: ClusterIP
+  selector: { app.kubernetes.io/name: muse-glimmer-radiance }
+  ports:
+    - { name: http, port: 8000, targetPort: http }

@@ -1,0 +1,107 @@
+# Muse Glimmer 1.5 30B IQ4R (Danielkgr Radiance pack) for one bigly R9700 (apps/muse-glimmer-radiance.yaml, #196):
+#   weights PVC + download Job.
+#   /models/Muse-Glimmer-1.5-30B-IQ4R.rad
+#    Danielkgr/Muse-Glimmer-1.5-30B-IQ4R-Radiance @ b2cc2604d3030ede81749d50f21e8d001f5c7340 (2026-12-20)
+#    IQ4R GPTQ-fitted (79,065-token calibration) + int8 head + BF16 vision tower + DFlash2 drafter + tokenizer/template,
+#    all in one RAD2 file: 24,096,296,960 bytes (22.44 GiB), sha256 ab4b0d5d... (HF tree API lfs.oid). Apache-2.0.
+#    Tested on Radiance 2.10.0 / gfx1201 TP1; top-1 91.36% vs BF16, KL 0.108; 31.49 GiB peak VRAM, 262,144 ctx i8 KV.
+#    The card has NO chat-template sidecar: the template is adapted inside the .rad ("disabling thinking on plain
+#    chat requests"). Sidecars downloaded for provenance only: README.md, SHA256SUMS, results.json.
+# Disk: bigly evicts pods below 15% free (74.6 GB). The Job refuses to start if it would leave < 85 GB.
+#   AS OF 2026-12-23 the guard REFUSES: 105.48 GB free - 24.10 GB file - 2.1 GB reserves = ~79.3 GB < 85 GB floor.
+#   Free one of the parked bigly PVCs first (do not delete live data): nemotron-decision-models (20Gi, parked #196),
+#   qwen-image-radiance-models (25Gi, parked 2026-12-15), minicpm5-15b-models/-q4/-awq (20+15+15Gi),
+#   inkling2-mini-radiance-models (25Gi). ~10 GB freed is enough to clear the floor.
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: muse-glimmer-radiance-models
+  namespace: default
+spec:
+  accessModes: ["ReadWriteOnce"]
+  storageClassName: local-path
+  resources:
+    requests:
+      storage: 30Gi     # 22.44 GiB .rad + ~3 GiB sidecars/staging headroom
+---
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: muse-glimmer-radiance-models-download
+  namespace: default
+spec:
+  ttlSecondsAfterFinished: 3600
+  backoffLimit: 3
+  template:
+    spec:
+      restartPolicy: OnFailure
+      enableServiceLinks: false
+      automountServiceAccountToken: false
+      nodeSelector: { kubernetes.io/hostname: bigly, home-k8s/vendor: amd }
+      tolerations:
+        - { key: dedicated, operator: Equal, value: amd, effect: NoSchedule }
+      containers:
+        - name: dl
+          # python:3.12-slim, pinned by tag digest (multi-arch index sha256:5b5fe805... from hub.docker.com/v2/.../tags/3.12-slim)
+          image: docker.io/library/python:3.12-slim@sha256:5b5fe805d367f8f5a359ded6ab2652b7f9a206453ee6ee789c0045ba6ec15016
+          command: ["/bin/bash", "-lc"]
+          args:
+            - |
+              set -euo pipefail
+              REV=b2cc2604d3030ede81749d50f21e8d001f5c7340
+              F=Muse-Glimmer-1.5-30B-IQ4R.rad
+              SHA=ab4b0d5df3a23d80851ef94325d73519c2d259b972a2940c7cf20bf5e6fb5a09
+              SIZE=24096296960
+              MARK=/models/.verified-$F-$REV
+              if [ -f "$MARK" ]; then echo "already verified"; ls -l /models; exit 0; fi
+              # Free-space guard FIRST (before pip/download): refuse if the download + engine image + staging would
+              # leave < 85,000,000,000 B free on the /models filesystem (same /var as kubelet counts).
+              # The constants below are the SAME pack as F; change them together when switching pack.
+              python3 - <<'PY'
+              import os, sys
+              SIZE = 24096296960           # container file, bytes
+              IMAGE_RESERVE = 2_000_000_000 # radiance 2.10.0 already pulled on bigly (qwen4-35b-radiance runs it); conservative
+              STAGING = 100_000_000         # sidecars + .incomplete/.staging headroom (one copy of SIZE is the file itself)
+              FLOOR = 85_000_000_000        # brief floor: >= 85 GB free (kubelet evicts at 15% = 74.6 GB)
+              st = os.statvfs("/models")
+              avail = st.f_bavail * st.f_frsize
+              after = avail - SIZE - IMAGE_RESERVE - STAGING
+              print(f"/models avail={avail} B  - file={SIZE}  - image_reserve={IMAGE_RESERVE}  - staging={STAGING}  = {after} B  floor={FLOOR} B", flush=True)
+              if after < FLOOR:
+                  print(f"REFUSING: download would leave {after} B ({after/1e9:.2f} GB) < 85 GB. Free a parked bigly PVC first "
+                        f"(nemotron-decision-models 20Gi, qwen-image-radiance-models 25Gi, minicpm5-15b-* 50Gi, "
+                        f"inkling2-mini-radiance-models 25Gi).", flush=True)
+                  sys.exit(1)
+              PY
+              pip install -q -U "huggingface_hub[cli]"
+              rm -rf /models/.staging && mkdir -p /models/.staging
+              # the .rad plus provenance sidecars (the card says verify against SHA256SUMS; the .rad itself is
+              # size+sha verified below). No template/jinja sidecar exists: it is inside the .rad.
+              hf download Danielkgr/Muse-Glimmer-1.5-30B-IQ4R-Radiance "$F" README.md SHA256SUMS results.json \
+                --revision "$REV" --local-dir /models/.staging
+              got=$(stat -c %s "/models/.staging/$F")
+              [ "$got" = "$SIZE" ] || { echo "size mismatch: $got != $SIZE"; exit 1; }
+              echo "$SHA  /models/.staging/$F" | sha256sum --check
+              mv "/models/.staging/$F" "/models/$F"
+              # provenance sidecars are best effort; the weights above are not
+              cp -f /models/.staging/README.md /models/README-muse-glimmer-1.5-30b-iq4r.md 2>/dev/null || true
+              cp -f /models/.staging/SHA256SUMS /models/SHA256SUMS-muse-glimmer-1.5-30b-iq4r 2>/dev/null || true
+              cp -f /models/.staging/results.json /models/results-muse-glimmer-1.5-30b-iq4r.json 2>/dev/null || true
+              rm -rf /models/.staging
+              touch "$MARK" && ls -l /models && df -h /models
+          env:
+            - { name: HF_HUB_DISABLE_TELEMETRY, value: "1" }
+            - { name: HF_HUB_ENABLE_HF_TRANSFER, value: "0" }
+            # authenticated rate limits + parallel xet (same fix as qwen-image; unauthenticated was ~8 MB/s here)
+            - { name: HF_XET_HIGH_PERFORMANCE, value: "1" }
+            - name: HF_TOKEN                                       # read-only token, secret apps/hf-token.enc.yaml
+              valueFrom: { secretKeyRef: { name: hf-token, key: HF_TOKEN } }
+          resources:
+            requests: { cpu: "500m", memory: 1Gi }
+            limits: { cpu: "2", memory: 4Gi }
+          volumeMounts:
+            - { name: models, mountPath: /models }
+      volumes:
+        - name: models
+          persistentVolumeClaim: { claimName: muse-glimmer-radiance-models }
