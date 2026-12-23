@@ -118,9 +118,15 @@ spec:
             - "8192"
             - --max-num-seqs
             - "2"
-            # SINGLE GPU KNOB: 0.60 = about 19.2 GiB of the 32 GiB card.
+            # 2026-12-23 FP8 trial (#196): online per-tensor FP8 on the Qwen3.5 backbone (the F32 decision/grounding heads are
+            # plain torch and stay F32), so Valen can share the 5090 with AmphionLive NF4. BF16 baseline: 0.60 util, 20.2 GB,
+            # ~0.11 s per screenshot read. Rollback = drop these two lines and set util back to 0.60. Extra args pass through
+            # launch_server's parse_known_args to vllm serve. Plain "--quantization fp8" raises on 0.33.
+            - --quantization
+            - fp8_per_tensor
+            # 0.44 x 32 GiB = ~14 GiB reservation (FP8 weights ~9.3 GiB + tiny KV for 8192 x 2).
             - --gpu-memory-utilization
-            - "0.60"
+            - "0.44"
           env:
             - { name: PYTHONPATH, value: /plugins }
             - { name: HF_HUB_OFFLINE, value: "1" }
