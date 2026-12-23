@@ -37,3 +37,12 @@ The script draws a blue Submit button at pixels `[440,320,840,480]`, posts `noul
 - The llama.cpp runtime ONLY accepts images inside `state.messages` content parts (`image_url`); top-level `images` gets
   400 "Valen media must be in ordered message content parts". The vLLM plugin accepts both. Send the messages form.
 - Parked at replicas 0; switching cards = park muse-glimmer-radiance first (one card, no surge).
+
+## Live config: online FP8 beside AmphionLive (2026-12-23)
+- `--quantization fp8_per_tensor` passes through launch_server's parse_known_args (plain `fp8` raises on vLLM 0.33).
+  It quantizes 262 backbone and vision linears; the F32 decision/grounding heads stay F32. Weights 8.87 GiB (BF16 15.7).
+- `--gpu-memory-utilization 0.44` is against the FULL 32 GB card because the HAMi hook is off (`CUDA_DISABLE_CONTROL`);
+  the `nvidia.com/gpumem 15360` limit is only the HAMi ledger slice that lets AmphionLive schedule beside it.
+- Accuracy, labelled synthetic set (scratch evalset.py: 10 buttons + 4 no-button screens, 1280x800): choice 14/14,
+  bbox IoU mean 0.88, min 0.79, all 10 at least 0.5. Latency ~0.09-0.13 s direct, ~0.27 s through the Collective.
+- Rollback to BF16: drop the two quantization lines, util 0.60, `gpumem-percentage 100`, and park AmphionLive.

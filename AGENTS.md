@@ -84,6 +84,10 @@ kubectl create secret generic sops-age --namespace=flux-system \
 - Kiwix offline library (#164): `apps/kiwix/` — kiwix-serve on the HDD PVC `kiwix-library` (talos-210-73x), tailnet-only `kiwix.beluga-wyvern.ts.net`; `kiwix-mcp` broker for Hermes (catalog search, approved ZIM downloads, full-text search) (kiwix-library skill)
 - Youtarr (#166): `apps/youtarr.yaml` + `apps/youtarr-mcp/` — YouTube channel/playlist downloader into the Jellyfin media PVC `jellyfin-media-hdd` at `/media/youtarr` (talos-210-73x), MariaDB native sidecar, tailnet-only `youtarr.beluga-wyvern.ts.net`; `youtarr-mcp` adapter on dave-droid for Hermes (youtarr skill). Replaces the retired `youtube-media-capture` CronJob (`.yaml.hold`)
 - LFM3-Omni-2B realtime voice (#167): `apps/lfm3-omni.yaml` — llama.cpp b12030 Vulkan on dave-droid's GTX 1070 beside qwen3-asr (~4.9 GiB of 8 GiB together), Collective `lfm3-omni-2b` on the `/v1/realtime` WebSocket door only (lfm3-omni skill)
+- Valen-Decision-1.5-9B + AmphionLive-VoiceControl-9B (#196, for hello-computer) share the laptop RTX 5090: Valen online FP8 on vLLM
+  0.33 + the official plugin (`apps/valen-decision.yaml`, Collective `valen-decision-1-5-9b`, `/v1/systemone`) and AmphionLive NF4 with
+  a same-pod `/v1/realtime` adapter (`apps/amphionlive-voice-control.yaml`, Collective `amphionlive-voicecontrol-9b`). Muse Glimmer moved
+  to bigly R9700 card 0 on Radiance (`apps/muse-glimmer-radiance.yaml`). Skills: valen-decision, amphionlive-voice.
 - **Emergency direct doors** (engine without the Collective — LAN `http://10.0.0.204:8001/v1`, tailnet
   `https://pennyroyal.beluga-wyvern.ts.net/v1`, served model id `pennyroyal`, no auth):
   `apps/pennyroyal-emergency-access.yaml`; pi providers `home-lan` / `home-tailnet`. pennyroyal-flashnext skill.
@@ -127,7 +131,7 @@ What serves models today:
   Flash-Next) keep Deployment+Service manifests with revival notes in their headers (direct Service +
   Collective backend, or a tailscale Ingress). KEDA is gone, so a revived engine is always-on at
   `replicas: 1`.
-- **Co-residence limit still applies**: the binding constraint is **46GB host RAM (no swap), NOT
+- **Co-residence limit still applies**: the binding constraint is **host RAM (~94 GiB on talos-210-73x since the upgrade; no swap), NOT
   the 96GB VRAM**; scale one engine to 0 before rolling out another (see the ninfer-serving-memory
   and pennyroyal-flashnext skills).
 - Do NOT reintroduce KEDA / Envoy Gateway / KServe LLMISVC assumptions into manifests or

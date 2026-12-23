@@ -118,3 +118,17 @@ public alias e.g. `amphionlive-voice-control-9b`, `types: [realtime]`, `inputs: 
 
 `replicas: 0` in `apps/amphionlive-voice-control.yaml` (commit; Flux reconciles). The PVC
 survives; deleting it frees the disk but costs a ~19.3 GiB re-download on next start.
+## Live config and lessons (2026-12-23)
+- Runs **NF4** (`AMPHIONLIVE_THINKER_NF4=1`, read by `amphionlive1/model.py` `load_model`, which the VoiceControl runtime
+  calls) with `bitsandbytes==0.51.0` added to the venv. Shares the 5090 with Valen FP8: HAMi ledger slices
+  (Amphion `gpumem 16384`, Valen `15360`, `gpucores 50` each, hook off via `CUDA_DISABLE_CONTROL`). Card total 27.2 of 32.6 GB.
+- The slim uv image has no compilers. The setup init needs **g++** (texterrors from requirements-nemo has no py3.12 wheel)
+  and the server needs **gcc + libc6-dev** at runtime (Triton JIT-compiles its CUDA helper on first use). Both are
+  apt-installed in the scripts.
+- Harmless startup warnings: no ffmpeg (raw PCM path does not need it), `att_context_size=[56, 1]` not in the
+  supported list, flash-linear-attention fast path missing (torch fallback; still real time).
+- Tested: spoken "Please press the Submit button." (phonon-31m TTS, resampled to 16 kHz) gives
+  `click_button {label: Submit}` 4/4, with the tool_call at 0.00-0.05 s after the last speech frame, direct and through the
+  Collective (`amphionlive-voicecontrol-9b`, realtime, concurrency 1). `--tts-free` (input.text) returned no tool_call.
+- Disk: the first start adds ~30 GB on the laptop PVC. The laptop hit DiskPressure on 2026-12-23 (kubelet GC'd the vLLM
+  image and Valen could not start); check free space before adding anything there.
