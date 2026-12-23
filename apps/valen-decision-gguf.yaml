@@ -89,7 +89,10 @@ spec:
             - -b
             - "2048"
             - -ub
-            - "512"
+            - "2048"           # decision reads take the whole prompt in ONE ubatch: 512 capped images at 256 tokens (a
+                               # 1280x800 screenshot needs 1,000; Qwen-VL grounding wants >= 1024). 2048 = image + text.
+            - --image-min-tokens
+            - "1024"
             - -fa
             - "off"
             - --no-warmup
