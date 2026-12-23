@@ -32,7 +32,7 @@ metadata:
   namespace: default
   labels: { app.kubernetes.io/name: valen-decision-gguf }
 spec:
-  replicas: 0
+  replicas: 1   # 2026-12-23 trial on card 0 (Glimmer parked)
   strategy: { type: Recreate }
   selector:
     matchLabels: { app.kubernetes.io/name: valen-decision-gguf }
