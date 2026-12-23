@@ -57,12 +57,14 @@ data:
         placement: all_vram       # 19.93 GiB weights on-card; only the 2.50 GiB embedding is off-card (card layout)
         weights-disk-tier: false  # never true here: #1162 disk tier + prefill-span fault
         max-model-len: 262144     # card-tested; i8 KV pool 9.82 GiB = 5.7 full sessions (we run 2 slots)
-        max-num-seqs: 4           # 2026-12-23 first start at 2: KV 3.48 GiB for 2 x 262,144, 6.55 GiB VRAM "unusable"
-                                  # (both sides at their ceiling) -> 4 slots use it (~6.96 GiB). Card tested 8.
+        max-num-seqs: 3           # VRAM: 29.96 claimable - 19.93 weights - 1.11 activations - 2.50 embedding (below) = ~6.4 GiB
+                                  # KV; 1.74 GiB per 262,144-token session -> 3. (2 left 6.55 GiB unusable; 4 needs 6.9.)
+        embedding-placement: vram # 2026-12-23: the default (ram) pins the 2.50 GiB token embedding in host RAM and the load was
+                                  # OOMKilled at 6Gi and again at 10Gi (bigly has 15.5 GiB, qwen4 holds ~5.6). VRAM has the room.
         max-num-batched-tokens: 2048  # card-tested; guide: 2048-4096 typical for large models
         kv-cache-dtype: i8        # card's serve block; #1618 regression closed but fix release unconfirmed -> needle-test
         vision-tower-placement: vram  # BF16 tower is in the .rad and card-resident in the measured layout; host RAM is tight
-        checkpoint-slots: 32      # card-tested; ~1.9 GiB pinned (Radiance caps slots at 1/8 host RAM); see header pin budget
+        checkpoint-slots: 8        # 32 pinned ~1.9 GiB host RAM; bigly is RAM-poor (OOM at load 2026-12-23)
         num-speculative-tokens: 15 # DFlash2 bundled; card-tested 15 (30.95% draft acceptance); >= 16 corrupts (#1228).
                                    # Do NOT add draft-window: adaptive (#1117 wrong prefix-cache hits on tp1).
         prefix-cache-mib: 0       # ZDR: no host-RAM prefix tier (card used 4096; our convention for Collective-facing
