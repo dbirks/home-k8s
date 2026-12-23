@@ -1,0 +1,6 @@
+# hello-computer: benchmark and build jobs for github.com/dbirks/hello-computer.
+# Jobs here are CPU-only and short-lived. Finished ones are removed from this folder.
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: hello-computer

@@ -1,0 +1,25 @@
+apiVersion: v1
+data:
+    PLANNER_API_KEY: ENC[AES256_GCM,data:+7B85CqhL8uM4kghCIfpC0vt6JYxhbQ3Dk9e855R20CDr9PPoB4UyyyO1Y1UMY87/Gwm0XE6D73UEi6hqWILDA==,iv:zK4j8sw0S8Dr/DzEYDb2Zim05/l2c55fa+9J5Ln7Bgs=,tag:nAFtPBUXHghDcwB3NtrbEA==,type:str]
+    PLANNER_BASE_URL: ENC[AES256_GCM,data:WqJu64nWOhq8VNVev4bgs9UYhVhUocAVsb82/oCKg0/dBkRwWsFoIItWEbO1K4hKplMmUaonHIw=,iv:SzfEzD4ZOcBKvUTWH//zcpuugK7+q7lrTTSIF5S87r0=,tag:fwsc4d1S7c5OfEvASP4SrA==,type:str]
+    VALEN_API_KEY: ENC[AES256_GCM,data:n6Lxr5RAKowSRUqNWlEWOvL6KuKEffbZS+zH9qAKrXEMlF0QE/pajVHwxtEED7sPBYqWzqdc3uFrH4myrs46rQ==,iv:MULabnLHSX4p3vRRGmdbT1ukETqHnMRI75BKbDf/94Q=,tag:kSybFVC1Bg4xcIz3w/JraQ==,type:str]
+    VALEN_BASE_URL: ENC[AES256_GCM,data:rUMeuCwP20JJcAOoU0NR90QoB6wdsBi9Q+Pj8kBN1K7druLB2lIX0N2cPw2SpU3+Jie6YvFrQdY=,iv:um0mZnH7tDqiDsh5EprjTZJ8kBxFqbtiELPF7946uPA=,tag:s7QhjJmpRnJ1orqBp4GgLA==,type:str]
+kind: Secret
+metadata:
+    name: hello-computer-env
+    namespace: hello-computer
+sops:
+    age:
+        - enc: |
+            -----BEGIN AGE ENCRYPTED FILE-----
+            YWdlLWVuY3J5cHRpb24ub3JnL3YxCi0+IFgyNTUxOSBEM2svMWhjWFRCc1pPOTFl
+            aVRaenVNSmg3djNJY2MzdWhMTjhHQlJnVzJVClRPRXRKUGg0REJtT1EyUnVpZ3hm
+            NXp1QXpBMU8zYUNJRnZlbmRoZzdyRjgKLS0tIDkrQncvLzR1S3FlNHppeGZFKzZi
+            Q2tYWXdIYnFRUXB0bUtTWTR6a2syQzQKm9y84bu3rpOCzTySJIMBYLjepTbc/6Wd
+            cbSN0ks3UFU/t+Ovf6yqBHDqATy+1bD5H812JLTuJ8gScNT2q1d+NQ==
+            -----END AGE ENCRYPTED FILE-----
+          recipient: age17wuzt6mcky73hyllpkwsegs7ryqph6ygc2q3esqhzsu8rfpgtyyqm3zr49
+    encrypted_regex: ^(data|stringData)$
+    lastmodified: "2026-12-23T05:48:57Z"
+    mac: ENC[AES256_GCM,data:VPqQXqiotwM1irZWerWX4qA7Ly2gEfcUIRyWxZVZgHqzBFr6imXoNIpw76IIWmib+fIYlEmGVM8OIfmjgKvVO3mtfHw/2zCLF93HxULrGZhCvk5vHyXTBBXhbKQMDRpz+hEU+uu885JdjpP5a9W0b9/hhbURb2wZq0fBXJoFjhM=,iv:7Cs3t3F28eTJAmZbvbRTKThgJgeBbqqPktjUC6fbM78=,tag:VLAQqCLLkxE+zsdgAMlLgA==,type:str]
+    version: 3.13.3
