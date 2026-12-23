@@ -94,7 +94,7 @@ spec:
             - --image-min-tokens
             - "1024"
             - -fa
-            - "off"
+            - "on"             # trial: "off" gave ~2.6 s per 1,138-token screenshot read
             - --no-warmup
             - -lm
             - "dio"
