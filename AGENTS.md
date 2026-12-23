@@ -187,6 +187,10 @@ The `--mode powercycle` is the key part: it escalates to the BMC to actually cut
 
 ## Pitfalls learned the hard way
 
+- **Editing a Job's template freezes ALL of `apps`.** Job specs are immutable, so Flux's dry-run fails on the whole
+  Kustomization ("spec.template: Invalid value ... field is immutable") and nothing else in `apps` reconciles. Push the
+  change, wait until `gitrepository/flux-system` shows the new revision, THEN `kubectl delete job <name>` and annotate
+  `kustomization/apps`. Deleting first lets Flux recreate the old template (seen 2026-12-23).
 - **Changing anything under `prereqs/` can silently freeze the whole repo.** The HAMi chart requires one `hami-scheduler` pod per hostname and the Deployment uses the API-default RollingUpdate, so on this one-node cluster the surge pod can never be placed: the HelmRelease times out at 5 min, Flux rolls your change back, the `prereqs` Kustomization stays unhealthy, and `infra`/`apps` are blocked behind it via `dependsOn` — nothing reconciles. Live fix: `hami-scheduler` strategy is `Recreate` (out-of-band, because this cluster's `helmreleases` v2 CRD has no `spec.postRender`). Assert/diagnose with `.agents/skills/hami-gpu-accounting/scripts/hami-rollout-guard.sh --check|--enforce|--post|--unstick`.
 - `talosctl upgrade` defaults to `--drain=true` and hangs forever if a pod is stuck Terminating; on the laptop node use
   `--drain=false --wait=false` (run in the background; the node pulls the installer image slowly).
