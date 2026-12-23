@@ -81,8 +81,10 @@ spec:
                 sleep 15
               done
               rm -rf /plugins/*
-              python3 -m pip install --no-deps --target /plugins \
-                "valen-vllm @ git+https://github.com/Valen-Team/Valen.git@35f673ac0ea571953fdc3bbc75348cf24392f958#subdirectory=serving/vllm"
+              # The vLLM image has no git: fetch the pinned commit's tarball and install serving/vllm from it.
+              C=35f673ac0ea571953fdc3bbc75348cf24392f958
+              python3 -c "import urllib.request,tarfile,io; tarfile.open(fileobj=io.BytesIO(urllib.request.urlopen('https://codeload.github.com/Valen-Team/Valen/tar.gz/$C',timeout=120).read())).extractall('/tmp/valen')"
+              python3 -m pip install --no-deps --target /plugins "/tmp/valen/Valen-$C/serving/vllm"
               # Prove importlib.metadata can discover both plugin entry points
               # through the same PYTHONPATH that the main container will use.
               PYTHONPATH=/plugins python3 - <<'PY'
