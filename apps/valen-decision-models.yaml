@@ -1,0 +1,148 @@
+# ============================================================================
+# Valen-Decision-1.5-9B weights for apps/valen-decision.yaml (issue #196).
+# Source: Valen-Team/Valen-Decision-1.5-9B @ fbcca2709c82d0ff668b2247557b8cfac91e75c7
+#   https://huggingface.co/Valen-Team/Valen-Decision-1.5-9B
+# The 25Gi local-path PVC is on the laptop NVMe (talos-8me-tcy). The Job fetches
+# every file in the pinned repository (26 files), then checks every file's size
+# against the HF tree API and all six LFS files' size + SHA-256 (lfs.oid).
+#   https://huggingface.co/api/models/Valen-Team/Valen-Decision-1.5-9B/tree/fbcca2709c82d0ff668b2247557b8cfac91e75c7?recursive=true&expand=true
+# Layout: /models/valen-decision-1.5-9b/; marker: /models/.verified-<revision>.
+# Verify: kubectl --context admin@home get job valen-decision-models-download;
+#   the marker is written only after the API and content checks pass.
+# Rollback: keep the PVC and data; suspend/remove only the download Job via GitOps.
+# ============================================================================
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: valen-decision-models
+  namespace: default
+spec:
+  accessModes: ["ReadWriteOnce"]
+  storageClassName: local-path
+  resources:
+    requests:
+      storage: 25Gi
+---
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: valen-decision-models-download
+  namespace: default
+spec:
+  ttlSecondsAfterFinished: 86400
+  backoffLimit: 4
+  template:
+    spec:
+      restartPolicy: OnFailure
+      enableServiceLinks: false
+      automountServiceAccountToken: false
+      nodeSelector: { kubernetes.io/hostname: talos-8me-tcy, home-k8s/egpu: rtx5090 }
+      containers:
+        - name: download
+          # python:3.12-slim multi-arch digest, verified through Docker Hub API.
+          image: docker.io/library/python:3.12-slim@sha256:d348349087e79cfc52b4a3eda389c62ff9cee8f71f01cafb9e0f4e3e7eb70c14
+          command: ["/bin/bash", "-c"]
+          args:
+            - |
+              set -euo pipefail
+              REPO=Valen-Team/Valen-Decision-1.5-9B
+              REV=fbcca2709c82d0ff668b2247557b8cfac91e75c7
+              D=/models/valen-decision-1.5-9b
+              S=/models/.staging-valen-decision
+              MARK=/models/.verified-$REV
+              if [ -f "$MARK" ] && [ -f "$D/config.json" ]; then
+                echo "already verified: $MARK"
+                ls -la "$D"
+                exit 0
+              fi
+              python3 -m pip install --no-cache-dir --disable-pip-version-check "huggingface_hub[cli]==0.35.3"
+              rm -rf "$S"
+              mkdir -p "$S"
+              # With no filenames, hf download snapshots the complete repository.
+              HF_XET_HIGH_PERFORMANCE=1 hf download "$REPO" --revision "$REV" --local-dir "$S"
+              python3 - "$REPO" "$REV" "$S" <<'PY'
+              import hashlib
+              import json
+              import os
+              from pathlib import Path
+              import sys
+              import urllib.request
+
+              repo, rev, root = sys.argv[1:]
+              root = Path(root)
+              url = f"https://huggingface.co/api/models/{repo}/tree/{rev}?recursive=true&expand=true"
+              token = os.environ.get("HF_TOKEN")
+              headers = {"Authorization": f"Bearer {token}"} if token else {}
+              request = urllib.request.Request(url, headers=headers)
+              with urllib.request.urlopen(request, timeout=60) as response:
+                  tree = json.load(response)
+              files = [item for item in tree if item.get("type") == "file"]
+              if not files:
+                  raise SystemExit("HF tree API returned no files")
+
+              # Values read from the pinned revision's HF tree API (lfs.size/lfs.oid).
+              expected_lfs = {
+                  "assets/bench_chart.png": (451326, "585dafdfbd2bd0d60afb4970d0edba6fcbc1ad7b6b9f8bfbb3df32d1d55500e6"),
+                  "model-00001-of-00004.safetensors": (4911667400, "c8febff8ad3c029006b7443624becd5394daa0bd5281df6e959da91c59662a34"),
+                  "model-00002-of-00004.safetensors": (4987840960, "e2e37962c95a303c63ea9d09534ceb7cbe5a0d6a0f186ebf4304f7df7a45fdb5"),
+                  "model-00003-of-00004.safetensors": (4954728112, "5988fd49da5e85fe045898d2540ce587dc53cbeee420dde45670812f7b5373b8"),
+                  "model-00004-of-00004.safetensors": (1977552508, "959a26154c0f432680036bfa041a6ea0058a6b34fb39d3ee8b7e1cc5e9c785a9"),
+                  "tokenizer.json": (19989325, "06b9509352d2af50381ab2247e083b80d32d5c0aba91c272ca9ff729b6a0e523"),
+              }
+              errors = []
+              seen_lfs = set()
+              for item in files:
+                  path = item["path"]
+                  path_on_disk = root / path
+                  if not path_on_disk.is_file():
+                      errors.append(f"missing {path}")
+                      continue
+                  size = path_on_disk.stat().st_size
+                  if size != item["size"]:
+                      errors.append(f"size {path}: {size} != {item['size']}")
+                  lfs = item.get("lfs")
+                  if not lfs:
+                      continue
+                  seen_lfs.add(path)
+                  expected = expected_lfs.get(path)
+                  if expected is None:
+                      errors.append(f"unpinned LFS file {path}")
+                      continue
+                  expected_size, expected_sha = expected
+                  if (item["size"] != expected_size or lfs.get("size") != expected_size
+                          or lfs.get("oid") != expected_sha):
+                      errors.append(f"HF API metadata changed for {path}")
+                      continue
+                  digest = hashlib.sha256()
+                  with path_on_disk.open("rb") as stream:
+                      for chunk in iter(lambda: stream.read(8 * 1024 * 1024), b""):
+                          digest.update(chunk)
+                  if digest.hexdigest() != expected_sha:
+                      errors.append(f"sha256 {path}: {digest.hexdigest()} != {expected_sha}")
+              if seen_lfs != set(expected_lfs):
+                  errors.append(f"LFS file set mismatch: {sorted(seen_lfs)}")
+              if errors:
+                  print("\n".join(errors), file=sys.stderr)
+                  raise SystemExit(1)
+              print(f"verified {len(files)} files; {len(seen_lfs)} LFS files size+sha256 OK")
+              PY
+              rm -rf "$S/.cache" "$D"
+              mv "$S" "$D"
+              touch "$MARK"
+              ls -la "$D"
+              df -h /models
+          env:
+            - { name: HF_HUB_DISABLE_TELEMETRY, value: "1" }
+            - { name: HF_HUB_ENABLE_HF_TRANSFER, value: "0" }
+            - { name: HF_XET_HIGH_PERFORMANCE, value: "1" }
+            - { name: HF_HOME, value: /tmp/hf }
+            - name: HF_TOKEN                                       # read-only token, secret apps/hf-token.enc.yaml
+              valueFrom: { secretKeyRef: { name: hf-token, key: HF_TOKEN } }
+          resources:
+            requests: { cpu: "500m", memory: 1Gi }
+            limits: { cpu: "2", memory: 4Gi }
+          volumeMounts:
+            - { name: models, mountPath: /models }
+      volumes:
+        - name: models
+          persistentVolumeClaim: { claimName: valen-decision-models }

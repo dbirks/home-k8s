@@ -1,0 +1,174 @@
+# ============================================================================
+# Valen-Decision-1.5-9B on the laptop RTX 5090 (talos-8me-tcy), issue #196.
+# LIVE from 2026-12-23 (Glimmer moved to bigly R9700, apps/muse-glimmer-radiance.yaml). One replica + Recreate; never surge a second copy.
+#
+# Model: BF16 native checkpoint at fbcca2709c82d0ff668b2247557b8cfac91e75c7,
+#   mounted at /models/valen-decision-1.5-9b by apps/valen-decision-models.yaml.
+# Engine: official vLLM 0.33.0 image plus Valen plugin commit
+#   35f673ac0ea571953fdc3bbc75348cf24392f958 (serving/vllm). The init container
+#   installs that exact source into /plugins; PYTHONPATH makes its dist-info
+#   entry points visible to vLLM. pyproject entry-point groups are
+#   vllm.general_plugins and vllm.endpoint_plugins (both checked at startup).
+#   Plugin source: https://github.com/Valen-Team/Valen/blob/35f673ac0ea571953fdc3bbc75348cf24392f958/serving/vllm/pyproject.toml
+#   Its dependencies are vllm, pillow and requests. The vLLM 0.33.0 image
+#   supplies vllm and its declared pillow/requests dependencies (see
+#   https://github.com/vllm-project/vllm/blob/v0.33.0/requirements/common.txt),
+#   so --no-deps is intentional: it preserves the image's CUDA torch stack.
+#
+# launch_server.py forces pooling, BF16, enforce-eager, no prefix cache, no
+# chunked prefill and Triton GDN prefill:
+#   https://github.com/Valen-Team/Valen/blob/35f673ac0ea571953fdc3bbc75348cf24392f958/serving/vllm/src/valen_vllm/launch_server.py
+# Our flags are model path, served name
+# valen, 0.0.0.0:8000, max-model-len 8192, max-num-seqs 2, and the single GPU
+# knob --gpu-memory-utilization "0.60" (~19.2 GiB of 32 GiB).
+# Memory floor: 15.68 GiB weights + about 0.25 GiB KV per 8192-token sequence
+# (two sequences about 0.5 GiB) + vision/decision activations and workspace.
+# If AmphionLive later shares the card, lower this knob (for example 0.50)
+# only after reducing sequence/context or load-testing: 0.50 is about 16 GiB
+# and is not a confirmed safe floor for two full-length sequences.
+# HAMi: whole card (gpumem-percentage 100 + CUDA_DISABLE_CONTROL, like muse-glimmer); revisit if AmphionLive shares;
+# nvidia.com/use-gputype pins the unique GeForce RTX 5090 substring (see
+# prereqs/hami.yaml). Host RAM is requests 4Gi / limit 16Gi; /dev/shm is 2Gi.
+#
+# Verify: after the weights Job completes and apps/muse-glimmer.yaml goes to 0,
+# forward the Service to a free local port and run
+#   .agents/skills/valen-decision/scripts/systemone-smoke.sh http://127.0.0.1:19000
+# It posts noul + choice + bbox with a 1280x800 PNG to /v1/systemone. A direct
+# curl equivalent (after generating the PNG with the script's --image-only mode):
+#   DATA_URL="data:image/png;base64,$(base64 -w0 /tmp/valen-systemone.png)"
+#   curl -fsS http://127.0.0.1:19000/v1/systemone -H 'Content-Type: application/json' \
+#     --data-binary @- <<JSON
+#   {"model":"valen","state":"Inspect the screenshot.","images":[{"url":"$DATA_URL"}],
+#    "questions":{"readable":{"type":"noul","instructions":"The screenshot is readable."},
+#     "action":{"type":"choice","instructions":"Which action is visible?","criteria":{"click":"A button is visible","none":"No button is visible"}},
+#     "target":{"type":"bbox","instructions":"The blue Submit button.","image":0}}}
+#   JSON
+# answers contains readable.noul, action.choice and target.bbox; bbox is normalized
+# [x1,y1,x2,y2] against the original image.
+# Rollback: set replicas 0 here and restore apps/muse-glimmer.yaml to replicas 1.
+# ============================================================================
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: valen-decision
+  namespace: default
+  labels: { app.kubernetes.io/name: valen-decision }
+spec:
+  replicas: 1                                    # 2026-12-23: apps/muse-glimmer.yaml is at 0 (Glimmer moved to bigly)
+  strategy: { type: Recreate }
+  selector:
+    matchLabels: { app.kubernetes.io/name: valen-decision }
+  template:
+    metadata:
+      labels: { app.kubernetes.io/name: valen-decision }
+      annotations:
+        nvidia.com/use-gputype: "GeForce RTX 5090"
+    spec:
+      runtimeClassName: nvidia
+      enableServiceLinks: false
+      automountServiceAccountToken: false
+      nodeSelector: { kubernetes.io/hostname: talos-8me-tcy, home-k8s/egpu: rtx5090 }
+      terminationGracePeriodSeconds: 60
+      initContainers:
+        - name: install-plugin
+          image: docker.io/vllm/vllm-openai:v0.33.0@sha256:d825baf9ce4b1b6bfc5ecc7b79880c7e6748c65a72d697ce3d47607aafa84c6e
+          command: ["/bin/bash", "-c"]
+          args:
+            - |
+              set -euo pipefail
+              until [ -f /models/.verified-fbcca2709c82d0ff668b2247557b8cfac91e75c7 ]; do
+                echo "waiting for verified Valen weights"
+                sleep 15
+              done
+              rm -rf /plugins/*
+              python3 -m pip install --no-deps --target /plugins \
+                "valen-vllm @ git+https://github.com/Valen-Team/Valen.git@35f673ac0ea571953fdc3bbc75348cf24392f958#subdirectory=serving/vllm"
+              # Prove importlib.metadata can discover both plugin entry points
+              # through the same PYTHONPATH that the main container will use.
+              PYTHONPATH=/plugins python3 - <<'PY'
+              from importlib.metadata import entry_points
+              for group in ("vllm.general_plugins", "vllm.endpoint_plugins"):
+                  names = sorted(ep.name for ep in entry_points(group=group) if ep.value.startswith("valen_vllm"))
+                  if "valen" not in names:
+                      raise SystemExit(f"missing Valen entry point in {group}: {names}")
+                  print(group, names)
+              PY
+          resources:
+            requests: { cpu: "500m", memory: 1Gi }
+            limits: { memory: 2Gi }
+          volumeMounts:
+            - { name: models, mountPath: /models, readOnly: true }
+            - { name: plugins, mountPath: /plugins }
+      containers:
+        - name: main
+          image: docker.io/vllm/vllm-openai:v0.33.0@sha256:d825baf9ce4b1b6bfc5ecc7b79880c7e6748c65a72d697ce3d47607aafa84c6e
+          command: ["python3", "-m", "valen_vllm.launch_server"]
+          args:
+            - --model-path
+            - /models/valen-decision-1.5-9b
+            - --served-model-name
+            - valen
+            - --host
+            - 0.0.0.0
+            - --port
+            - "8000"
+            - --max-model-len
+            - "8192"
+            - --max-num-seqs
+            - "2"
+            # SINGLE GPU KNOB: 0.60 = about 19.2 GiB of the 32 GiB card.
+            - --gpu-memory-utilization
+            - "0.60"
+          env:
+            - { name: PYTHONPATH, value: /plugins }
+            - { name: HF_HUB_OFFLINE, value: "1" }
+            - { name: TRANSFORMERS_OFFLINE, value: "1" }
+            - { name: VLLM_PLUGINS, value: valen }
+            - { name: VLLM_USE_V2_MODEL_RUNNER, value: "0" }
+            - { name: NVIDIA_VISIBLE_DEVICES, value: all }
+            - { name: CUDA_DISABLE_CONTROL, value: "true" }   # HAMi hook off (it would make vLLM see a 20 GB card); sole tenant
+            - { name: VLLM_NO_USAGE_STATS, value: "1" }
+            - { name: DO_NOT_TRACK, value: "1" }
+            - { name: PYTHONUNBUFFERED, value: "1" }
+          ports:
+            - { name: http, containerPort: 8000 }
+          startupProbe:                           # 90 x 10s = 15 minutes for BF16 load
+            httpGet: { path: /health, port: http }
+            periodSeconds: 10
+            timeoutSeconds: 5
+            failureThreshold: 90
+          readinessProbe:
+            httpGet: { path: /health, port: http }
+            periodSeconds: 15
+            timeoutSeconds: 5
+          livenessProbe:
+            httpGet: { path: /health, port: http }
+            periodSeconds: 20
+            timeoutSeconds: 5
+            failureThreshold: 6
+          resources:
+            requests: { cpu: "2", memory: 4Gi }
+            limits: { nvidia.com/gpu: "1", nvidia.com/gpumem-percentage: "100", cpu: "6", memory: 16Gi }   # sole tenant for now (as muse-glimmer / qwen4-vllm)
+          volumeMounts:
+            - { name: models, mountPath: /models, readOnly: true }
+            - { name: plugins, mountPath: /plugins, readOnly: true }
+            - { name: dshm, mountPath: /dev/shm }
+      volumes:
+        - name: models
+          persistentVolumeClaim: { claimName: valen-decision-models }
+        - name: plugins
+          emptyDir: { sizeLimit: 1Gi }
+        - name: dshm
+          emptyDir: { medium: Memory, sizeLimit: 2Gi }
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: valen-decision
+  namespace: default
+  labels: { app.kubernetes.io/name: valen-decision }
+spec:
+  type: ClusterIP
+  selector: { app.kubernetes.io/name: valen-decision }
+  ports:
+    - { name: http, port: 8000, targetPort: http }
