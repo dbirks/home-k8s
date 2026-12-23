@@ -27,9 +27,12 @@ import argparse
 import asyncio
 import json
 import sys
+import time
 import wave
 
 import websockets
+
+T_SPEECH_END = None
 
 # A strict-schema tool the model can actually call: properties must be string enums,
 # all fields required, <= 4 fields, name [a-z][a-z0-9]*(_[a-z0-9]+)*, no <> in text.
@@ -81,6 +84,8 @@ async def run(args):
             for i in range(0, len(data), 640):
                 await ws.send(data[i:i + 640])
                 await asyncio.sleep(0.02)
+            global T_SPEECH_END
+            T_SPEECH_END = time.monotonic()  # last speech frame sent; tool_call latency is measured from here
             await ws.send(b"\x00" * 640 * 50)  # 1 s of silence: let the VAD close the utterance
             print("--> %d audio frames + 1 s silence" % (len(data) // 640 + 1))
         else:
@@ -106,6 +111,8 @@ async def run(args):
             elif typ == "tool_call":
                 called = True
                 print("<- tool_call: %s %r (call_id %s)" % (ev.get("name"), ev.get("arguments"), ev.get("call_id")))
+                if T_SPEECH_END:
+                    print("   tool_call %.2f s after the last speech frame" % (time.monotonic() - T_SPEECH_END))
                 await ws.send(json.dumps({"type": "tool.result", "call_id": ev["call_id"],
                                           "status": "done", "detail": "smoke test"}))
                 print("--> tool.result done")

@@ -418,6 +418,20 @@ data:
       #       inputs: [text, image]
       # NVIDIA Nemotron 3.5 Decision 8B Q8_0 GGUF on llama.cpp b13326 ROCm, bigly R9700 (apps/nemotron-decision.yaml),
       # 2026-12-15, on MedGemma 2's card. Native decision model: POST /v1/systemone only (no chat). 4 slots x 16K.
+      # AmphionLive-VoiceControl-9B (Apache-2.0; encoder nvidia nemotron-3.5-asr-streaming-0.6b, OpenMDW-1.1), NF4 Thinker
+      # beside Valen FP8 on the laptop RTX 5090 (apps/amphionlive-voice-control.yaml), 2026-12-23, #196. /v1/realtime
+      # WebSocket only: the pod's adapter maps it to the server's /v1/voice-control (session.start with tools -> session.ready,
+      # 640-byte 16 kHz PCM16 frames -> tool_call). The server holds ONE session at a time, so concurrency 1.
+      # Tested: spoken "Please press the Submit button." -> click_button {label: Submit}, 4/4, before the clip ended.
+      - name: amphionlive-voice-control
+        url: http://amphionlive-voice-control.default.svc.cluster.local:8000
+        protocols: [openai]
+        concurrency: 1
+        models:
+          - alias: amphionlive-voicecontrol-9b
+            model: AmphionLive-VoiceControl-9B
+            types: [realtime]
+            inputs: [audio, text]
       # Valen-Decision-1.5-9B (Apache-2.0), BF16 on vLLM 0.33.0 + the official Valen plugin, laptop RTX 5090
       # (apps/valen-decision.yaml), 2026-12-23, #196 for hello-computer. POST /v1/systemone only: noul / choice / bbox
       # with base64 images (top-level "images" or state.messages image_url; the hosted API's "assets" form is rejected).
