@@ -1,0 +1,172 @@
+# Benchmark Job for the home cluster, rendered by scripts/cluster-bench.sh,
+# which fills in the double-underscore placeholders for the job name, image,
+# shard count and bench args. Flux applies whatever lands in
+# apps/hello-computer/ of dbirks/home-k8s; this file is never
+# kubectl-applied directly.
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: loop-base
+  namespace: hello-computer
+  labels:
+    app.kubernetes.io/name: hello-computer
+    app.hello-computer/job: loop-base
+spec:
+  # Indexed completion: SHARD_COUNT shards run in parallel, each pod gets
+  # SHARD_INDEX (0..SHARD_COUNT-1) and SHARD_COUNT in its environment, so
+  # bench can split the suite. backoffLimit 0: a failed shard is reported,
+  # not silently retried.
+  completionMode: Indexed
+  parallelism: 1
+  completions: 1
+  backoffLimit: 0
+  activeDeadlineSeconds: 14400
+  ttlSecondsAfterFinished: 86400
+  template:
+    metadata:
+      labels:
+        app.hello-computer/job: loop-base
+    spec:
+      restartPolicy: Never
+      automountServiceAccountToken: false
+      securityContext:
+        runAsNonRoot: true
+        # The image's "agent" user is uid/gid 1002 (checked with
+        # docker run --rm --entrypoint id hello-sandbox:dev). fsGroup makes
+        # the emptyDir /runs writable by it: kubelet chowns the volume to
+        # this group and adds it to the process's supplementary groups.
+        runAsUser: 1002
+        runAsGroup: 1002
+        fsGroup: 1002
+      affinity:
+        # Keep benchmark load off the node running the planner model, so results
+        # are not skewed. Matching the pod rather than a node follows the model
+        # if it moves. Nodes reserved by a taint are avoided by default.
+        podAntiAffinity:
+          requiredDuringSchedulingIgnoredDuringExecution:
+            - labelSelector:
+                matchLabels:
+                  app.kubernetes.io/name: nemochonk-nano-basalt
+              namespaces: ["default"]
+              topologyKey: kubernetes.io/hostname
+        podAffinity:
+          requiredDuringSchedulingIgnoredDuringExecution:
+            - labelSelector:
+                matchLabels:
+                  app.hello-computer/job: loop-base
+              topologyKey: kubernetes.io/hostname
+      containers:
+        - name: bench
+          image: ghcr.io/dbirks/hello-computer-sandbox:sha-8831376
+          # No "command": the image ENTRYPOINT (hello-entrypoint) starts Xvfb,
+          # Openbox, the mock server and Chromium, then runs these args and
+          # exits with their status. The script below runs bench and then
+          # prints a base64 result bundle to stdout between marker lines, so
+          # `kubectl logs` can fetch results without exec or a volume.
+          args:
+            - /bin/bash
+            - -c
+            - |
+              set -u
+              status=0
+              /opt/hello/bin/bench run --scenarios /opt/hello/scenarios/regression --only shop-add-travel-tin\,shop-wool-throw-fern10\,music-add-signal-fire-late-night\,mail-forward-invoice-needs-user\,music-build-garden-party --repeats 6 --label loops-base --out /runs/scorecard.json  || status=$?
+
+              # ---- result bundle ----------------------------------------
+              # The kubelet rotates container logs at 10 MiB and kubectl
+              # logs then returns only the newest part, and base64 inflates
+              # by about 4/3, so keep the bundle under 5 MiB.
+              MAX_BUNDLE=$((5 * 1024 * 1024))
+              work=$(mktemp -d)
+              trap 'rm -rf "$work"' EXIT
+
+              # Writes the files to pack, NUL-separated, to $1.
+              # $1 = output list, $2 = frame mode: all | last6 | none.
+              # The subshell keeps the cd inside the function.
+              list_files() {
+                (
+                  cd /runs || exit 0
+                  find . -type f \( -name scorecard.json -o -name summary.json -o -name trace.jsonl \) -print0
+                  if [ "$2" != none ]; then
+                    # Annotated frames only for runs that did not report
+                    # "passed": true, so the hill-climber can see what broke.
+                    while IFS= read -r -d '' summary; do
+                      if ! grep -q '"passed"[[:space:]]*:[[:space:]]*true' "$summary"; then
+                        frames="$(dirname "$summary")/frames"
+                        if [ "$2" = last6 ]; then
+                          # Keep the last 6 frames per failed run; frame
+                          # names are zero-padded tick numbers, so a
+                          # lexicographic sort is chronological.
+                          find "$frames" -type f -name '*_annotated.png' -print0 2>/dev/null |
+                            sort -z | tail -z -n 6
+                        else
+                          find "$frames" -type f -name '*_annotated.png' -print0 2>/dev/null || true
+                        fi
+                      fi
+                    done < <(find . -type f -name summary.json -print0)
+                  fi
+                )
+              } > "$1"
+
+              make_bundle() { # $1 = output tar
+                # The list holds paths relative to /runs, so pack from there.
+                (cd /runs && tar --null -czf "$1" -T "$work/files.nul") 2>/dev/null
+              }
+
+              tarball="$work/results.tar.gz"
+              list_files "$work/files.nul" all
+              if [ -s "$work/files.nul" ]; then
+                make_bundle "$tarball" || :
+                size=$(stat -c %s "$tarball" 2>/dev/null || echo 0)
+                if [ "$size" -gt "$MAX_BUNDLE" ]; then
+                  echo "cluster: result bundle is $size bytes, over the 5 MiB limit; keeping only the last 6 annotated frames per failed run" >&2
+                  list_files "$work/files.nul" last6
+                  make_bundle "$tarball" || :
+                  size=$(stat -c %s "$tarball" 2>/dev/null || echo 0)
+                  if [ "$size" -gt "$MAX_BUNDLE" ]; then
+                    echo "cluster: bundle is still $size bytes; dropping annotated frames entirely" >&2
+                    list_files "$work/files.nul" none
+                    make_bundle "$tarball" || :
+                  fi
+                fi
+                echo "-----BEGIN HELLO RESULT-----"
+                base64 "$tarball"
+                echo "-----END HELLO RESULT-----"
+              else
+                echo "cluster: no result files under /runs to pack" >&2
+              fi
+              exit "$status"
+          env:
+            # Only used with `--policy split`; the direct policy ignores it.
+            - name: DECIDER_KIND
+              value: valen
+            - name: RUNS_DIR
+              value: /runs
+            # Recorded in each scorecard, so results name the build they came from.
+            - name: GIT_SHA
+              value: "ghcr.io/dbirks/hello-computer-sandbox:sha-8831376"
+          envFrom:
+            - secretRef:
+                name: hello-computer-env
+          resources:
+            requests:
+              cpu: "1"
+              memory: 1500Mi
+            limits:
+              cpu: "2"
+              memory: 3Gi
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: ["ALL"]
+          volumeMounts:
+            - name: dshm
+              mountPath: /dev/shm
+            - name: runs
+              mountPath: /runs
+      volumes:
+        - name: dshm
+          emptyDir:
+            medium: Memory
+            sizeLimit: 512Mi
+        - name: runs
+          emptyDir: {}
