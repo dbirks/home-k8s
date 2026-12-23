@@ -117,6 +117,26 @@ data:
                 - high
                 - xhigh
             inputs: [text, image]   # Radiance IQ4R pack: BF16 vision tower
+      # Valen-Decision-1.5-9B FP8 + AmphionLive-VoiceControl-9B NF4 on the laptop RTX 5090 (#196); same backends as prod
+      # (see the prod contributor for notes). Dev at concurrency 1 each, 2026-12-23, user request.
+      - name: valen-decision
+        url: http://valen-decision.default.svc.cluster.local:8000
+        protocols: [openai]
+        concurrency: 1
+        models:
+          - alias: valen-decision-1-5-9b
+            model: valen
+            types: [decision]
+            inputs: [text, image]
+      - name: amphionlive-voice-control
+        url: http://amphionlive-voice-control.default.svc.cluster.local:8000
+        protocols: [openai]
+        concurrency: 1
+        models:
+          - alias: amphionlive-voicecontrol-9b
+            model: AmphionLive-VoiceControl-9B
+            types: [realtime]
+            inputs: [audio, text]
       # PARKED 2026-12-18 for the NemoChonk Nano trial (#194); was LIVE 2026-12-15..12-18. Rollback = uncomment, flip replicas.
       # DeepSeek-V4.1-Flash-1214 GSQ-RCO IQ2_XXS on Basalt v0.7.3, whole RTX PRO 6000 (apps/deepseek41-1214-basalt.yaml, #194),
       # 2026-12-15 in place of Pennyroyal Flash-Next. --max-running 12 (prod 10 + dev 2), 1M context, fp8 KV in one elastic
