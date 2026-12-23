@@ -415,14 +415,15 @@ data:
       #       inputs: [text, image]
       # NVIDIA Nemotron 3.5 Decision 8B Q8_0 GGUF on llama.cpp b13326 ROCm, bigly R9700 (apps/nemotron-decision.yaml),
       # 2026-12-15, on MedGemma 2's card. Native decision model: POST /v1/systemone only (no chat). 4 slots x 16K.
-      - name: nemotron-decision
-        url: http://nemotron-decision.default.svc.cluster.local:8000
-        protocols: [openai]
-        concurrency: 4         # = llama-server --parallel 4
-        models:
-          - alias: nemotron-3-5-decision-8b
-            model: nemotron-3.5-decision-8b
-            types: [decision]
+      # PARKED 2026-12-23 (issue 196): card 0 freed for Valen-Decision / Glimmer.
+      # - name: nemotron-decision
+      #   url: http://nemotron-decision.default.svc.cluster.local:8000
+      #   protocols: [openai]
+      #   concurrency: 4         # = llama-server --parallel 4
+      #   models:
+      #     - alias: nemotron-3-5-decision-8b
+      #       model: nemotron-3.5-decision-8b
+      #       types: [decision]
       # Inkling 2 Mini IQ4R-V4 + DFlash2 on StillDeadcode Radiance 2.4.1, bigly's second Radeon AI PRO R9700 (#175),
       # 2026-12-01 (apps/inkling2-mini-radiance.yaml). tp 1, i8 KV: 1.0M tokens = 5 sequences x 200,000 (the container's
       # converted max context), all backed. Measured: ~120-200 tok/s 1 stream, ~350 tok/s at 5. Takes the inkling-2-mini

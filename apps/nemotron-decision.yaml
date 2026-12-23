@@ -3,6 +3,7 @@
 # noul / score questions about a `state`, returns choice + probabilities + confidence; confidence is uncalibrated).
 # Lineage: Ministral-3-8B-Instruct-2512 -> Nemotron-Labs-Diffusion-8B -> Decision (bidirectional attention, label tokens
 # read at a trailing mask). License OpenMDW-1.1. Weights: apps/nemotron-decision-models.yaml (claim nemotron-decision-models).
+# PARKED 2026-12-23 for issue 196 (replicas 0 + Collective block commented). Revive: replicas 1 + uncomment.
 # Card: took MedGemma 2's R9700 (apps/medgemma2-radiance.yaml -> replicas 0, user 2026-12-15). Rollback: this -> 0,
 # medgemma2-radiance -> 1, swap the Collective blocks back.
 # Sizing: Q8_0 weights 9 GB (user 2026-12-15; BF16 is 17 GB) + KV ~133 KiB/token (65,536 tokens = ~8.5 GiB) + compute buffers for a 16K ubatch.
@@ -17,7 +18,7 @@ metadata:
   namespace: default
   labels: { app.kubernetes.io/name: nemotron-decision }
 spec:
-  replicas: 1
+  replicas: 0   # PARKED 2026-12-23 (user): ~9 calls/day, can't do bbox; card 0 freed for issue 196 (Valen / Glimmer)
   strategy: { type: Recreate }
   selector:
     matchLabels: { app.kubernetes.io/name: nemotron-decision }
