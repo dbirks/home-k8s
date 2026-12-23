@@ -246,7 +246,7 @@ spec:
               valueFrom:
                 secretKeyRef: { name: hf-token, key: HF_TOKEN }
           resources:
-            requests: { cpu: "2", memory: 2Gi }
+            requests: { cpu: "1", memory: 2Gi }   # bigly has 4 CPUs and two Radiance pods request 1 each; burst is fine
             limits: { memory: 5Gi }
           volumeMounts:
             - { name: data, mountPath: /data }
