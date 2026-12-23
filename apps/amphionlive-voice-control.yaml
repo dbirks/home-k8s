@@ -1,0 +1,344 @@
+# ============================================================================
+# AmphionLive-VoiceControl-9B (BF16) on the laptop RTX 5090 (talos-8me-tcy), issue #196
+# (hello-computer voice front end) — PARKED at replicas: 0.
+#
+# What: the upstream native server (model_serving/voice_control/server.py from
+# AmphionTeam/AmphionLive tag v1.0.2, commit 76706046757eef33ee32bc1a927832de6f31423c)
+# — audio in (16 kHz mono PCM16, 640-byte/20 ms WebSocket frames), text deltas and
+# tool calls out, no speech. It is NOT OpenAI Realtime: its only door is
+# ws://127.0.0.1:8768/v1/voice-control, it requires exactly one
+# "Authorization: Bearer <AMPHION_TOKEN>" header (24-256 printable ASCII), and it
+# REJECTS any request carrying an Origin header (403). It binds loopback only.
+#
+# The adapter sidecar (ConfigMap amphionlive-adapter, adapter.py) is the Collective
+# face: it serves GET /health and GET /v1/models, and bridges WS /v1/realtime (any
+# query string) to the loopback server — injecting the pod-local bearer token,
+# dropping Origin (aiohttp's client never sends one), and rewriting the `model`
+# field of the first session.start message to "AmphionLive-VoiceControl-9B" (the
+# Collective gateway rewrites model names in the query string, but AmphionLive
+# validates session.start.model and would reject an alias). Close codes propagate.
+# The bearer token is generated per pod start into an emptyDir (/run/amphion/token,
+# python secrets.token_urlsafe(48)); it never leaves the pod, so no SOPS secret.
+# NOTE: the adapter itself needs no auth — keep this a ClusterIP Service; never
+# give it an Ingress.
+#
+# Why parked: BF16 needs ~22.5 GiB VRAM upstream (plan 24-28 GiB); the card is 32 GiB
+# and Valen-Decision currently holds it whole at --gpu-memory-utilization 0.60
+# (~19.2 GiB, apps/valen-decision.yaml). 0.60 + AmphionLive does not fit: to run this,
+# scale valen-decision to 0 first. Whole-card allocation like muse-glimmer:
+# gpumem-percentage 100 + CUDA_DISABLE_CONTROL true + NVIDIA_VISIBLE_DEVICES all.
+#
+# Licences: model AmphionLive/AmphionLive-VoiceControl-9B is Apache-2.0 (keep its
+# NOTICE / LICENSE-MIMO attributions); the encoder nvidia/nemotron-3.5-asr-streaming-0.6b
+# is OpenMDW-1.1 (separate agreement; keep its notices if anything is ever
+# redistributed). Nothing is redistributed here — weights live on the node's PVC.
+#
+# Startup: init container builds the venv on the PVC (uv, torch 2.10.0 + torchaudio
+# 2.10.0 from the cu128 index — the wheels bundle their own CUDA 12.8 libs, so a plain
+# python:3.12 trixie-slim based uv image suffices), NeMo Speech at commit
+# 097dfe9e2f55baf653b83035868bdc89849f1b47 (--no-deps, per upstream setup_env.sh
+# --voice-control order), then downloads ~19.3 GiB via the server's own
+# --download-only. First start can take well over an hour; the startupProbe allows 60 min.
+#
+# Verify (after replicas: 1 and a passing startupProbe):
+#   kubectl --context admin@home port-forward svc/amphionlive-voice-control 18602:8000
+#   uv run --with websockets .agents/skills/amphionlive-voice/scripts/ws-smoke.py \
+#     ws://127.0.0.1:18602/v1/realtime --tts-free
+#   (or --wav FILE with a 16 kHz mono PCM16 WAV; see the amphionlive-voice skill)
+# Expects session.ready then a tool_call. Through the Collective, once its contributor
+# config registers this backend (separate change): ws to /v1/realtime?model=<alias>.
+# Rollback: replicas: 0 here (and restore valen-decision to replicas: 1 if it was parked).
+# ============================================================================
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: amphionlive-adapter
+  namespace: default
+  labels: { app.kubernetes.io/name: amphionlive-voice-control }
+data:
+  adapter.py: |
+    """Collective-facing adapter for AmphionLive-VoiceControl-9B (issue #196).
+
+    The native server binds 127.0.0.1:8768 only, serves /v1/voice-control with its own
+    JSON protocol, demands exactly one Authorization: Bearer header and rejects any
+    Origin header. The LLM Collective gateway only speaks /v1/realtime?model=..., so
+    this sidecar:
+
+      GET  /health     -> 200 while the backend TCP port is open (contributor probe)
+      GET  /v1/models  -> {"data": [{"id": "AmphionLive-VoiceControl-9B"}]}
+      WS   /v1/realtime -> relays text/binary frames both ways to/from
+                          ws://127.0.0.1:8768/v1/voice-control, injecting the pod-local
+                          bearer token, never sending Origin, and rewriting `model` in
+                          the first session.start message. Close codes propagate.
+
+    The token is read from /run/amphion/token (written by this pod's init container;
+    never logged, never leaves the pod).
+    """
+    import asyncio
+    import json
+
+    from aiohttp import ClientSession, WSMsgType, web
+
+    MODEL = "AmphionLive-VoiceControl-9B"
+    BACKEND_WS = "ws://127.0.0.1:8768/v1/voice-control"
+    BACKEND_HOST, BACKEND_PORT = "127.0.0.1", 8768
+    TOKEN_PATH = "/run/amphion/token"
+
+
+    async def health(_request):
+        """200 while the native server's loopback port accepts connections."""
+        try:
+            _, writer = await asyncio.open_connection(BACKEND_HOST, BACKEND_PORT)
+        except OSError:
+            return web.Response(status=503, text="backend down")
+        writer.close()
+        return web.Response(text="ok")
+
+
+    async def models(_request):
+        """Static catalog entry (the contributor's fallback probe)."""
+        return web.json_response({"data": [{"id": MODEL}]})
+
+
+    async def relay(src, dst, *, rewrite_model=False):
+        """Copy frames unchanged; propagate close codes. When rewrite_model is set
+        (client->backend direction), rewrite `model` in the first session.start text
+        message only — the Collective rewrites the query-string model, but AmphionLive
+        validates session.start.model and rejects an unknown alias."""
+        first = rewrite_model
+        try:
+            async for msg in src:
+                if msg.type is WSMsgType.TEXT:
+                    data = msg.data
+                    if first:
+                        first = False
+                        try:
+                            obj = json.loads(data)
+                            if (isinstance(obj, dict) and obj.get("type") == "session.start"
+                                    and "model" in obj):
+                                obj["model"] = MODEL
+                                data = json.dumps(obj)
+                        except ValueError:
+                            pass  # not JSON (or malformed): pass through unchanged
+                    await dst.send_str(data)
+                elif msg.type is WSMsgType.BINARY:
+                    await dst.send_bytes(msg.data)
+                elif msg.type is WSMsgType.CLOSE:
+                    await dst.close(code=msg.data or 1000,
+                                    message=(msg.extra or b"").decode("utf-8", "replace"))
+                    return
+                elif msg.type is WSMsgType.ERROR:
+                    await dst.close(code=1011, message="relay error")
+                    return
+        except ConnectionResetError:
+            pass  # the other side vanished mid-relay; its pump already ended
+
+
+    async def realtime(request):
+        """WS /v1/realtime (any query string): bridge the Collective client to the
+        loopback native server."""
+        with open(TOKEN_PATH, encoding="ascii") as fh:
+            token = fh.read().strip()
+        client_ws = web.WebSocketResponse()
+        await client_ws.prepare(request)
+        session = ClientSession()
+        try:
+            # aiohttp's WS client sends no Origin header; exactly one Authorization.
+            backend_ws = await session.ws_connect(
+                BACKEND_WS, headers={"Authorization": "Bearer " + token})
+        except Exception:
+            await client_ws.close(code=1011, message="backend unreachable")
+            await session.close()
+            return client_ws
+        try:
+            up = asyncio.create_task(relay(client_ws, backend_ws, rewrite_model=True))
+            down = asyncio.create_task(relay(backend_ws, client_ws))
+            await asyncio.wait([up, down], return_when=asyncio.FIRST_COMPLETED)
+            for task in (up, down):
+                if not task.done():
+                    task.cancel()
+        finally:
+            await session.close()
+        return client_ws
+
+
+    app = web.Application()
+    app.router.add_get("/health", health)
+    app.router.add_get("/v1/models", models)
+    app.router.add_get("/v1/realtime", realtime)
+
+    if __name__ == "__main__":
+        web.run_app(app, host="0.0.0.0", port=8000, print=print)
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: amphionlive-voice-control
+  namespace: default
+  labels: { app.kubernetes.io/name: amphionlive-voice-control }
+spec:
+  replicas: 0   # PARKED (#196): the 5090 runs Valen whole-card (gpu-memory-utilization 0.60 ~ 19.2 GiB);
+                # AmphionLive BF16 needs ~22.5-28 GiB, so the two cannot share. Scale Valen to 0 first.
+  strategy: { type: Recreate }
+  selector:
+    matchLabels: { app.kubernetes.io/name: amphionlive-voice-control }
+  template:
+    metadata:
+      labels: { app.kubernetes.io/name: amphionlive-voice-control }
+      annotations:
+        nvidia.com/use-gputype: "GeForce RTX 5090"   # same pin as apps/valen-decision.yaml
+    spec:
+      runtimeClassName: nvidia
+      enableServiceLinks: false
+      automountServiceAccountToken: false
+      nodeSelector: { home-k8s/egpu: rtx5090 }
+      terminationGracePeriodSeconds: 30
+      initContainers:
+        - name: setup
+          # Same image as muse-glimmer: python 3.12 on Debian trixie (glibc 2.41); the cu128 torch
+          # wheels bundle their own CUDA libs, so no CUDA base image is needed.
+          image: ghcr.io/astral-sh/uv:python3.12-trixie-slim@sha256:fd279291e8bc9a27f105c097ecb4827625ef874b142a214bad13304dbeaaab91
+          command: ["/bin/bash", "-c"]
+          args:
+            - |
+              set -euo pipefail
+              # Bump when any pin below changes; the venv + source trees are rebuilt, the HF cache is kept.
+              STAMP="v1.0.2+torch2.10.0+nemo097dfe9+aiohttp3.14.5"
+              A=/data/src/AmphionLive-1.0.2
+              N=/data/src/Speech-097dfe9e2f55baf653b83035868bdc89849f1b47
+              if [ "$(cat /data/venv/.amphion-stamp 2>/dev/null)" != "$STAMP" ]; then
+                rm -rf /data/venv /data/src
+                mkdir -p /data/src
+                # No git in the slim image: fetch both source trees as pinned tarballs
+                # (same trick as apps/valen-decision.yaml). Prefixes confirmed: AmphionLive-1.0.2/,
+                # Speech-<commit>/.
+                python3 - <<'PY'
+              import io, tarfile, urllib.request
+              for url in ("https://codeload.github.com/AmphionTeam/AmphionLive/tar.gz/v1.0.2",
+                          "https://codeload.github.com/NVIDIA-NeMo/Speech/tar.gz/097dfe9e2f55baf653b83035868bdc89849f1b47"):
+                  tarfile.open(fileobj=io.BytesIO(urllib.request.urlopen(url, timeout=600).read())).extractall("/data/src")
+              PY
+              uv venv --python /usr/local/bin/python3 /data/venv
+              PY=/data/venv/bin/python
+              # Order per upstream model_serving/scripts/setup_env.sh --voice-control: torch from the
+              # cu128 index first, then requirements + constraints, NeMo --no-deps (its ASR extra pins
+              # transformers<=4.52, which MiMo cannot use), then requirements-nemo + constraints.
+              uv pip install --python "$PY" torch==2.10.0 torchaudio==2.10.0 \
+                --index-url https://download.pytorch.org/whl/cu128
+              uv pip install --python "$PY" -r "$A/model_serving/requirements.txt" -c "$A/model_serving/constraints.txt"
+              uv pip install --python "$PY" --no-deps "$N"
+              uv pip install --python "$PY" -r "$A/model_serving/requirements-nemo.txt" -c "$A/model_serving/constraints.txt"
+              # The adapter sidecar (ConfigMap amphionlive-adapter) needs aiohttp.
+              uv pip install --python "$PY" aiohttp==3.14.5
+              echo "$STAMP" > /data/venv/.amphion-stamp
+              fi
+              # Same smoke check setup_env.sh runs: NeMo ASR imports + Silero VAD load.
+              # (libsndfile is bundled in the soundfile==0.14.0 wheel; ffmpeg is NOT installed —
+              # unconfirmed whether anything on this path needs it; raw PCM16 in, no file codecs.)
+              /data/venv/bin/python - <<'PY'
+              from nemo.collections.asr.models import ASRModel  # noqa: F401
+              from nemo.collections.asr.modules import AudioToMelSpectrogramPreprocessor, ConformerEncoder  # noqa: F401
+              from silero_vad import load_silero_vad
+              load_silero_vad(onnx=True)
+              PY
+              # BF16 weights (17.1 GiB) + Nemotron encoder (2.2 GiB) at the revisions runtime.py pins,
+              # through the server's own --download-only (no CUDA, no socket). huggingface_hub honours
+              # the HF_TOKEN env below (the model is not gated; the token only lifts rate limits).
+              if [ ! -f /data/hf/.amphion-download-v1.0.2 ]; then
+                /data/venv/bin/python "$A/model_serving/voice_control/server.py" --download-only
+                touch /data/hf/.amphion-download-v1.0.2
+              fi
+              # Pod-local bearer token (server demands 24-256 printable ASCII chars; token_urlsafe(48)
+              # gives 64). Fresh per pod start; read by the server and the adapter, never logged.
+              mkdir -p /run/amphion
+              if [ ! -s /run/amphion/token ]; then
+                /data/venv/bin/python -c "import secrets; print(secrets.token_urlsafe(48), end='')" > /run/amphion/token
+              fi
+          env:
+            - { name: HOME, value: /data/home }
+            - { name: HF_HOME, value: /data/hf }
+            - { name: XDG_DATA_HOME, value: /data/xdg }
+            - { name: NVIDIA_VISIBLE_DEVICES, value: all }
+            - name: HF_TOKEN
+              valueFrom: { secretKeyRef: { name: hf-token, key: HF_TOKEN } }
+          resources:
+            requests: { cpu: 500m, memory: 1Gi }
+            limits: { memory: 16Gi }   # hf_xet memory grows with the bytes fetched (muse-glimmer saw 3Gi OOM)
+          volumeMounts:
+            - { name: data, mountPath: /data }
+            - { name: token, mountPath: /run/amphion }
+      containers:
+        - name: server
+          image: ghcr.io/astral-sh/uv:python3.12-trixie-slim@sha256:fd279291e8bc9a27f105c097ecb4827625ef874b142a214bad13304dbeaaab91
+          command: ["/bin/sh", "-c"]
+          args:
+            - |
+              # Read the init-generated token into the environment; never echo it.
+              export AMPHION_TOKEN="$(cat /run/amphion/token)"
+              exec /data/venv/bin/python /data/src/AmphionLive-1.0.2/model_serving/voice_control/server.py \
+                --device cuda:0 --port 8768 --desktop-prompt --fast-start --local-files-only
+          env:
+            - { name: HOME, value: /data/home }
+            - { name: HF_HOME, value: /data/hf }
+            - { name: XDG_DATA_HOME, value: /data/xdg }
+            - { name: HF_HUB_OFFLINE, value: "1" }        # init container did the download; --local-files-only
+            - { name: NVIDIA_VISIBLE_DEVICES, value: all }
+            - { name: CUDA_DISABLE_CONTROL, value: "true" }   # HAMi hook off; whole card via the limits below
+          resources:
+            requests: { cpu: "2", memory: 4Gi }
+            # BF16 is constructed on CPU then moved to CUDA: the loader can transiently hold CPU copies.
+            limits: { nvidia.com/gpu: "1", nvidia.com/gpumem-percentage: "100", cpu: "6", memory: 24Gi }
+          volumeMounts:
+            - { name: data, mountPath: /data }
+            - { name: token, mountPath: /run/amphion }
+            - { name: dshm, mountPath: /dev/shm }
+        - name: adapter
+          image: ghcr.io/astral-sh/uv:python3.12-trixie-slim@sha256:fd279291e8bc9a27f105c097ecb4827625ef874b142a214bad13304dbeaaab91
+          command: ["/data/venv/bin/python", "/adapter/adapter.py"]
+          env:
+            - { name: HOME, value: /data/home }
+          ports:
+            - { name: http, containerPort: 8000 }
+          resources:
+            requests: { cpu: 50m, memory: 128Mi }
+            limits: { memory: 256Mi }
+          startupProbe:                  # first start: ~15 GB venv install + ~19.3 GB download + BF16 load
+            httpGet: { path: /health, port: http }
+            periodSeconds: 10
+            failureThreshold: 360        # 60 minutes
+          readinessProbe:
+            httpGet: { path: /health, port: http }
+            periodSeconds: 15
+            timeoutSeconds: 5
+          livenessProbe:                 # 503 while the server is down restarts the pod
+            httpGet: { path: /health, port: http }
+            periodSeconds: 20
+            timeoutSeconds: 5
+            failureThreshold: 6
+          volumeMounts:
+            - { name: data, mountPath: /data }
+            - { name: token, mountPath: /run/amphion }
+            - { name: adapter-code, mountPath: /adapter, readOnly: true }
+      volumes:
+        - name: data
+          persistentVolumeClaim:
+            claimName: amphionlive-voice-control-data   # apps/amphionlive-voice-control-data.yaml
+        - name: token
+          emptyDir: { sizeLimit: 1Mi }
+        - name: adapter-code
+          configMap:
+            name: amphionlive-adapter
+        - name: dshm
+          emptyDir: { medium: Memory, sizeLimit: 2Gi }
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: amphionlive-voice-control
+  namespace: default
+  labels: { app.kubernetes.io/name: amphionlive-voice-control }
+spec:
+  type: ClusterIP          # never Ingress: the adapter injects the token and needs no auth of its own
+  selector: { app.kubernetes.io/name: amphionlive-voice-control }
+  ports:
+    - { name: http, port: 8000, targetPort: http }

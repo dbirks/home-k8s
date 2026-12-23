@@ -1,0 +1,17 @@
+# AmphionLive-VoiceControl-9B (issue #196): PVC for the uv venv (torch 2.10.0 cu128 + NeMo Speech,
+# ~15 GB), the Hugging Face cache (AmphionLive/AmphionLive-VoiceControl-9B BF16 17.1 GiB +
+# nvidia/nemotron-3.5-asr-streaming-0.6b encoder 2.2 GiB at the revisions pinned in runtime.py),
+# and the AmphionLive source trees. Own file so a manifest rename can never prune it (Flux prune safety).
+# Used by apps/amphionlive-voice-control.yaml. Rollback: scale that Deployment to 0; delete this
+# file to free the disk (a re-start re-downloads ~19.3 GiB of weights).
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: amphionlive-voice-control-data
+  namespace: default
+spec:
+  accessModes: [ReadWriteOnce]
+  storageClassName: local-path
+  resources:
+    requests:
+      storage: 60Gi
