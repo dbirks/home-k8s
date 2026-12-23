@@ -6,11 +6,11 @@
 apiVersion: batch/v1
 kind: Job
 metadata:
-  name: shakedown-2
+  name: baseline-1
   namespace: hello-computer
   labels:
     app.kubernetes.io/name: hello-computer
-    app.hello-computer/job: shakedown-2
+    app.hello-computer/job: baseline-1
 spec:
   # Indexed completion: SHARD_COUNT shards run in parallel, each pod gets
   # SHARD_INDEX (0..SHARD_COUNT-1) and SHARD_COUNT in its environment, so
@@ -25,7 +25,7 @@ spec:
   template:
     metadata:
       labels:
-        app.hello-computer/job: shakedown-2
+        app.hello-computer/job: baseline-1
     spec:
       restartPolicy: Never
       automountServiceAccountToken: false
@@ -53,7 +53,7 @@ spec:
           requiredDuringSchedulingIgnoredDuringExecution:
             - labelSelector:
                 matchLabels:
-                  app.hello-computer/job: shakedown-2
+                  app.hello-computer/job: baseline-1
               topologyKey: kubernetes.io/hostname
       containers:
         - name: bench
@@ -69,7 +69,7 @@ spec:
             - |
               set -u
               status=0
-              /opt/hello/bin/bench run --scenarios /opt/hello/scenarios/regression --repeats 1 --label shakedown --out /runs/scorecard.json  || status=$?
+              /opt/hello/bin/bench run --scenarios /opt/hello/scenarios/regression --repeats 3 --label baseline --out /runs/scorecard.json  || status=$?
 
               # ---- result bundle ----------------------------------------
               # The kubelet rotates container logs at 10 MiB and kubectl
