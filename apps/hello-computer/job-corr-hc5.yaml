@@ -6,11 +6,11 @@
 apiVersion: batch/v1
 kind: Job
 metadata:
-  name: split2-a
+  name: corr-hc5
   namespace: hello-computer
   labels:
     app.kubernetes.io/name: hello-computer
-    app.hello-computer/job: split2-a
+    app.hello-computer/job: corr-hc5
 spec:
   # Indexed completion: SHARD_COUNT shards run in parallel, each pod gets
   # SHARD_INDEX (0..SHARD_COUNT-1) and SHARD_COUNT in its environment, so
@@ -25,7 +25,7 @@ spec:
   template:
     metadata:
       labels:
-        app.hello-computer/job: split2-a
+        app.hello-computer/job: corr-hc5
     spec:
       restartPolicy: Never
       automountServiceAccountToken: false
@@ -53,11 +53,11 @@ spec:
           requiredDuringSchedulingIgnoredDuringExecution:
             - labelSelector:
                 matchLabels:
-                  app.hello-computer/job: split2-a
+                  app.hello-computer/job: corr-hc5
               topologyKey: kubernetes.io/hostname
       containers:
         - name: bench
-          image: ghcr.io/dbirks/hello-computer-sandbox:sha-8e5c2c6
+          image: ghcr.io/dbirks/hello-computer-sandbox:sha-58e1d5c
           # No "command": the image ENTRYPOINT (hello-entrypoint) starts Xvfb,
           # Openbox, the mock server and Chromium, then runs these args and
           # exits with their status. The script below runs bench and then
@@ -69,7 +69,7 @@ spec:
             - |
               set -u
               status=0
-              /opt/hello/bin/bench run --scenarios /opt/hello/scenarios/regression --repeats 3 --label split2-a --out /runs/scorecard.json --policy split  || status=$?
+              /opt/hello/bin/bench run --scenarios /opt/hello/scenarios/regression --only mail-send-q4-then-redirect\,news-read-most-read-save-first --repeats 12 --label corrections-hc5 --out /runs/scorecard.json  || status=$?
 
               # ---- result bundle ----------------------------------------
               # The kubelet rotates container logs at 10 MiB and kubectl
@@ -143,7 +143,7 @@ spec:
               value: /runs
             # Recorded in each scorecard, so results name the build they came from.
             - name: GIT_SHA
-              value: "ghcr.io/dbirks/hello-computer-sandbox:sha-8e5c2c6"
+              value: "ghcr.io/dbirks/hello-computer-sandbox:sha-58e1d5c"
           envFrom:
             - secretRef:
                 name: hello-computer-env

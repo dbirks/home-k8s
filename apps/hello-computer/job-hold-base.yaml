@@ -6,11 +6,11 @@
 apiVersion: batch/v1
 kind: Job
 metadata:
-  name: hc4-a
+  name: hold-base
   namespace: hello-computer
   labels:
     app.kubernetes.io/name: hello-computer
-    app.hello-computer/job: hc4-a
+    app.hello-computer/job: hold-base
 spec:
   # Indexed completion: SHARD_COUNT shards run in parallel, each pod gets
   # SHARD_INDEX (0..SHARD_COUNT-1) and SHARD_COUNT in its environment, so
@@ -25,7 +25,7 @@ spec:
   template:
     metadata:
       labels:
-        app.hello-computer/job: hc4-a
+        app.hello-computer/job: hold-base
     spec:
       restartPolicy: Never
       automountServiceAccountToken: false
@@ -53,11 +53,11 @@ spec:
           requiredDuringSchedulingIgnoredDuringExecution:
             - labelSelector:
                 matchLabels:
-                  app.hello-computer/job: hc4-a
+                  app.hello-computer/job: hold-base
               topologyKey: kubernetes.io/hostname
       containers:
         - name: bench
-          image: ghcr.io/dbirks/hello-computer-sandbox:sha-d6832b4
+          image: ghcr.io/dbirks/hello-computer-sandbox:sha-0d3bcca
           # No "command": the image ENTRYPOINT (hello-entrypoint) starts Xvfb,
           # Openbox, the mock server and Chromium, then runs these args and
           # exits with their status. The script below runs bench and then
@@ -69,7 +69,7 @@ spec:
             - |
               set -u
               status=0
-              /opt/hello/bin/bench run --scenarios /opt/hello/scenarios/regression --repeats 3 --label hc4-loops-a --out /runs/scorecard.json  || status=$?
+              /opt/hello/bin/bench run --scenarios /opt/hello/scenarios/holdout --hide-details --repeats 3 --label holdout-base --out /runs/scorecard.json  || status=$?
 
               # ---- result bundle ----------------------------------------
               # The kubelet rotates container logs at 10 MiB and kubectl
@@ -143,7 +143,7 @@ spec:
               value: /runs
             # Recorded in each scorecard, so results name the build they came from.
             - name: GIT_SHA
-              value: "ghcr.io/dbirks/hello-computer-sandbox:sha-d6832b4"
+              value: "ghcr.io/dbirks/hello-computer-sandbox:sha-0d3bcca"
           envFrom:
             - secretRef:
                 name: hello-computer-env
