@@ -1,0 +1,258 @@
+# Valen-Decision-1.5-9B Q8_0 + vision GGUF and patched llama.cpp HIP build (issue #196).
+# HF revision: Valen-Team/Valen-Decision-1.5-9B-GGUF @
+#   3a6809f1d294fb97883594edbfe6fc71852ca4e9. RUNTIME_GUIDE.md and MANIFEST.json
+#   identify vision-native-limits-F32.gguf as the --mmproj for both text variants:
+#   https://huggingface.co/Valen-Team/Valen-Decision-1.5-9B-GGUF/blob/3a6809f1d294fb97883594edbfe6fc71852ca4e9/RUNTIME_GUIDE.md
+# Source is NOT a GitHub tag: the complete patched tree is source/llama-source.tar.gz in
+# the Valen gguf-runtime-v0.2.0 release asset (base llama.cpp 1a0b56cec73dac938e0602c974b21dc8e2862830):
+#   https://github.com/Valen-Team/Valen/releases/tag/gguf-runtime-v0.2.0
+# HIP compiler setup follows the pinned tree's .devops/rocm.Dockerfile:
+#   https://github.com/ggml-org/llama.cpp/blob/1a0b56cec73dac938e0602c974b21dc8e2862830/.devops/rocm.Dockerfile
+# The package, inner source archive, and both Valen patches are SHA256-verified below.
+# Image digest verified through https://hub.docker.com/v2/repositories/rocm/dev-ubuntu-24.04/tags/7.2.1-complete
+#   (amd64 digest sha256:3db551c4e1229aac1857ac44fcb6141bb749f41348eb572452f11279153c13c3).
+# This is a CPU-only compile on bigly: no GPU resource is requested and the default
+# scheduler is used. /data is persistent; /work is an emptyDir for the build tree.
+# The free-space guard refuses to start if the remaining downloads/build would leave
+# less than 85,000,000,000 bytes free (the same floor as the Radiance download Jobs).
+# If it refuses, free parked bigly PVCs first rather than weakening the guard.
+# The 8GB image reserve is included below; pre-pull the ROCm image before applying
+# the Job because the image pull happens before this in-pod guard can run.
+# Verify: kubectl --context admin@home get job valen-decision-gguf-build and check
+#   /data/.verified-build-gguf-runtime-v0.2.0 plus /data/bin/llama-server.
+# Rollback: suspend/remove only this Job through GitOps; keep the PVC, models, source,
+# and /data/bin. To force a rebuild after changing the build recipe, remove its marker
+# through the normal operational runbook rather than deleting model files.
+---
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: valen-decision-gguf-build
+  namespace: default
+spec:
+  ttlSecondsAfterFinished: 86400
+  backoffLimit: 2
+  completions: 1
+  parallelism: 1
+  template:
+    spec:
+      restartPolicy: OnFailure
+      enableServiceLinks: false
+      automountServiceAccountToken: false
+      nodeSelector: { kubernetes.io/hostname: bigly, home-k8s/vendor: amd }
+      tolerations:
+        - { key: dedicated, operator: Equal, value: amd, effect: NoSchedule }
+      containers:
+        - name: build
+          image: docker.io/rocm/dev-ubuntu-24.04:7.2.1-complete@sha256:3db551c4e1229aac1857ac44fcb6141bb749f41348eb572452f11279153c13c3
+          command: ["/bin/bash", "-lc"]
+          args:
+            - |
+              set -euo pipefail
+              DATA=/data
+              WORK=/work
+              HF_REPO=Valen-Team/Valen-Decision-1.5-9B-GGUF
+              HF_REV=3a6809f1d294fb97883594edbfe6fc71852ca4e9
+              MODEL_FILE=Valen-Decision-1.5-9B-Q8_0.gguf
+              MM_PROJ_FILE=vision-native-limits-F32.gguf
+              MODEL_SIZE=8493123424
+              MM_PROJ_SIZE=1824062080
+              MODEL_SHA=b40439965617fb4ecb28f4feb6e70be4ab30479628f8a8cc688d98e72e54ca79
+              MM_PROJ_SHA=d646b33792e7e2a6587457961b016295094440ad5a3eca42a5e8b4be1bbe0a20
+              RUNTIME_REV=gguf-runtime-v0.2.0
+              RUNTIME_PACKAGE=valen-gguf-runtime-0.2.0-linux-x86_64.tar.gz
+              RUNTIME_URL="https://github.com/Valen-Team/Valen/releases/download/$RUNTIME_REV/$RUNTIME_PACKAGE"
+              RUNTIME_PACKAGE_SIZE=32070054
+              RUNTIME_PACKAGE_SHA=4b3b6035adbb99f3bb47c75e55804e1f650f96b35b825d95a6cd4ae85ce39537
+              SOURCE_SHA=cce92721e589f61e31108a504bb2f034f48038f7effacc1ba34fa98247d868b5
+              VALEN_PATCH_SHA=20c8fcb50920ae8e96b158c30c277ab384fb9716d8d51fb01966b562b8e57732
+              DECISION_PATCH_SHA=857d670488e0c796b4346b893353cc0d7a5b588cf0d5393c88d58d939f843bb8
+              BASE_COMMIT=1a0b56cec73dac938e0602c974b21dc8e2862830
+              MODEL_DIR=$DATA/models
+              SOURCE_DIR=$DATA/source
+              BIN_DIR=$DATA/bin
+              MODELS_MARK=$DATA/.verified-models-$HF_REV
+              SOURCE_MARK=$DATA/.verified-source-$RUNTIME_REV
+              BUILD_MARK=$DATA/.verified-build-$RUNTIME_REV
+              mkdir -p "$MODEL_DIR" "$SOURCE_DIR" "$BIN_DIR" "$WORK"
+
+              models_ready() {
+                [ -f "$MODELS_MARK" ] && [ -f "$MODEL_DIR/$MODEL_FILE" ] && [ -f "$MODEL_DIR/$MM_PROJ_FILE" ]
+              }
+              source_ready() {
+                [ -f "$SOURCE_MARK" ] && [ -f "$SOURCE_DIR/llama.cpp/CMakeLists.txt" ] && [ -f "$SOURCE_DIR/llama.cpp/tools/server/server.cpp" ]
+              }
+              build_ready() {
+                [ -f "$BUILD_MARK" ] && [ -x "$BIN_DIR/llama-server" ]
+              }
+
+              if build_ready && models_ready && source_ready; then
+                echo "already verified: $BUILD_MARK"
+                ls -l "$BIN_DIR" "$MODEL_DIR"
+                exit 0
+              fi
+
+              # Reserve every remaining artifact on both filesystems. This is deliberately
+              # conservative when the PVC and emptyDir share the node's root filesystem.
+              FLOOR=85000000000
+              IMAGE_RESERVE=8000000000  # compressed ROCm image size; pre-pull it on bigly
+              need=0
+              if ! models_ready; then need=$((need + MODEL_SIZE + MM_PROJ_SIZE)); fi
+              if ! source_ready; then need=$((need + RUNTIME_PACKAGE_SIZE + 1000000000)); fi
+              if ! build_ready || ! models_ready || ! source_ready; then need=$((need + IMAGE_RESERVE)); fi
+              if ! build_ready; then need=$((need + 22000000000 + 1000000000)); fi
+              available_bytes() {
+                df -B1 --output=avail "$1" | awk 'NR == 2 { print $1 }'
+              }
+              data_avail=$(available_bytes "$DATA")
+              work_avail=$(available_bytes "$WORK")
+              [ -n "$data_avail" ] && [ -n "$work_avail" ] || { echo "could not determine free space"; exit 1; }
+              data_after=$((data_avail - need))
+              work_after=$((work_avail - need))
+              printf 'free-space guard: need=%s B; /data after=%s B; /work after=%s B; floor=%s B\n' \
+                "$need" "$data_after" "$work_after" "$FLOOR"
+              if [ "$data_after" -lt "$FLOOR" ] || [ "$work_after" -lt "$FLOOR" ]; then
+                echo "REFUSING: free at least 85 GB before starting the Valen download/build"
+                exit 1
+              fi
+
+              hf_download() {
+                local file=$1
+                local args=(--fail --location --retry 3 --retry-delay 5 --output "$DATA/.staging-models/$file")
+                if [ -n "${HF_TOKEN:-}" ]; then
+                  args+=(--header "Authorization: Bearer ${HF_TOKEN}")
+                fi
+                curl "${args[@]}" "https://huggingface.co/$HF_REPO/resolve/$HF_REV/$file"
+              }
+
+              if ! models_ready; then
+                echo "downloading and verifying the pinned GGUF files"
+                # A missing marker means the previous attempt was incomplete; remove old
+                # partial finals so staging never needs a second full copy of the weights.
+                rm -f "$MODEL_DIR/$MODEL_FILE" "$MODEL_DIR/$MM_PROJ_FILE"
+                rm -rf "$DATA/.staging-models"
+                mkdir -p "$DATA/.staging-models"
+                hf_download "$MODEL_FILE"
+                hf_download "$MM_PROJ_FILE"
+                got=$(stat -c %s "$DATA/.staging-models/$MODEL_FILE")
+                [ "$got" = "$MODEL_SIZE" ] || { echo "model size mismatch: $got != $MODEL_SIZE"; exit 1; }
+                got=$(stat -c %s "$DATA/.staging-models/$MM_PROJ_FILE")
+                [ "$got" = "$MM_PROJ_SIZE" ] || { echo "mmproj size mismatch: $got != $MM_PROJ_SIZE"; exit 1; }
+                echo "$MODEL_SHA  $DATA/.staging-models/$MODEL_FILE" | sha256sum --check
+                echo "$MM_PROJ_SHA  $DATA/.staging-models/$MM_PROJ_FILE" | sha256sum --check
+                mv -f "$DATA/.staging-models/$MODEL_FILE" "$MODEL_DIR/$MODEL_FILE"
+                mv -f "$DATA/.staging-models/$MM_PROJ_FILE" "$MODEL_DIR/$MM_PROJ_FILE"
+                touch "$MODELS_MARK"
+                rm -rf "$DATA/.staging-models"
+              fi
+
+              if ! source_ready; then
+                echo "fetching and verifying the complete patched source snapshot"
+                rm -rf "$DATA/.staging-source" "$WORK/runtime"
+                mkdir -p "$DATA/.staging-source" "$WORK/runtime"
+                curl --fail --location --retry 3 --retry-delay 5 \
+                  --output "$DATA/.staging-source/$RUNTIME_PACKAGE" "$RUNTIME_URL"
+                got=$(stat -c %s "$DATA/.staging-source/$RUNTIME_PACKAGE")
+                [ "$got" = "$RUNTIME_PACKAGE_SIZE" ] || { echo "runtime package size mismatch: $got != $RUNTIME_PACKAGE_SIZE"; exit 1; }
+                echo "$RUNTIME_PACKAGE_SHA  $DATA/.staging-source/$RUNTIME_PACKAGE" | sha256sum --check
+                tar -xzf "$DATA/.staging-source/$RUNTIME_PACKAGE" -C "$WORK/runtime"
+                RUNTIME_DIR=$WORK/runtime/valen-gguf-runtime-0.2.0-linux-x86_64
+                echo "$SOURCE_SHA  $RUNTIME_DIR/source/llama-source.tar.gz" | sha256sum --check
+                echo "$VALEN_PATCH_SHA  $RUNTIME_DIR/source/llama-valen.patch" | sha256sum --check
+                echo "$DECISION_PATCH_SHA  $RUNTIME_DIR/source/valen-decision-1.5-runtime.patch" | sha256sum --check
+                grep -q "\"llama_cpp_base\": \"$BASE_COMMIT\"" "$RUNTIME_DIR/source/manifest.json"
+                mkdir -p "$DATA/.staging-source/source"
+                tar -xzf "$RUNTIME_DIR/source/llama-source.tar.gz" -C "$DATA/.staging-source/source"
+                test -f "$DATA/.staging-source/source/llama.cpp/CMakeLists.txt"
+                test -f "$DATA/.staging-source/source/llama.cpp/tools/server/server.cpp"
+                rm -rf "$SOURCE_DIR"
+                mkdir -p "$SOURCE_DIR"
+                mv "$DATA/.staging-source/source/llama.cpp" "$SOURCE_DIR/llama.cpp"
+                touch "$SOURCE_MARK"
+                rm -rf "$DATA/.staging-source" "$WORK/runtime"
+              fi
+
+              if ! build_ready; then
+                echo "building llama-server for gfx1201 with four compile jobs"
+                # The ROCm complete image supplies the HIP toolchain and curl; cmake and
+                # git are the additional build tools needed by this source snapshot.
+                apt-get update
+                DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends cmake git libgomp1
+                HIPCXX="$(hipconfig -l)/clang"
+                HIP_PATH="$(hipconfig -R)"
+                export HIPCXX HIP_PATH
+                rm -rf "$WORK/build"
+                # GPU_TARGETS is forwarded to CMAKE_HIP_ARCHITECTURES by this tree's
+                # ggml-hip/CMakeLists.txt. LLAMA_CURL is retained for the requested
+                # provenance; LLAMA_OPENSSL is the actual HTTPS switch in this pin.
+                # Keep backend DL off: GGML_NATIVE=ON is incompatible with it here.
+                cmake -S "$SOURCE_DIR/llama.cpp" -B "$WORK/build" \
+                  -DGGML_HIP=ON \
+                  -DGGML_BACKEND_DL=OFF \
+                  -DGPU_TARGETS=gfx1201 \
+                  -DCMAKE_BUILD_TYPE=Release \
+                  -DLLAMA_CURL=OFF \
+                  -DLLAMA_OPENSSL=OFF \
+                  -DGGML_NATIVE=OFF \
+                  -DGGML_CCACHE=OFF \
+                  -DLLAMA_BUILD_TESTS=OFF \
+                  -DLLAMA_BUILD_EXAMPLES=OFF \
+                  -DLLAMA_BUILD_APP=OFF \
+                  -DLLAMA_BUILD_SERVER=ON \
+                  -DLLAMA_BUILD_TOOLS=ON \
+                  -DGGML_BUILD_TESTS=OFF \
+                  -DGGML_BUILD_EXAMPLES=OFF \
+                  -DLLAMA_BUILD_UI=OFF \
+                  -DLLAMA_USE_PREBUILT_UI=OFF \
+                  -DLLAMA_BUILD_COMMIT="$BASE_COMMIT"
+                cmake --build "$WORK/build" --target llama-server -j4
+
+                # This pin builds shared libraries. Preserve symlinks and copy every
+                # runtime library, including the HIP backend and server implementation.
+                rm -rf "$DATA/bin.new" "$DATA/bin.old"
+                mkdir -p "$DATA/bin.new"
+                cp -P "$WORK/build/bin/llama-server" "$DATA/bin.new/"
+                find "$WORK/build" -name '*.so*' -exec cp -P {} "$DATA/bin.new/" \;
+                test -x "$DATA/bin.new/llama-server"
+                [ -n "$(find "$DATA/bin.new" -name 'libggml-hip.so*' -print -quit)" ] || {
+                  echo "HIP backend library was not produced"; exit 1;
+                }
+                ldd_output=$(LD_LIBRARY_PATH="$DATA/bin.new" ldd "$DATA/bin.new/llama-server" 2>&1) || {
+                  printf '%s\n' "$ldd_output"; exit 1;
+                }
+                if grep -q 'not found' <<<"$ldd_output"; then
+                  printf '%s\n' "$ldd_output"
+                  echo "missing shared libraries in the staged runtime"
+                  exit 1
+                fi
+                if [ -d "$BIN_DIR" ]; then mv "$BIN_DIR" "$DATA/bin.old"; fi
+                mv "$DATA/bin.new" "$BIN_DIR"
+                rm -rf "$DATA/bin.old"
+                touch "$BUILD_MARK"
+                rm -rf "$WORK/build"
+              fi
+
+              if ! models_ready || ! source_ready || ! build_ready; then
+                echo "one or more verification markers are missing"
+                exit 1
+              fi
+              echo "verified Valen GGUF models and HIP runtime: $BUILD_MARK"
+              ls -l "$BIN_DIR" "$MODEL_DIR"
+              df -h "$DATA" "$WORK"
+          env:
+            - { name: HF_HUB_DISABLE_TELEMETRY, value: "1" }
+            - { name: HF_HUB_ENABLE_HF_TRANSFER, value: "0" }
+            - name: HF_TOKEN # read-only token for the public HF repository; apps/hf-token.enc.yaml
+              valueFrom:
+                secretKeyRef: { name: hf-token, key: HF_TOKEN }
+          resources:
+            requests: { cpu: "2", memory: 2Gi }
+            limits: { memory: 5Gi }
+          volumeMounts:
+            - { name: data, mountPath: /data }
+            - { name: work, mountPath: /work }
+      volumes:
+        - name: data
+          persistentVolumeClaim: { claimName: valen-decision-gguf }
+        - name: work
+          emptyDir: {}

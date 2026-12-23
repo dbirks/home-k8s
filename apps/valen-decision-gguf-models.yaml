@@ -1,0 +1,20 @@
+# Valen-Decision-1.5-9B GGUF workspace for the bigly ROCm trial (issue #196).
+# This file intentionally contains only the PVC; the verified download/build Job is in
+# apps/valen-decision-gguf-build.yaml and the parked server is in apps/valen-decision-gguf.yaml.
+# The 30Gi claim holds the Q8_0 text file, the matching vision/mmproj file, the patched
+# source snapshot, and the installed runtime. It does not hold the 29.62Gi F32 text file.
+# Verify: kubectl --context admin@home get pvc valen-decision-gguf
+# Rollback: keep the claim and its verified data; remove only this manifest through GitOps
+# if the trial is abandoned. Do not delete the claim while another Valen pod is using it.
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: valen-decision-gguf
+  namespace: default
+spec:
+  accessModes: ["ReadWriteOnce"]
+  storageClassName: local-path
+  resources:
+    requests:
+      storage: 30Gi

@@ -1,0 +1,160 @@
+# Valen-Decision-1.5-9B Q8_0 on bigly's ROCm R9700 (issue #196), using the complete
+# Valen-patched llama.cpp 0.2.0 source built by apps/valen-decision-gguf-build.yaml.
+# The Deployment is PARKED at replicas: 0 because Muse Glimmer owns the trial card.
+# Model: Valen-Team/Valen-Decision-1.5-9B-GGUF @ 3a6809f1d294fb97883594edbfe6fc71852ca4e9.
+#   /data/models/Valen-Decision-1.5-9B-Q8_0.gguf (8,493,123,424 bytes)
+#   /data/models/vision-native-limits-F32.gguf (the matching --mmproj, 1,824,062,080 bytes)
+# Runtime: /data/bin/llama-server, with its shared libraries in the same directory.
+# Protocol and model pairing: https://huggingface.co/Valen-Team/Valen-Decision-1.5-9B-GGUF/blob/3a6809f1d294fb97883594edbfe6fc71852ca4e9/RUNTIME_GUIDE.md
+# Flags include -ngl 99, context 8192, one slot, FlashAttention off for gfx1201, and
+# -lm dio to avoid filling bigly's 15.5GiB host page cache. If DIO is rejected with HIP
+# offload, change only that flag to -lm mmap; DIO+full offload is not yet measured.
+# --cache-ram 0 and --threads 2 keep the host prompt cache and CPU footprint small.
+# HAMi chooses the available AMD card; no AMD UUID pinning is assumed.
+#
+# TRIAL (after the build Job has succeeded and written /data/.verified-build-gguf-runtime-v0.2.0):
+#   1. Park apps/muse-glimmer-radiance.yaml (replicas: 0) and wait for its card to release.
+#   2. Set this Deployment to replicas: 1; do not surge a second copy.
+#   3. Port-forward svc/valen-decision-gguf to a free local port and run:
+#      .agents/skills/valen-decision/scripts/systemone-smoke.sh http://127.0.0.1:PORT
+#   4. Compare noul + choice + bbox with the CPU F32 reference (outside this 30Gi PVC).
+#      Use Valen's published Q8_0 tolerance (probabilities within 0.021; boxes within 0.005).
+# PROTOCOL NOTE: the checked-in smoke script currently sends top-level images, while this
+# Valen tree requires image content parts in state.messages. Update that script separately
+# or use the RUNTIME_GUIDE.md image request; this is a client-protocol issue, not a model test.
+# ROLLBACK: set this Deployment to replicas: 0, restore muse-glimmer-radiance to replicas: 1,
+# and restore any Collective alias changed for the trial. Keep the PVC and verified runtime.
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: valen-decision-gguf
+  namespace: default
+  labels: { app.kubernetes.io/name: valen-decision-gguf }
+spec:
+  replicas: 0
+  strategy: { type: Recreate }
+  selector:
+    matchLabels: { app.kubernetes.io/name: valen-decision-gguf }
+  template:
+    metadata:
+      labels: { app.kubernetes.io/name: valen-decision-gguf }
+    spec:
+      schedulerName: hami-scheduler
+      enableServiceLinks: false
+      automountServiceAccountToken: false
+      terminationGracePeriodSeconds: 60
+      nodeSelector: { kubernetes.io/hostname: bigly, home-k8s/vendor: amd }
+      tolerations:
+        - { key: dedicated, operator: Equal, value: amd, effect: NoSchedule }
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1000
+        runAsGroup: 1000
+        seccompProfile: { type: RuntimeDefault }
+      initContainers:
+        - name: wait-build
+          image: docker.io/rocm/dev-ubuntu-24.04:7.2.1-complete@sha256:3db551c4e1229aac1857ac44fcb6141bb749f41348eb572452f11279153c13c3
+          command: ["/bin/bash", "-c"]
+          args:
+            - |
+              set -euo pipefail
+              until [ -f /data/.verified-build-gguf-runtime-v0.2.0 ] &&
+                    [ -f /data/.verified-models-3a6809f1d294fb97883594edbfe6fc71852ca4e9 ] &&
+                    [ -x /data/bin/llama-server ]; do
+                echo "waiting for verified Valen GGUF build"
+                sleep 15
+              done
+          securityContext: { allowPrivilegeEscalation: false, capabilities: { drop: ["ALL"] }, readOnlyRootFilesystem: true }
+          resources:
+            requests: { cpu: 10m, memory: 16Mi }
+            limits: { memory: 64Mi }
+          volumeMounts:
+            - { name: data, mountPath: /data, readOnly: true }
+      containers:
+        - name: llama-server
+          image: docker.io/rocm/dev-ubuntu-24.04:7.2.1-complete@sha256:3db551c4e1229aac1857ac44fcb6141bb749f41348eb572452f11279153c13c3
+          command: ["/data/bin/llama-server"]
+          args:
+            - -m
+            - /data/models/Valen-Decision-1.5-9B-Q8_0.gguf
+            - --mmproj
+            - /data/models/vision-native-limits-F32.gguf
+            - -ngl
+            - "99"
+            - -c
+            - "8192"
+            - -np
+            - "1"
+            - -b
+            - "2048"
+            - -ub
+            - "512"
+            - -fa
+            - "off"
+            - --no-warmup
+            - -lm
+            - "dio"
+            - --cache-ram
+            - "0"
+            - --threads
+            - "2"
+            - --alias
+            - valen
+            - --host
+            - 0.0.0.0
+            - --port
+            - "8000"
+            - --offline
+            - --no-webui
+          ports:
+            - { name: http, containerPort: 8000 }
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities: { drop: ["ALL"] }
+            readOnlyRootFilesystem: true
+          env:
+            - { name: HOME, value: /tmp }
+            - { name: LD_LIBRARY_PATH, value: /data/bin }
+            - { name: HF_HUB_OFFLINE, value: "1" }
+            - { name: HF_HUB_DISABLE_TELEMETRY, value: "1" }
+          startupProbe: # allow 15 minutes for the Q8_0 + vision cold load
+            httpGet: { path: /health, port: http }
+            periodSeconds: 10
+            timeoutSeconds: 5
+            failureThreshold: 90
+          readinessProbe:
+            httpGet: { path: /health, port: http }
+            periodSeconds: 10
+            timeoutSeconds: 5
+          livenessProbe: # conservative during a long image prefill
+            httpGet: { path: /health, port: http }
+            periodSeconds: 30
+            timeoutSeconds: 10
+            failureThreshold: 6
+          resources:
+            requests: { amd.com/gpu: "1", cpu: "2", memory: 2Gi }
+            limits: { amd.com/gpu: "1", cpu: "2", memory: 4Gi }
+          volumeMounts:
+            - { name: data, mountPath: /data, readOnly: true }
+            - { name: tmp, mountPath: /tmp }
+      volumes:
+        - name: data
+          persistentVolumeClaim: { claimName: valen-decision-gguf, readOnly: true }
+        - name: tmp
+          emptyDir: { sizeLimit: 1Gi }
+---
+# ClusterIP door for the parked Valen server (issue #196).
+# Verify: kubectl --context admin@home get svc valen-decision-gguf and /v1/models through a port-forward.
+# Rollback: remove this Service with the Deployment through GitOps when abandoning the trial.
+apiVersion: v1
+kind: Service
+metadata:
+  name: valen-decision-gguf
+  namespace: default
+  labels: { app.kubernetes.io/name: valen-decision-gguf }
+spec:
+  type: ClusterIP
+  selector: { app.kubernetes.io/name: valen-decision-gguf }
+  ports:
+    - { name: http, port: 8000, targetPort: http }
