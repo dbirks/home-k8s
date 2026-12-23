@@ -418,6 +418,19 @@ data:
       #       inputs: [text, image]
       # NVIDIA Nemotron 3.5 Decision 8B Q8_0 GGUF on llama.cpp b13326 ROCm, bigly R9700 (apps/nemotron-decision.yaml),
       # 2026-12-15, on MedGemma 2's card. Native decision model: POST /v1/systemone only (no chat). 4 slots x 16K.
+      # Valen-Decision-1.5-9B (Apache-2.0), BF16 on vLLM 0.33.0 + the official Valen plugin, laptop RTX 5090
+      # (apps/valen-decision.yaml), 2026-12-23, #196 for hello-computer. POST /v1/systemone only: noul / choice / bbox
+      # with base64 images (top-level "images" or state.messages image_url; the hosted API's "assets" form is rejected).
+      # bbox is normalized [x1,y1,x2,y2]. Measured: 1280x800 screenshot + 3 questions = 1,138 tokens, ~0.12 s. 2 seqs.
+      - name: valen-decision
+        url: http://valen-decision.default.svc.cluster.local:8000
+        protocols: [openai]
+        concurrency: 2         # = --max-num-seqs 2
+        models:
+          - alias: valen-decision-1-5-9b
+            model: valen
+            types: [decision]
+            inputs: [text, image]
       # PARKED 2026-12-23 (issue 196): card 0 freed for Valen-Decision / Glimmer.
       # - name: nemotron-decision
       #   url: http://nemotron-decision.default.svc.cluster.local:8000
