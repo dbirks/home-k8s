@@ -111,7 +111,10 @@ spec:
               # no entry and keeps TARGET_WATTS (300). "RTX 5090" does not match "RTX PRO 6000".
               # 2026-11-24: 400 -> 575 W (the 5090's stock TGP), owner's call: Basalt prompt reading is
               # power-bound (~14% at 400 W), decode is memory-bound. The PRO 6000 cap above is unrelated.
-              value: "RTX 5090=575"
+              # 2026-12-23: PRO 6000 -> 400 W, user's explicit request ("up the power cap to 400w and see how the speeds
+              # fare"), NemoChonk on Basalt alone on the card. History above: 400 W FULLCHIP-reset twice before (with more
+              # co-resident processes). Roll back = drop the "PRO 6000=400" entry (falls back to TARGET_WATTS 300).
+              value: "RTX 5090=575,PRO 6000=400"
             - name: INTERVAL
               value: "60"
             - name: HEARTBEAT_PASSES
