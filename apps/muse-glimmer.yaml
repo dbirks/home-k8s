@@ -33,7 +33,7 @@ metadata:
   namespace: default
   labels: { app.kubernetes.io/name: muse-glimmer }
 spec:
-  replicas: 1
+  replicas: 0   # PARKED 2026-12-23 (#196): Glimmer moved to bigly R9700 (apps/muse-glimmer-radiance.yaml); 5090 -> Valen/AmphionLive
   strategy: { type: Recreate }
   selector:
     matchLabels: { app.kubernetes.io/name: muse-glimmer }
