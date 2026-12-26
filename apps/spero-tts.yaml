@@ -172,6 +172,12 @@ spec:
           env:
             - { name: HOME, value: /data/home }
             - { name: HF_HOME, value: /data/hf }
+            # The home link (~9 MB/s) times out uv's default 30 s reads when it pulls the cu128 wheels in parallel;
+            # the cache on the PVC keeps finished wheels across init retries.
+            - { name: UV_HTTP_TIMEOUT, value: "600" }
+            - { name: UV_CONCURRENT_DOWNLOADS, value: "3" }
+            - { name: UV_CACHE_DIR, value: /data/uv-cache }
+            - { name: UV_LINK_MODE, value: copy }
             - name: HF_TOKEN
               valueFrom: { secretKeyRef: { name: hf-token, key: HF_TOKEN } }
           resources:
