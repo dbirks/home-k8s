@@ -53,8 +53,8 @@ spec:
         - name: main
           # 2026-12-18: Basalt v0.9.0 (DeepSeek-V4.1-Flash decode, shared-expert and prefill kernels; pack format still v2, no reconvert).
           # 2026-12-19: Basalt v0.10.0 (faster sparse-attention + MTP kernels; notes say ~10% slower decode with expert homes kept in RAM).
-          # ROLLBACK = ghcr.io/dbirks/basalt:v0.9.0@sha256:7bab35c18ab5cb0f823e1d94c2d2199d489d521cd8f3031f1f5cdc4ec3fa4555
-          image: ghcr.io/dbirks/basalt:v0.10.0@sha256:b6fd1abc181f97b121afca8c823b13fb921a7fb1bea1d38bcce1e08e2d5bcf47
+          # ROLLBACK = ghcr.io/dbirks/basalt:v0.10.0@sha256:b6fd1abc181f97b121afca8c823b13fb921a7fb1bea1d38bcce1e08e2d5bcf47
+          image: ghcr.io/dbirks/basalt:v0.11.0@sha256:749b7c71b79e72759b29bf0397a2d732b9219e7008c71cb8c18f27b9102c33e7
           args:
             - "/models/Mistral-5-Nano-Preview-MXFP4.basalt"
             - "--alias"
