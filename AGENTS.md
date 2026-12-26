@@ -88,6 +88,8 @@ kubectl create secret generic sops-age --namespace=flux-system \
   0.33 + the official plugin (`apps/valen-decision.yaml`, Collective `valen-decision-1-5-9b`, `/v1/systemone`) and AmphionLive NF4 with
   a same-pod `/v1/realtime` adapter (`apps/amphionlive-voice-control.yaml`, Collective `amphionlive-voicecontrol-9b`). Muse Glimmer moved
   to bigly R9700 card 0 on Radiance (`apps/muse-glimmer-radiance.yaml`). Skills: valen-decision, amphionlive-voice.
+  2026-12-26 (#197): AmphionLive PARKED; **Spero-1 TTS** fast BF16 took its slot beside Valen (`apps/spero-tts.yaml`, Collective
+  `spero-1`, `/v1/audio/speech`, voices spero-f1/spero-m1, one synthesis at a time). Skill: spero-tts.
 - **Emergency direct doors** (engine without the Collective — LAN `http://10.0.0.204:8001/v1`, tailnet
   `https://pennyroyal.beluga-wyvern.ts.net/v1`, served model id `pennyroyal`, no auth):
   `apps/pennyroyal-emergency-access.yaml`; pi providers `home-lan` / `home-tailnet`. pennyroyal-flashnext skill.
