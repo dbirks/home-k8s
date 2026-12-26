@@ -423,15 +423,27 @@ data:
       # WebSocket only: the pod's adapter maps it to the server's /v1/voice-control (session.start with tools -> session.ready,
       # 640-byte 16 kHz PCM16 frames -> tool_call). The server holds ONE session at a time, so concurrency 1.
       # Tested: spoken "Please press the Submit button." -> click_button {label: Submit}, 4/4, before the clip ended.
-      - name: amphionlive-voice-control
-        url: http://amphionlive-voice-control.default.svc.cluster.local:8000
+      # Spero-1 TTS fast mode, BF16, laptop RTX 5090 beside Valen (apps/spero-tts.yaml), 2026-12-26, #197. POST /v1/audio/speech
+      # (wav | pcm | ulaw; stream=true -> raw PCM16 24 kHz), voices spero-f1 (default) / spero-m1. The server runs ONE synthesis
+      # at a time (others wait up to 120 s, then 503), so prod 1 + dev 1.
+      - name: spero-tts
+        url: http://spero-tts.default.svc.cluster.local:8000
         protocols: [openai]
         concurrency: 1
         models:
-          - alias: amphionlive-voicecontrol-9b
-            model: AmphionLive-VoiceControl-9B
-            types: [realtime]
-            inputs: [audio, text]
+          - alias: spero-1
+            model: spero-1
+            types: [speech]
+      # PARKED 2026-12-26 (#197): replaced on the 5090 by Spero-1 TTS. Rollback = uncomment + replicas 1.
+      # - name: amphionlive-voice-control
+      #   url: http://amphionlive-voice-control.default.svc.cluster.local:8000
+      #   protocols: [openai]
+      #   concurrency: 1
+      #   models:
+      #     - alias: amphionlive-voicecontrol-9b
+      #       model: AmphionLive-VoiceControl-9B
+      #       types: [realtime]
+      #       inputs: [audio, text]
       # Valen-Decision-1.5-9B (Apache-2.0), BF16 on vLLM 0.33.0 + the official Valen plugin, laptop RTX 5090
       # (apps/valen-decision.yaml), 2026-12-23, #196 for hello-computer. POST /v1/systemone only: noul / choice / bbox
       # with base64 images (top-level "images" or state.messages image_url; the hosted API's "assets" form is rejected).

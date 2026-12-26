@@ -177,7 +177,8 @@ metadata:
   namespace: default
   labels: { app.kubernetes.io/name: amphionlive-voice-control }
 spec:
-  replicas: 1   # 2026-12-23: NF4, beside Valen FP8 on the 5090 (#196)
+  replicas: 0   # PARKED 2026-12-26 (#197): Spero-1 TTS took its 5090 slot. Rollback: 1 + its Collective blocks.
+                # 2026-12-23: NF4, beside Valen FP8 on the 5090 (#196)
                 # AmphionLive BF16 needs ~22.5-28 GiB, so the two cannot share. Scale Valen to 0 first.
   strategy: { type: Recreate }
   selector:

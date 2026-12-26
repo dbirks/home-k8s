@@ -1,0 +1,15 @@
+# Spero-1 TTS (issue #197): PVC for the uv venv (torch 2.10.0 cu128 + spero-tts + qwen-tts, ~8 GB), the Spero
+# adapters (cloud0day3/spero-1 weights/, ~0.5 GB) and the Hugging Face cache with the pinned
+# Qwen/Qwen3-TTS-12Hz-1.7B-Base revision (~4.5 GB incl. codec/tokenizer). Own file so a manifest rename or parking
+# the Deployment can never prune it (Flux prune safety). Used by apps/spero-tts.yaml.
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: spero-tts-data
+  namespace: default
+spec:
+  accessModes: [ReadWriteOnce]
+  storageClassName: local-path
+  resources:
+    requests:
+      storage: 30Gi

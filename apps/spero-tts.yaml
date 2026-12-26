@@ -1,0 +1,242 @@
+# ============================================================================
+# Spero-1 TTS, fast mode, native BF16, on the laptop RTX 5090 (talos-8me-tcy), issue #197.
+# Replaces AmphionLive on this card (parked, apps/amphionlive-voice-control.yaml); Valen-Decision stays.
+#
+# What: the upstream spero_tts package (github.com/0daycloud/spero-1, Apache-2.0, commit
+# 239c2e8e3307f1be33c4da9fa9fd264da89e8c1f) = Qwen3-TTS-12Hz-1.7B-Base (BF16, revision pinned by spero:
+# fd4b254389122332181a7c3db7f27e918eec64e3) + verified anchor/voice LoRA adapters from HF cloud0day3/spero-1
+# (revision 12923541cabd36f68cfc726ec7634ce97d0e174b; manifest sha256-checked at every load). quality="fast" =
+# single take, no Whisper/wav2vec2 judges (those are never downloaded). Voices spero-f1 (default) and spero-m1.
+#
+# Server: upstream examples/openai_server.py create_app() (POST /v1/audio/speech: wav | pcm | ulaw, stream=true ->
+# raw PCM16 24 kHz; GET /health, /v1/voices), wrapped by ConfigMap spero-tts-server (server.py) which adds:
+#   - single-flight: ONE synthesis on the GPU at a time (a second request waits up to SPERO_QUEUE_WAIT s, then 503);
+#     a stream holds the slot until it finishes or the client disconnects.
+#   - warm-up synthesis before uvicorn starts, so a passing probe means the model is loaded and warm.
+#   - GET /v1/models for the Collective contributor.
+# No request text or audio is logged or stored (uvicorn access log = method/path/status only).
+#
+# Startup: init container builds the venv on the PVC (uv; torch/torchaudio 2.10.0 cu128 first, then spero-tts with
+# torch constrained so nothing can swap in a CPU build) and downloads the pinned weights. The runtime is offline
+# (HF_HUB_OFFLINE=1). First start ~10-20 min (downloads), later starts ~1-2 min.
+# NOTE: same venv-on-PVC pattern as apps/amphionlive-voice-control.yaml, instead of the custom image the issue sketched.
+#
+# GPU: shares the 5090 with Valen (HAMi ledger valen 15360 + spero 14336 = 29696 of 32607 MiB). CUDA_DISABLE_CONTROL
+# because the FastLoop uses CUDA graphs: the slice is ledger only, so real peak VRAM is measured and recorded in the
+# spero-tts skill.
+#
+# Verify:
+#   kubectl --context admin@home port-forward svc/spero-tts 18000:8000
+#   curl -f http://localhost:18000/v1/audio/speech -H 'Content-Type: application/json' \
+#     -d '{"model":"spero-1","voice":"spero-f1","input":"Hello from the home cluster.","response_format":"wav"}' -o s.wav
+# Rollback: replicas: 0 here, remove the spero-tts backend from both contributor configs, set AmphionLive replicas 1
+# and restore its backend blocks (they are commented as PARKED).
+# ============================================================================
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: spero-tts-server
+  namespace: default
+  labels: { app.kubernetes.io/name: spero-tts }
+data:
+  server.py: |
+    """Spero-1 server for the cluster (issue #197): upstream create_app + single-flight + warm-up + /v1/models."""
+    import os
+    import sys
+    import threading
+
+    import uvicorn
+    from fastapi import HTTPException
+
+    sys.path.insert(0, os.environ["SPERO_SRC"] + "/examples")
+    from openai_server import create_app  # noqa: E402  upstream example server
+    from spero_tts import SperoTTS  # noqa: E402
+
+    WAIT = float(os.environ.get("SPERO_QUEUE_WAIT", "120"))
+
+
+    class SingleFlight:
+        """One GPU synthesis at a time. stream() takes the slot before returning, so a busy server answers
+        503 up front instead of failing mid-stream; the slot is freed when the stream ends or is closed."""
+
+        def __init__(self, tts):
+            self._tts = tts
+            self._lock = threading.Lock()
+
+        def _take(self):
+            if not self._lock.acquire(timeout=WAIT):
+                raise HTTPException(status_code=503, detail="busy: one synthesis at a time")
+
+        def say(self, *args, **kwargs):
+            self._take()
+            try:
+                return self._tts.say(*args, **kwargs)
+            finally:
+                self._lock.release()
+
+        def stream(self, *args, **kwargs):
+            self._take()
+            try:
+                inner = self._tts.stream(*args, **kwargs)
+            except BaseException:
+                self._lock.release()
+                raise
+
+            def _gen():
+                try:
+                    yield from inner
+                finally:
+                    self._lock.release()
+
+            return _gen()
+
+
+    def main():
+        tts = SperoTTS(os.environ["SPERO_WEIGHTS"], quality="fast")
+        # Warm-up: loads the model, merges adapters and captures CUDA graphs before we accept traffic.
+        tts.say("Warm up.", voice="spero-f1")
+        print("spero warm-up done", flush=True)
+        app = create_app(SingleFlight(tts))
+
+        @app.get("/v1/models")
+        def models():
+            return {"object": "list", "data": [{"id": "spero-1", "object": "model", "owned_by": "spero"}]}
+
+        uvicorn.run(app, host="0.0.0.0", port=8000)
+
+
+    if __name__ == "__main__":
+        main()
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: spero-tts
+  namespace: default
+  labels: { app.kubernetes.io/name: spero-tts }
+spec:
+  replicas: 1
+  strategy: { type: Recreate }
+  selector:
+    matchLabels: { app.kubernetes.io/name: spero-tts }
+  template:
+    metadata:
+      labels: { app.kubernetes.io/name: spero-tts }
+      annotations:
+        nvidia.com/use-gputype: "GeForce RTX 5090"   # same pin as apps/valen-decision.yaml
+    spec:
+      runtimeClassName: nvidia
+      enableServiceLinks: false
+      automountServiceAccountToken: false
+      nodeSelector: { kubernetes.io/hostname: talos-8me-tcy, home-k8s/egpu: rtx5090 }
+      terminationGracePeriodSeconds: 30
+      initContainers:
+        - name: setup
+          image: ghcr.io/astral-sh/uv:python3.12-trixie-slim@sha256:fd279291e8bc9a27f105c097ecb4827625ef874b142a214bad13304dbeaaab91
+          command: ["/bin/bash", "-c"]
+          args:
+            - |
+              set -euo pipefail
+              SPERO_SHA=239c2e8e3307f1be33c4da9fa9fd264da89e8c1f
+              # Bump when any pin changes: the venv + source are rebuilt, the weights are kept.
+              STAMP="spero-${SPERO_SHA}+torch2.10.0cu128"
+              if [ "$(cat /data/venv/.spero-stamp 2>/dev/null)" != "$STAMP" ]; then
+                rm -rf /data/venv /data/src
+                mkdir -p /data/src
+                python3 - <<PY
+              import io, tarfile, urllib.request
+              url = "https://codeload.github.com/0daycloud/spero-1/tar.gz/${SPERO_SHA}"
+              tarfile.open(fileobj=io.BytesIO(urllib.request.urlopen(url, timeout=600).read())).extractall("/data/src")
+              PY
+                mv /data/src/spero-1-${SPERO_SHA} /data/src/spero
+                uv venv --python /usr/local/bin/python3 /data/venv
+                PY=/data/venv/bin/python
+                uv pip install --python "$PY" torch==2.10.0 torchaudio==2.10.0 --index-url https://download.pytorch.org/whl/cu128
+                # Constrain torch so no dependency can replace the CUDA build.
+                printf 'torch==2.10.0\ntorchaudio==2.10.0\n' > /tmp/constraints.txt
+                uv pip install --python "$PY" -c /tmp/constraints.txt "/data/src/spero[server]"
+                "$PY" -c "import torch; assert torch.version.cuda, 'CPU torch'; print('torch', torch.__version__, torch.version.cuda)"
+                echo "$STAMP" > /data/venv/.spero-stamp
+              fi
+              # Pinned weights: Spero adapters to a plain dir (manifest sha256 is checked at load) + the Qwen base
+              # revision spero pins, into the HF cache the runtime reads offline.
+              if [ ! -f /data/.weights-12923541 ]; then
+                /data/venv/bin/python - <<'PY'
+              from huggingface_hub import snapshot_download
+              snapshot_download("cloud0day3/spero-1", revision="12923541cabd36f68cfc726ec7634ce97d0e174b",
+                                allow_patterns=["weights/*", "config.json", "LICENSE", "NOTICE"], local_dir="/data/spero")
+              snapshot_download("Qwen/Qwen3-TTS-12Hz-1.7B-Base", revision="fd4b254389122332181a7c3db7f27e918eec64e3")
+              PY
+                touch /data/.weights-12923541
+              fi
+          env:
+            - { name: HOME, value: /data/home }
+            - { name: HF_HOME, value: /data/hf }
+            - name: HF_TOKEN
+              valueFrom: { secretKeyRef: { name: hf-token, key: HF_TOKEN } }
+          resources:
+            requests: { cpu: 500m, memory: 1Gi }
+            limits: { memory: 8Gi }
+          volumeMounts:
+            - { name: data, mountPath: /data }
+      containers:
+        - name: server
+          image: ghcr.io/astral-sh/uv:python3.12-trixie-slim@sha256:fd279291e8bc9a27f105c097ecb4827625ef874b142a214bad13304dbeaaab91
+          command: ["/bin/sh", "-c"]
+          args:
+            - |
+              # Triton JIT-compiles a small CUDA helper at runtime and needs a C compiler; the slim image has none.
+              command -v gcc >/dev/null || { apt-get update -qq && apt-get install -y -qq --no-install-recommends gcc libc6-dev >/dev/null; }
+              exec /data/venv/bin/python /app/server.py
+          env:
+            - { name: HOME, value: /data/home }
+            - { name: HF_HOME, value: /data/hf }
+            - { name: HF_HUB_OFFLINE, value: "1" }
+            - { name: SPERO_SRC, value: /data/src/spero }
+            - { name: SPERO_WEIGHTS, value: /data/spero }
+            - { name: SPERO_QUEUE_WAIT, value: "120" }
+            - { name: NVIDIA_VISIBLE_DEVICES, value: all }
+            - { name: CUDA_DISABLE_CONTROL, value: "true" }   # HAMi hook off (CUDA graphs); the slice below is ledger only
+          ports:
+            - { name: http, containerPort: 8000 }
+          resources:
+            requests: { cpu: "2", memory: 4Gi }
+            limits: { nvidia.com/gpu: "1", nvidia.com/gpumem: "14336", nvidia.com/gpucores: "50", cpu: "6", memory: 16Gi }
+          startupProbe:                  # first start: venv + ~5 GB download + load + warm-up
+            httpGet: { path: /health, port: http }
+            periodSeconds: 10
+            failureThreshold: 180        # 30 minutes after the init container
+          readinessProbe:
+            httpGet: { path: /health, port: http }
+            periodSeconds: 15
+            timeoutSeconds: 5
+          livenessProbe:
+            httpGet: { path: /health, port: http }
+            periodSeconds: 30
+            timeoutSeconds: 10
+            failureThreshold: 6
+          volumeMounts:
+            - { name: data, mountPath: /data }
+            - { name: server-code, mountPath: /app, readOnly: true }
+            - { name: dshm, mountPath: /dev/shm }
+      volumes:
+        - name: data
+          persistentVolumeClaim:
+            claimName: spero-tts-data   # apps/spero-tts-data.yaml
+        - name: server-code
+          configMap:
+            name: spero-tts-server
+        - name: dshm
+          emptyDir: { medium: Memory, sizeLimit: 2Gi }
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: spero-tts
+  namespace: default
+  labels: { app.kubernetes.io/name: spero-tts }
+spec:
+  type: ClusterIP          # no Ingress: the server has no auth of its own
+  selector: { app.kubernetes.io/name: spero-tts }
+  ports:
+    - { name: http, port: 8000, targetPort: http }
