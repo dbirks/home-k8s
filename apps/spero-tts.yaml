@@ -51,6 +51,16 @@ data:
     sys.path.insert(0, os.environ["SPERO_SRC"] + "/examples")
     from openai_server import create_app  # noqa: E402  upstream example server
     from spero_tts import SperoTTS  # noqa: E402
+    from spero_tts.renderer import stream as _stream  # noqa: E402
+
+    # Upstream bug at 239c2e8e (same in the HF copy): model.stream_take calls Shaper.feed(piece) and Shaper.finish(),
+    # but Shaper only has add(audio, final) -> stream=true dies with AttributeError. feed = add(piece, False);
+    # finish = add(empty, True), which flushes the held buffer with the fade-out.
+    import numpy as _np  # noqa: E402
+
+    if not hasattr(_stream.Shaper, "feed"):
+        _stream.Shaper.feed = lambda self, audio: self.add(audio, False)
+        _stream.Shaper.finish = lambda self: self.add(_np.zeros(0, dtype=_np.float32), True)
 
     WAIT = float(os.environ.get("SPERO_QUEUE_WAIT", "120"))
 
