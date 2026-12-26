@@ -434,7 +434,7 @@ data:
         protocols: [openai]
         concurrency: 1
         models:
-          - alias: caesura-0.6b
+          - alias: caesura-0-6b   # aliases allow no dots; the server answers to caesura-0.6b
             model: caesura-0.6b
             types: [speech]
       # PARKED 2026-12-26 (#199): Spero-1 replaced on the 5090 by Caesura. Rollback = uncomment + spero-tts replicas 1.
