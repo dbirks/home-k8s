@@ -18,8 +18,9 @@
 # Deps: requirements.lock in the ConfigMap (uv pip compile, torch 2.10.0+cu128 via --torch-backend cu128,
 # --exclude-newer 2026-12-26); the venv on the PVC is rebuilt when the lock's sha256 changes. Runtime is offline.
 #
-# GPU: HAMi enforcement ON (no CUDA_DISABLE_CONTROL; Caesura has no CUDA graphs), 8192 MiB slice, no gpucores.
-# Ledger with Valen: 15360 + 8192 = 23552 of 32607 MiB. Measured VRAM/latency: .agents/skills/caesura-tts.
+# GPU: HAMi enforcement ON (no CUDA_DISABLE_CONTROL; Caesura has no CUDA graphs), 10240 MiB slice, no gpucores.
+# Measured in-slice use 4.6-7.6 GiB (torch caching allocator; the 8192 first try left ~600 MiB), so 10240.
+# Ledger with Valen: 15360 + 10240 = 25600 of 32607 MiB. Measured VRAM/latency: .agents/skills/caesura-tts.
 #
 # Verify:
 #   kubectl --context admin@home port-forward svc/caesura-tts 18001:8000
@@ -395,7 +396,7 @@ spec:
             - { name: http, containerPort: 8000 }
           resources:
             requests: { cpu: "2", memory: 4Gi }
-            limits: { nvidia.com/gpu: "1", nvidia.com/gpumem: "8192", cpu: "6", memory: 12Gi }
+            limits: { nvidia.com/gpu: "1", nvidia.com/gpumem: "10240", cpu: "6", memory: 12Gi }
           startupProbe:                  # load + 23 voices + warm-up (init container already downloaded everything)
             httpGet: { path: /health, port: http }
             periodSeconds: 10

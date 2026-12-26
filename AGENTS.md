@@ -90,6 +90,8 @@ kubectl create secret generic sops-age --namespace=flux-system \
   to bigly R9700 card 0 on Radiance (`apps/muse-glimmer-radiance.yaml`). Skills: valen-decision, amphionlive-voice.
   2026-12-26 (#197): AmphionLive PARKED; **Spero-1 TTS** fast BF16 took its slot beside Valen (`apps/spero-tts.yaml`, Collective
   `spero-1`, `/v1/audio/speech`, voices spero-f1/spero-m1, one synthesis at a time). Skill: spero-tts.
+  2026-12-26 (#199): Spero PARKED; **Caesura 0.6B v1.3** took its slot (`apps/caesura-tts.yaml`, Collective `caesura-0-6b`,
+  23 voices, emotion/level/seed controls, enforced 10 GiB HAMi slice). Skill: caesura-tts.
 - **Emergency direct doors** (engine without the Collective — LAN `http://10.0.0.204:8001/v1`, tailnet
   `https://pennyroyal.beluga-wyvern.ts.net/v1`, served model id `pennyroyal`, no auth):
   `apps/pennyroyal-emergency-access.yaml`; pi providers `home-lan` / `home-tailnet`. pennyroyal-flashnext skill.
