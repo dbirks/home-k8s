@@ -1,0 +1,433 @@
+# ============================================================================
+# Caesura 0.6B v1.3 TTS (Manifestro, Apache-2.0), on the laptop RTX 5090 (talos-8me-tcy), issue #199.
+# Takes Spero-1's slot beside Valen-Decision (Spero parked: apps/spero-tts.yaml replicas 0, PVC kept).
+#
+# What: caesura-tts 1.3.0 from PyPI (source release commit d891955ba5c39f17a4358a21c6773a82d985cf5f), weights
+# manifestro/caesura-0.6B at the v1.3 tag's commit 4d249001dbe23b907a472fe0861f2625db6b5bac (~620M params, float32
+# weights, BF16 autocast on CUDA) + kyutai/mimi at 89091b3e466eb6a9d11e537bf26b144f194978f7 (the revision the package
+# pins) + the openai-community/gpt2 tokenizer at 607a30d783dfa663caf39e06633721c8d4cfcd7e. 23 built-in voices
+# (invented by the model, no real person), English default owen. No voice cloning is exposed.
+#
+# Server (ConfigMap caesura-tts-server, server.py, our own FastAPI app: upstream ships no HTTP server):
+#   GET /health (503 until loaded + warmed), /v1/models (caesura-0.6b), /v1/voices
+#   POST /v1/audio/speech: OpenAI core fields + lang, emotion, level (0-2), strength, text_strength, seed.
+#     response_format wav | pcm; stream=true needs pcm -> raw PCM16 LE mono 24 kHz, same media type as Spero.
+#   ONE generation at a time (upstream sets the global torch seed); others wait CAESURA_QUEUE_WAIT s, then 503.
+#   A stream holds the slot until the upstream generator is closed and its worker joined (also on disconnect).
+#   No request text or audio is logged.
+# Deps: requirements.lock in the ConfigMap (uv pip compile, torch 2.10.0+cu128 via --torch-backend cu128,
+# --exclude-newer 2026-12-26); the venv on the PVC is rebuilt when the lock's sha256 changes. Runtime is offline.
+#
+# GPU: HAMi enforcement ON (no CUDA_DISABLE_CONTROL; Caesura has no CUDA graphs), 8192 MiB slice, no gpucores.
+# Ledger with Valen: 15360 + 8192 = 23552 of 32607 MiB. Measured VRAM/latency: .agents/skills/caesura-tts.
+#
+# Verify:
+#   kubectl --context admin@home port-forward svc/caesura-tts 18001:8000
+#   curl -f http://localhost:18001/v1/audio/speech -H 'Content-Type: application/json' \
+#     -d '{"model":"caesura-0.6b","voice":"emma","input":"Hello from the home cluster.","response_format":"wav"}' -o c.wav
+# Rollback: replicas: 0 here + comment the caesura-tts contributor blocks; spero-tts replicas 1 + uncomment its blocks.
+# ============================================================================
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: caesura-tts-server
+  namespace: default
+  labels: { app.kubernetes.io/name: caesura-tts }
+data:
+  requirements.lock: |
+    annotated-doc==0.0.7
+    annotated-types==0.8.0
+    anyio==4.16.0
+    av==19.1.0
+    caesura-tts==1.3.0
+    click==8.5.1
+    cloudpickle==3.1.3
+    cuda-bindings==12.9.4
+    cuda-pathfinder==1.10.2
+    defusedxml==0.7.1
+    distance==0.1.3
+    docopt==0.6.2
+    fastapi==0.168.5
+    filelock==4.7.0
+    fsspec==2026.9.0
+    g2p-en==2.1.0
+    h11==0.16.0
+    hf-xet==1.8.2
+    httpcore2==2.18.2
+    httpx2==2.18.2
+    huggingface-hub==2.8.0
+    idna==3.22
+    inflect==7.6.0
+    jaraco-functools==4.6.0
+    jinja2==3.1.6
+    joblib==1.6.0
+    kernels==0.19.3
+    markdown-it-py==4.4.0
+    markupsafe==3.0.4
+    mdurl==0.1.2
+    more-itertools==11.2.1
+    mpmath==1.3.0
+    networkx==3.7
+    nltk==3.10.4
+    num2words==0.5.14
+    numpy==2.5.5
+    nvidia-cublas-cu12==12.8.4.1
+    nvidia-cuda-cupti-cu12==12.8.90
+    nvidia-cuda-nvrtc-cu12==12.8.93
+    nvidia-cuda-runtime-cu12==12.8.90
+    nvidia-cudnn-cu12==9.10.2.21
+    nvidia-cufft-cu12==11.3.3.83
+    nvidia-cufile-cu12==1.13.1.3
+    nvidia-curand-cu12==10.3.9.90
+    nvidia-cusolver-cu12==11.7.3.90
+    nvidia-cusparse-cu12==12.5.8.93
+    nvidia-cusparselt-cu12==0.7.1
+    nvidia-nccl-cu12==2.27.5
+    nvidia-nvjitlink-cu12==12.8.93
+    nvidia-nvshmem-cu12==3.4.5
+    nvidia-nvtx-cu12==12.8.90
+    opentelemetry-api==1.46.2
+    packaging==26.4
+    pydantic==2.14.4
+    pydantic-core==2.50.5
+    pygments==2.21.1
+    pyyaml==6.0.5
+    regex==2026.12.25
+    rich==15.0.0
+    safetensors==0.8.0
+    setuptools==84.2.1
+    shellingham==1.5.4
+    starlette==1.11.2
+    sympy==1.14.0
+    tokenizers==0.23.3
+    tomlkit==0.15.3
+    torch==2.10.0+cu128
+    tqdm==4.70.2
+    transformers==5.27.1
+    triton==3.6.0
+    truststore==0.10.5
+    typeguard==4.7.0
+    typer==0.29.5
+    typing-extensions==4.16.0
+    typing-inspection==0.4.5
+    uvicorn==0.58.0
+  server.py: |
+    """Caesura 0.6B server for the cluster (issue #199): OpenAI-style /v1/audio/speech over the native caesura-tts engine.
+    
+    One engine, one generation at a time (upstream sets the global torch seed and keeps a voice cache). A request waits
+    up to CAESURA_QUEUE_WAIT s for the slot, then 503. A stream holds the slot until the upstream generator is closed and
+    its worker thread has joined, also when the client disconnects. No request text or audio is logged.
+    """
+    import io
+    import os
+    import queue
+    import threading
+    import wave
+    from typing import Literal, Optional
+    
+    import numpy as np
+    import uvicorn
+    from fastapi import FastAPI, HTTPException
+    from fastapi.responses import JSONResponse, Response, StreamingResponse
+    from pydantic import BaseModel, Field
+    from starlette.concurrency import run_in_threadpool
+    
+    from caesura import Caesura
+    from caesura.engine import SR
+    from caesura.text import EMOTIONS, LANGS
+    from caesura.voices import DEFAULTS, VOICES
+    
+    MODEL_ID = "caesura-0.6b"
+    REPO = os.environ.get("CAESURA_REPO", "manifestro/caesura-0.6B")
+    REVISION = os.environ["CAESURA_REVISION"]  # immutable HF commit of the v1.3 tag
+    WAIT = float(os.environ.get("CAESURA_QUEUE_WAIT", "120"))
+    MAX_CHARS = int(os.environ.get("CAESURA_MAX_CHARS", "4000"))
+    
+    SLOT = threading.Lock()
+    STATE = {"ready": False}
+    app = FastAPI(title="caesura-tts")
+    
+    
+    class Speech(BaseModel):
+        model: Optional[str] = None
+        input: str = Field(min_length=1, max_length=MAX_CHARS)
+        voice: Optional[str] = None  # built-in voice id; None = the default voice of the text's language
+        response_format: Literal["wav", "pcm"] = "wav"
+        stream: bool = False
+        speed: float = 1.0  # OpenAI field; only 1.0 is supported
+        lang: Optional[Literal["en", "ru", "kk"]] = None
+        emotion: Optional[Literal["happy", "sad", "angry", "surprised", "fearful"]] = None
+        level: Optional[int] = Field(default=1, ge=0, le=2)  # 0 calm, 1 lively, 2 very lively
+        strength: float = Field(default=3.0, ge=1.0, le=10.0)
+        text_strength: Optional[float] = Field(default=None, ge=1.0, le=5.0)
+        seed: Optional[int] = Field(default=None, ge=0, le=2**31 - 1)
+    
+    
+    def _kwargs(req: Speech) -> dict:
+        if req.model not in (None, "", MODEL_ID):
+            raise HTTPException(400, f"model: {MODEL_ID}")
+        if req.voice is not None and req.voice not in VOICES:
+            raise HTTPException(400, f"voice: one of {', '.join(VOICES)}")
+        if req.speed != 1.0:
+            raise HTTPException(400, "speed: only 1.0 is supported")
+        return dict(voice=req.voice, lang=req.lang, emotion=req.emotion, level=req.level, strength=req.strength,
+                    text_strength=req.text_strength, seed=req.seed)
+    
+    
+    def _pcm16(y: np.ndarray) -> bytes:
+        return (np.clip(y, -1.0, 1.0) * 32767.0).astype("<i2").tobytes()
+    
+    
+    def _take():
+        if not SLOT.acquire(timeout=WAIT):
+            raise HTTPException(503, "busy: one synthesis at a time")
+    
+    
+    @app.get("/health")
+    def health():
+        if not STATE["ready"]:
+            return JSONResponse({"status": "loading"}, status_code=503)
+        return {"status": "ok", "model": MODEL_ID, "revision": REVISION}
+    
+    
+    @app.get("/v1/models")
+    def models():
+        return {"object": "list", "data": [{"id": MODEL_ID, "object": "model", "owned_by": "manifestro"}]}
+    
+    
+    @app.get("/v1/voices")
+    def voices():
+        out = []
+        for vid, desc in VOICES.items():
+            parts = [p.strip() for p in desc.split(",")]
+            out.append({"id": vid, "language": parts[0] if parts else "", "gender": parts[1] if len(parts) > 1 else "",
+                        "default_for": [lg for lg, v in DEFAULTS.items() if v == vid]})
+        return {"voices": out, "languages": list(LANGS), "emotions": list(EMOTIONS), "levels": [0, 1, 2]}
+    
+    
+    @app.post("/v1/audio/speech")
+    async def speech(req: Speech):
+        kw = _kwargs(req)
+        tts = STATE["tts"]
+        if not req.stream:
+            def run():
+                _take()
+                try:
+                    return tts.say(req.input, **kw)
+                finally:
+                    SLOT.release()
+            try:
+                y = await run_in_threadpool(run)
+            except ValueError as e:
+                raise HTTPException(400, str(e))
+            if req.response_format == "pcm":
+                return Response(_pcm16(y), media_type=f"audio/pcm;rate={SR};channels=1")
+            buf = io.BytesIO()
+            with wave.open(buf, "wb") as w:
+                w.setnchannels(1)
+                w.setsampwidth(2)
+                w.setframerate(SR)
+                w.writeframes(_pcm16(y))
+            return Response(buf.getvalue(), media_type="audio/wav",
+                            headers={"x-model": MODEL_ID, "x-sample-rate": str(SR), "x-audio-seconds": f"{len(y) / SR:.3f}"})
+    
+        if req.response_format != "pcm":
+            raise HTTPException(400, "stream=true needs response_format=pcm (raw PCM16 LE mono 24 kHz)")
+        await run_in_threadpool(_take)  # busy -> 503 before any audio is sent
+        q: queue.Queue = queue.Queue(maxsize=64)
+        cancel = threading.Event()
+    
+        def worker():
+            gen = None
+            try:
+                gen = tts.stream(req.input, **kw)
+                for chunk in gen:
+                    if cancel.is_set():
+                        break
+                    q.put(("pcm", _pcm16(chunk)))
+                q.put(("end", None))
+            except BaseException as e:  # noqa: BLE001 - handed to the response side
+                q.put(("err", e))
+            finally:
+                if gen is not None:
+                    gen.close()  # upstream stops its worker thread and joins it
+                SLOT.release()
+    
+        # Validate before streaming so a bad voice/lang/empty text is a clean 4xx, not a broken stream.
+        try:
+            tts.lang_of(req.input, req.lang)
+        except ValueError as e:
+            SLOT.release()
+            raise HTTPException(400, str(e))
+        threading.Thread(target=worker, daemon=True, name="caesura-stream").start()
+    
+        def get():
+            try:
+                return q.get(timeout=300)
+            except queue.Empty:
+                return ("err", TimeoutError("generation stalled"))
+    
+        first = await run_in_threadpool(get)
+        if first[0] == "err":
+            cancel.set()
+            if isinstance(first[1], ValueError):
+                raise HTTPException(400, str(first[1]))
+            raise HTTPException(500, "synthesis failed")
+    
+        async def body():
+            ev = first
+            try:
+                while ev[0] == "pcm":
+                    yield ev[1]
+                    ev = await run_in_threadpool(get)
+            finally:
+                cancel.set()  # client gone or done: the worker closes the generator and frees the slot
+                try:  # unblock a worker waiting on a full queue
+                    while True:
+                        q.get_nowait()
+                except queue.Empty:
+                    pass
+    
+        return StreamingResponse(body(), media_type=f"audio/pcm;rate={SR};channels=1",
+                                 headers={"x-model": MODEL_ID, "x-sample-rate": str(SR)})
+    
+    
+    def main():
+        tts = Caesura.from_pretrained(REPO, device="cuda", revision=REVISION)
+        for v in VOICES:  # every built-in voice must be in the offline cache
+            tts.prompt(v)
+        tts.say("Warm up.", voice=DEFAULTS["en"])
+        for _ in tts.stream("Warm up the stream.", voice=DEFAULTS["en"]):
+            pass
+        STATE["tts"] = tts
+        STATE["ready"] = True
+        print(f"caesura warm-up done: {len(VOICES)} voices, revision {REVISION}", flush=True)
+        uvicorn.run(app, host="0.0.0.0", port=8000)
+    
+    
+    if __name__ == "__main__":
+        main()
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: caesura-tts
+  namespace: default
+  labels: { app.kubernetes.io/name: caesura-tts }
+spec:
+  replicas: 1
+  strategy: { type: Recreate }
+  selector:
+    matchLabels: { app.kubernetes.io/name: caesura-tts }
+  template:
+    metadata:
+      labels: { app.kubernetes.io/name: caesura-tts }
+      annotations:
+        nvidia.com/use-gputype: "GeForce RTX 5090"   # same pin as apps/valen-decision.yaml
+    spec:
+      runtimeClassName: nvidia
+      enableServiceLinks: false
+      automountServiceAccountToken: false
+      nodeSelector: { kubernetes.io/hostname: talos-8me-tcy, home-k8s/egpu: rtx5090 }
+      terminationGracePeriodSeconds: 30
+      initContainers:
+        - name: setup
+          image: ghcr.io/astral-sh/uv:python3.12-trixie-slim@sha256:fd279291e8bc9a27f105c097ecb4827625ef874b142a214bad13304dbeaaab91
+          command: ["/bin/bash", "-c"]
+          args:
+            - |
+              set -euo pipefail
+              # The venv is rebuilt when the lock changes; weights and NLTK data are kept.
+              STAMP="caesura-$(sha256sum /app/requirements.lock | cut -c1-16)"
+              if [ "$(cat /data/venv/.caesura-stamp 2>/dev/null)" != "$STAMP" ]; then
+                rm -rf /data/venv
+                uv venv --python /usr/local/bin/python3 /data/venv
+                uv pip sync --python /data/venv/bin/python --torch-backend cu128 /app/requirements.lock
+                /data/venv/bin/python -c "import torch; assert torch.version.cuda, 'CPU torch'; print('torch', torch.__version__, torch.version.cuda)"
+                echo "$STAMP" > /data/venv/.caesura-stamp
+              fi
+              if [ ! -f /data/.weights-4d249001 ]; then
+                /data/venv/bin/python - <<'PY'
+              import pathlib
+              from huggingface_hub import snapshot_download
+              snapshot_download("manifestro/caesura-0.6B", revision="4d249001dbe23b907a472fe0861f2625db6b5bac",
+                                allow_patterns=["config.json", "model.safetensors", "voices/*", "README.md"])
+              snapshot_download("kyutai/mimi", revision="89091b3e466eb6a9d11e537bf26b144f194978f7")
+              gpt2 = "607a30d783dfa663caf39e06633721c8d4cfcd7e"
+              snapshot_download("openai-community/gpt2", revision=gpt2,
+                                allow_patterns=["config.json", "tokenizer.json", "tokenizer_config.json", "vocab.json", "merges.txt"])
+              # caesura loads the tokenizer without a revision (= main): point main at the pinned commit for offline use.
+              ref = pathlib.Path("/data/hf/hub/models--openai-community--gpt2/refs/main")
+              ref.parent.mkdir(parents=True, exist_ok=True)
+              ref.write_text(gpt2)
+              import nltk
+              for pkg in ("cmudict", "averaged_perceptron_tagger", "averaged_perceptron_tagger_eng"):
+                  assert nltk.download(pkg, download_dir="/data/nltk_data", quiet=True), pkg
+              PY
+                touch /data/.weights-4d249001
+              fi
+          env:
+            - { name: HOME, value: /data/home }
+            - { name: HF_HOME, value: /data/hf }
+            - { name: UV_HTTP_TIMEOUT, value: "600" }      # the home link times out uv's default 30 s on cu128 wheels
+            - { name: UV_CONCURRENT_DOWNLOADS, value: "3" }
+            - { name: UV_CACHE_DIR, value: /data/uv-cache }
+            - { name: UV_LINK_MODE, value: copy }
+          resources:
+            requests: { cpu: 500m, memory: 1Gi }
+            limits: { memory: 8Gi }
+          volumeMounts:
+            - { name: data, mountPath: /data }
+            - { name: server-code, mountPath: /app, readOnly: true }
+      containers:
+        - name: server
+          image: ghcr.io/astral-sh/uv:python3.12-trixie-slim@sha256:fd279291e8bc9a27f105c097ecb4827625ef874b142a214bad13304dbeaaab91
+          command: ["/data/venv/bin/python", "/app/server.py"]
+          env:
+            - { name: HOME, value: /data/home }
+            - { name: HF_HOME, value: /data/hf }
+            - { name: HF_HUB_OFFLINE, value: "1" }
+            - { name: TRANSFORMERS_OFFLINE, value: "1" }
+            - { name: NLTK_DATA, value: /data/nltk_data }
+            - { name: CAESURA_REVISION, value: 4d249001dbe23b907a472fe0861f2625db6b5bac }
+            - { name: CAESURA_QUEUE_WAIT, value: "120" }
+          ports:
+            - { name: http, containerPort: 8000 }
+          resources:
+            requests: { cpu: "2", memory: 4Gi }
+            limits: { nvidia.com/gpu: "1", nvidia.com/gpumem: "8192", cpu: "6", memory: 12Gi }
+          startupProbe:                  # load + 23 voices + warm-up (init container already downloaded everything)
+            httpGet: { path: /health, port: http }
+            periodSeconds: 10
+            failureThreshold: 60
+          readinessProbe:
+            httpGet: { path: /health, port: http }
+            periodSeconds: 15
+            timeoutSeconds: 5
+          livenessProbe:
+            httpGet: { path: /health, port: http }
+            periodSeconds: 30
+            timeoutSeconds: 10
+            failureThreshold: 6
+          volumeMounts:
+            - { name: data, mountPath: /data }
+            - { name: server-code, mountPath: /app, readOnly: true }
+      volumes:
+        - name: data
+          persistentVolumeClaim:
+            claimName: caesura-tts-data   # apps/caesura-tts-data.yaml
+        - name: server-code
+          configMap:
+            name: caesura-tts-server
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: caesura-tts
+  namespace: default
+  labels: { app.kubernetes.io/name: caesura-tts }
+spec:
+  type: ClusterIP          # no Ingress: the server has no auth of its own
+  selector: { app.kubernetes.io/name: caesura-tts }
+  ports:
+    - { name: http, port: 8000, targetPort: http }

@@ -1,0 +1,15 @@
+# Caesura 0.6B TTS (issue #199): PVC for the uv venv (torch 2.10.0 cu128 + caesura-tts 1.3.0, ~7 GB), the pinned
+# Hugging Face cache (caesura-0.6B v1.3 weights + voices ~2.5 GB, kyutai/mimi, gpt2 tokenizer) and NLTK data.
+# Own file so a manifest rename or parking the Deployment can never prune it (Flux prune safety).
+# Used by apps/caesura-tts.yaml.
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: caesura-tts-data
+  namespace: default
+spec:
+  accessModes: [ReadWriteOnce]
+  storageClassName: local-path
+  resources:
+    requests:
+      storage: 20Gi

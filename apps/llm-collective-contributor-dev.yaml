@@ -128,17 +128,29 @@ data:
             model: valen
             types: [decision]
             inputs: [text, image]
-      # Spero-1 TTS fast mode, BF16, laptop RTX 5090 beside Valen (apps/spero-tts.yaml), 2026-12-26, #197. POST /v1/audio/speech
+      # (PARKED, block below) Spero-1 TTS fast mode, BF16, laptop RTX 5090 beside Valen (apps/spero-tts.yaml), 2026-12-26, #197. POST /v1/audio/speech
       # (wav | pcm | ulaw; stream=true -> raw PCM16 24 kHz), voices spero-f1 (default) / spero-m1. The server runs ONE synthesis
       # at a time (others wait up to 120 s, then 503), so prod 1 + dev 1.
-      - name: spero-tts
-        url: http://spero-tts.default.svc.cluster.local:8000
+      # Caesura 0.6B v1.3 TTS, laptop RTX 5090 beside Valen (apps/caesura-tts.yaml), 2026-12-26, #199. POST /v1/audio/speech
+      # (wav | pcm; stream=true + pcm -> raw PCM16 24 kHz), 23 built-in voices (en default owen), extra fields lang, emotion,
+      # level, strength, text_strength, seed. ONE generation at a time (others wait up to 120 s, then 503): concurrency 1.
+      - name: caesura-tts
+        url: http://caesura-tts.default.svc.cluster.local:8000
         protocols: [openai]
         concurrency: 1
         models:
-          - alias: spero-1
-            model: spero-1
+          - alias: caesura-0.6b
+            model: caesura-0.6b
             types: [speech]
+      # PARKED 2026-12-26 (#199): Spero-1 replaced on the 5090 by Caesura. Rollback = uncomment + spero-tts replicas 1.
+      # - name: spero-tts
+      #   url: http://spero-tts.default.svc.cluster.local:8000
+      #   protocols: [openai]
+      #   concurrency: 1
+      #   models:
+      #     - alias: spero-1
+      #       model: spero-1
+      #       types: [speech]
       # PARKED 2026-12-26 (#197): replaced on the 5090 by Spero-1 TTS. Rollback = uncomment + replicas 1.
       # - name: amphionlive-voice-control
       #   url: http://amphionlive-voice-control.default.svc.cluster.local:8000
