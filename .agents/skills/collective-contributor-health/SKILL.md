@@ -27,3 +27,12 @@ then re-list `/v1/models` and send a 5-token chat to `david-birks/<model>`. Do t
 - Both contributors had restarted together ~1.5 h before the outage was noticed; the drop happened later without any log line.
 - If it recurs, a liveness probe that checks the gateway's model list (or an upstream contributor fix for tunnel
   keepalive) is the durable answer; for now it is a manual restart.
+
+## Editing the contributor config: one bad backend takes the whole contributor down
+The contributor validates its whole config at start and exits on the first error, and the Deployment rollout then
+leaves NO healthy pod (seen 2026-12-26: both prod and dev down ~2 min). Rules it enforces:
+- `alias` must be lowercase letters, digits and hyphens, 1-63 chars, no leading/trailing hyphen. **No dots**:
+  `caesura-0.6b` is rejected, use `caesura-0-6b` (like `qwen3-asr-1-7b`). The backend `model:` field may keep the
+  engine's own id with dots.
+After pushing a contributor change, watch `kubectl get pods | grep collective-contrib` until both are `1/1 Running`,
+and `kubectl logs <new pod>` shows the config error in one line if not.
