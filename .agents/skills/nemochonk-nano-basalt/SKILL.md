@@ -27,6 +27,7 @@ Basalt pod). Loads in ~10 s from the PVC: all 512 experts/layer on the card (46 
 | 0 | 184 | 119 (450) | 548 |
 
 Plain sweep at spec 4: C1 ~255, C8 78/500 agg, C16 46/560. Needles 5/5 at 104K, 416K and 813K tokens (813K prefill ~210 s).
+2026-12-26, Basalt v0.11.0 at 350 W, same codebench: C1 293, C4 161 (630 agg), on a fresh pod. The 0.10.0 pod after 6 days of uptime, under live traffic, measured only C1 77, C4 74 (279 agg) just before the swap, so a long-running pod can slow down a lot; restart it before blaming the engine.
 Quality 12/12, tool calls (plain, xml-in-args, parallel) OK. pi agent test 2/2 (19 s, 35 s). DeepSeek V4.1 Flash on the
 same card: coding C1 130, C4 46 per request, agent test 2/2 (36 s, 28 s).
 
