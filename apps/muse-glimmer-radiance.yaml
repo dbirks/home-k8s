@@ -95,6 +95,10 @@ spec:
   template:
     metadata:
       labels: { app.kubernetes.io/name: muse-glimmer-radiance }
+      annotations:
+        # Bump on every ConfigMap-only change: Radiance reads radiance.yaml once at start, and this makes the
+        # ConfigMap edit roll the pod through Flux (no kubectl restart). Value = the #200 experiment id.
+        home-k8s/config-rev: "e01"
     spec:
       schedulerName: hami-scheduler
       enableServiceLinks: false
@@ -122,8 +126,10 @@ spec:
             - { name: models, mountPath: /models, readOnly: true }
       containers:
         - name: radiance
-          # 2.10.0: the version the pack was tested on (Danielkgr card); same digest as qwen4-35b-radiance.
-          image: docker.io/stilldeadcode/radiance:2.10.0@sha256:b2faff5c248335e575bbbec60327ccfa6848bce42ab2f016a3abe58795acfa44
+          # #200 E01 (2026-12-28): 2.13.0, version-only change (same pack and config). Fixes the i8 QSA pair defect
+          # (#1573) on RDNA4 and adds Muse tool_choice/parallel_tool_calls. ROLLBACK = 2.10.0@sha256:b2faff5c...
+          # (the qwen4-35b-radiance digest; the wait-ready init container keeps using it for busybox).
+          image: docker.io/stilldeadcode/radiance:2.13.0@sha256:0e00ca2f8243da7e35f79df0eb0a57f76e0d1370034456f96bfada9d5ca0c328
           args: ["--config", "/config/radiance.yaml"]
           ports:
             - { name: http, containerPort: 8000 }

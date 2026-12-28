@@ -1,0 +1,14 @@
+# Muse Glimmer 1.5 30B IQ4R-V4 QAT (Maternion Radiance pack) weights PVC, issue #200 Phase 4 (owner approved 2026-12-28).
+# Own file (Flux prune safety): the download Job lives in apps/muse-glimmer-radiance-qat-models.yaml. The current
+# Danielkgr pack PVC (apps/muse-glimmer-radiance-models.yaml) is untouched and stays the rollback.
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: muse-glimmer-radiance-qat-models
+  namespace: default
+spec:
+  accessModes: ["ReadWriteOnce"]
+  storageClassName: local-path
+  resources:
+    requests:
+      storage: 28Gi     # 21.97 GiB .rad + sidecars/staging headroom

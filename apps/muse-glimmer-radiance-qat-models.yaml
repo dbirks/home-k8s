@@ -1,0 +1,82 @@
+# Muse Glimmer 1.5 30B IQ4R-V4 QAT for one bigly R9700 (issue #200 Phase 4, owner approved 2026-12-28): download Job.
+#   PVC: apps/muse-glimmer-radiance-qat-models-pvc.yaml. Nothing serves from it yet; the A/B switches
+#   apps/muse-glimmer-radiance.yaml's models volume to this PVC only after the Radiance 2.13 baseline + tuning.
+#   /models/Muse-Glimmer-1.5-30B-IQ4R-QAT.rad
+#    maternion/Muse-Glimmer-1.5-30B-IQ4R-QAT-Radiance @ f5ef30aff51bbe71a26245d1c11a1971e529b6a9 (corrected Dec 28
+#    revision with end-of-turn metadata), 23,595,094,016 bytes (21.97 GiB), sha256 0d1204ad... (HF tree API lfs.oid,
+#    = the sha the owner pinned in #200). Lineage: Meta INT4 QAT -> Unsloth UD-Q4_K_XL -> IQ8R reference -> mixed
+#    U5/U6 IQ4R-V4 (INT8 vision + head, DFlash2, quantized embedding). The 34 GiB IQ8R reference is NOT fetched.
+#    Sidecars for provenance: README.md, patch-rad-eot.py.
+# Disk: bigly evicts pods below 15% free; the Job refuses if it would leave < 85 GB. 2026-12-28: 129.1 GB free ->
+#   ~104 GB after (file + 2.13.0 image reserve).
+# Verify: kubectl logs job/muse-glimmer-radiance-qat-models-download (ends with "sha256 OK" + ls).
+# Rollback: nothing to roll back (unused). Delete this file AND the PVC file only to reclaim the disk.
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: muse-glimmer-radiance-qat-models-download
+  namespace: default
+spec:
+  ttlSecondsAfterFinished: 3600
+  backoffLimit: 3
+  template:
+    spec:
+      restartPolicy: OnFailure
+      enableServiceLinks: false
+      automountServiceAccountToken: false
+      nodeSelector: { kubernetes.io/hostname: bigly, home-k8s/vendor: amd }
+      tolerations:
+        - { key: dedicated, operator: Equal, value: amd, effect: NoSchedule }
+      containers:
+        - name: dl
+          image: docker.io/library/python:3.12-slim@sha256:5b5fe805d367f8f5a359ded6ab2652b7f9a206453ee6ee789c0045ba6ec15016
+          command: ["/bin/bash", "-lc"]
+          args:
+            - |
+              set -euo pipefail
+              REV=f5ef30aff51bbe71a26245d1c11a1971e529b6a9
+              F=Muse-Glimmer-1.5-30B-IQ4R-QAT.rad
+              SHA=0d1204adaa49bb7be36b225ab67ec3ac5125fcbc66cd3330866da31ba3dfb6bf
+              SIZE=23595094016
+              MARK=/models/.verified-$F-$REV
+              if [ -f "$MARK" ]; then echo "already verified"; ls -l /models; exit 0; fi
+              python3 - <<'PY'
+              import os, sys
+              SIZE = 23595094016
+              IMAGE_RESERVE = 3_000_000_000  # radiance 2.13.0 (0.52 GB compressed) not yet on bigly; conservative
+              STAGING = 100_000_000
+              FLOOR = 85_000_000_000
+              st = os.statvfs("/models")
+              avail = st.f_bavail * st.f_frsize
+              after = avail - SIZE - IMAGE_RESERVE - STAGING
+              print(f"/models avail={avail} B - file={SIZE} - image_reserve={IMAGE_RESERVE} - staging={STAGING} = {after} B floor={FLOOR} B", flush=True)
+              if after < FLOOR:
+                  print(f"REFUSING: download would leave {after/1e9:.2f} GB < 85 GB.", flush=True)
+                  sys.exit(1)
+              PY
+              pip install -q -U "huggingface_hub[cli]"
+              rm -rf /models/.staging && mkdir -p /models/.staging
+              hf download maternion/Muse-Glimmer-1.5-30B-IQ4R-QAT-Radiance "$F" README.md patch-rad-eot.py \
+                --revision "$REV" --local-dir /models/.staging
+              got=$(stat -c %s "/models/.staging/$F")
+              [ "$got" = "$SIZE" ] || { echo "size mismatch: $got != $SIZE"; exit 1; }
+              echo "$SHA  /models/.staging/$F" | sha256sum --check && echo "sha256 OK"
+              mv "/models/.staging/$F" "/models/$F"
+              cp -f /models/.staging/README.md /models/README-muse-glimmer-1.5-30b-iq4r-qat.md 2>/dev/null || true
+              cp -f /models/.staging/patch-rad-eot.py /models/patch-rad-eot.py 2>/dev/null || true
+              rm -rf /models/.staging
+              touch "$MARK" && ls -l /models && df -h /models
+          env:
+            - { name: HF_HUB_DISABLE_TELEMETRY, value: "1" }
+            - { name: HF_HUB_ENABLE_HF_TRANSFER, value: "0" }
+            - { name: HF_XET_HIGH_PERFORMANCE, value: "1" }
+            - name: HF_TOKEN
+              valueFrom: { secretKeyRef: { name: hf-token, key: HF_TOKEN } }
+          resources:
+            requests: { cpu: "500m", memory: 1Gi }
+            limits: { cpu: "1", memory: 3Gi }   # bigly: 4 CPUs, 15.5 GiB RAM shared with two live engines
+          volumeMounts:
+            - { name: models, mountPath: /models }
+      volumes:
+        - name: models
+          persistentVolumeClaim: { claimName: muse-glimmer-radiance-qat-models }
