@@ -263,7 +263,7 @@ data:
       - name: muse-glimmer
         url: http://muse-glimmer-radiance.default.svc.cluster.local:8000
         protocols: [openai]
-        concurrency: 2
+        concurrency: 4    # #200 Phase 3: 2 -> 4 after E04 (Radiance max-num-seqs 6, shared 1.07M-token KV; prod 4 + dev 1 = 5)
         models:
           - alias: muse-glimmer-1-5-30b   # = justin-dickey's alias, so the two pool (both 262144 ctx)
             model: muse-glimmer-1-5-30b
