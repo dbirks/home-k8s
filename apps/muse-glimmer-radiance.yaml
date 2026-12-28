@@ -62,8 +62,9 @@ data:
         max-num-seqs: 6           # #200 E04: 3 -> 6. Shared, over-subscribed pool: Radiance caps KV at what VRAM allows,
                                   # admits/queues against it and preempts by recompute when full (2.13 spec/scheduler).
                                   # At 3 the pool was sized to exactly 3 x 262,144 with 2 GiB unusable.
-        embedding-placement: vram # 2026-12-23: the default (ram) pins the 2.50 GiB token embedding in host RAM and the load was
-                                  # OOMKilled at 6Gi and again at 10Gi (bigly has 15.5 GiB, qwen4 holds ~5.6). VRAM has the room.
+        embedding-placement: ram  # #200 E06: the QAT pack's token_embd is u6-coded; with vram the museglimmer plugin declares it
+                                  # bf16 and refuses ("only an exact widening or narrowing is done at load"). Danielkgr pack
+                                  # (bf16 embedding, 2.50 GiB) needs vram: ram OOMKilled it at 6Gi and 10Gi on 2026-12-23.
         max-num-batched-tokens: 4096  # #200 E02: 2048 -> 4096 (prefill-bound at 2048; arena growth comes out of the 2.32 GiB unusable)
         # checkpoint-interval stays at the 2048 default: #200 E03 tried 4096 (prefill +2-4%) but warm prefix
         # resume at 118K/240K fell back to a full re-prefill (54 s / 143 s vs ~1 s). Do not raise it.
@@ -103,7 +104,7 @@ spec:
       annotations:
         # Bump on every ConfigMap-only change: Radiance reads radiance.yaml once at start, and this makes the
         # ConfigMap edit roll the pod through Flux (no kubectl restart). Value = the #200 experiment id.
-        home-k8s/config-rev: "e06"
+        home-k8s/config-rev: "e06b"
     spec:
       schedulerName: hami-scheduler
       enableServiceLinks: false
