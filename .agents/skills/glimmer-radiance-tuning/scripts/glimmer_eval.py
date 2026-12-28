@@ -152,6 +152,24 @@ def padding(tokens, seed):
     return CORPUS[off:off + n]
 
 
+def padding_exact(base, tokens, seed):
+    """Padding sized to `tokens` with the engine's /tokenize (token density varies along the corpus)."""
+    global CORPUS
+    if CORPUS is None:
+        CORPUS = stdlib_corpus()
+    off = random.Random(seed).randrange(0, len(CORPUS) // 3)
+    n = tokens * 3
+    for _ in range(4):
+        txt = CORPUS[off:off + n]
+        body = json.dumps({"model": MODEL, "prompt": txt}).encode()
+        cnt = json.load(urllib.request.urlopen(urllib.request.Request(base + "/tokenize", body,
+                                                                      {"Content-Type": "application/json"}), timeout=120))["count"]
+        if abs(cnt - tokens) <= tokens * 0.01:
+            break
+        n = int(n * tokens / max(cnt, 1))
+    return CORPUS[off:off + n]
+
+
 # ---------------------------------------------------------------------------------------------------------------
 def stream_chat(base, messages, max_tokens, effort=None, extra=None, timeout=REQ_TIMEOUT):
     body = {"model": MODEL, "messages": messages, "max_tokens": max_tokens, "stream": True,
@@ -429,6 +447,93 @@ def cmd_smoke(a):
     json.dump(res, open(os.path.join(a.out, "smoke.json"), "w"), indent=1)
 
 
+def cmd_pressure(a):
+    """Phase 3: shared-pool behaviour. (1) one near-limit request + short coding requests at once; (2) a burst of
+    big contexts whose sum exceeds the KV pool (expect queue/preempt, no errors); (3) cancelled streams free slots."""
+    os.makedirs(a.out, exist_ok=True)
+    res = {}
+    s0 = get_stats(a.base)
+    pool = s0.get("kv_tokens_total") or 0
+    print(f"pool {pool} tokens, max_num_seqs {s0.get('max_num_seqs')}", flush=True)
+
+    def short(i):
+        t = TASKS[i % len(TASKS)]
+        try:
+            r = stream_chat(a.base, [{"role": "system", "content": SYSTEM}, {"role": "user", "content": t["prompt"]}],
+                            4000, "low", timeout=900)
+            ok, _ = run_tests(extract_code(r["content"]), t["tests"])
+            return {"ttft": r["ttft"], "wall": r["wall"], "passed": ok}
+        except Exception as e:  # noqa: BLE001
+            return {"error": str(e)[:160]}
+
+    def big(size, tag):
+        ctx = padding_exact(a.base, size, f"pressure|{tag}|{size}")
+        msgs = [{"role": "user", "content": f"```python\n{ctx}\n```\n\nName the first function defined above. One line."}]
+        try:
+            r = stream_chat(a.base, msgs, 100, "low", timeout=2400)
+            return {"prompt_tok": r["prompt_tok"], "ttft": r["ttft"], "wall": r["wall"], "finish": r["finish"]}
+        except Exception as e:  # noqa: BLE001
+            return {"error": str(e)[:160]}
+
+    # (1) contention: one ~240K request, then short requests arriving while it prefills
+    watch = KVWatch(a.base)
+    watch.start()
+    s1 = get_stats(a.base)
+    with cf.ThreadPoolExecutor(1 + a.shorts) as ex:
+        fb = ex.submit(big, 240000, "contention")
+        time.sleep(5)
+        fs = [ex.submit(short, i) for i in range(a.shorts)]
+        shorts = [f.result() for f in fs]
+        bigr = fb.result()
+    watch.stop.set()
+    s2 = get_stats(a.base)
+    res["contention"] = {"big": bigr, "shorts": shorts, "kv_peak": watch.peak, **stats_delta(s1, s2)}
+    st = [x for x in shorts if "error" not in x]
+    print(f"(1) contention: big {bigr}  shorts ok {len(st)}/{len(shorts)} passed {sum(x['passed'] for x in st)} "
+          f"ttft p50/max {pct([x['ttft'] for x in st], .5) or 0:.1f}/{max([x['ttft'] for x in st] or [0]):.1f}s  "
+          f"kv peak {watch.peak}  preempt {res['contention']['preemptions']}", flush=True)
+
+    # (2) burst over the pool: N big contexts at once, sum > pool
+    watch = KVWatch(a.base)
+    watch.start()
+    s1 = get_stats(a.base)
+    t0 = time.time()
+    with cf.ThreadPoolExecutor(a.burst) as ex:
+        bursts = list(ex.map(lambda i: big(a.burst_size, f"burst{i}"), range(a.burst)))
+    watch.stop.set()
+    s2 = get_stats(a.base)
+    res["burst"] = {"rows": bursts, "elapsed": time.time() - t0, "kv_peak": watch.peak, "running_peak": watch.running_peak,
+                    "waiting_peak": watch.waiting_peak, **stats_delta(s1, s2)}
+    ok = [x for x in bursts if "error" not in x]
+    print(f"(2) burst {a.burst} x ~{a.burst_size} (sum tokens {sum(x.get('prompt_tok') or 0 for x in ok)} vs pool {pool}): "
+          f"ok {len(ok)}/{a.burst} errors {[x['error'] for x in bursts if 'error' in x]}  elapsed {res['burst']['elapsed']:.0f}s  "
+          f"kv peak {watch.peak} run/wait peak {watch.running_peak}/{watch.waiting_peak}  preempt {res['burst']['preemptions']}",
+          flush=True)
+
+    # (3) cancellation: start streams, drop them after the first chunk, the engine must drain to idle
+    def cancel_one(i):
+        body = {"model": MODEL, "messages": [{"role": "user", "content": "Write a 2000-word essay about rivers."}],
+                "max_tokens": 4000, "stream": True}
+        r = urllib.request.urlopen(urllib.request.Request(a.base + "/v1/chat/completions", json.dumps(body).encode(),
+                                                          {"Content-Type": "application/json"}), timeout=120)
+        r.readline()
+        r.close()
+    with cf.ThreadPoolExecutor(6) as ex:
+        list(ex.map(cancel_one, range(6)))
+    t0 = time.time()
+    idle = None
+    while time.time() - t0 < 60:
+        s = get_stats(a.base)
+        if (s.get("running") or 0) == 0 and (s.get("waiting") or 0) == 0:
+            idle = time.time() - t0
+            break
+        time.sleep(1)
+    after = short(0)
+    res["cancel"] = {"idle_after_s": idle, "next_request": after}
+    print(f"(3) cancel 6 streams: engine idle after {idle}s; next request {after}", flush=True)
+    json.dump(res, open(os.path.join(a.out, "pressure.json"), "w"), indent=1)
+
+
 def main():
     ap = argparse.ArgumentParser()
     sp = ap.add_subparsers(dest="cmd", required=True)
@@ -448,8 +553,14 @@ def main():
     sm = sp.add_parser("smoke")
     sm.add_argument("base")
     sm.add_argument("--out", required=True)
+    pr = sp.add_parser("pressure")
+    pr.add_argument("base")
+    pr.add_argument("--shorts", type=int, default=5)
+    pr.add_argument("--burst", type=int, default=6)
+    pr.add_argument("--burst-size", type=int, default=200000)  # prompt tokens each (sized with /tokenize)
+    pr.add_argument("--out", required=True)
     a = ap.parse_args()
-    {"code": cmd_code, "long": cmd_long, "smoke": cmd_smoke}[a.cmd](a)
+    {"code": cmd_code, "long": cmd_long, "smoke": cmd_smoke, "pressure": cmd_pressure}[a.cmd](a)
 
 
 if __name__ == "__main__":
