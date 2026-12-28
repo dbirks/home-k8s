@@ -61,7 +61,7 @@ data:
                                   # KV; 1.74 GiB per 262,144-token session -> 3. (2 left 6.55 GiB unusable; 4 needs 6.9.)
         embedding-placement: vram # 2026-12-23: the default (ram) pins the 2.50 GiB token embedding in host RAM and the load was
                                   # OOMKilled at 6Gi and again at 10Gi (bigly has 15.5 GiB, qwen4 holds ~5.6). VRAM has the room.
-        max-num-batched-tokens: 2048  # card-tested; guide: 2048-4096 typical for large models
+        max-num-batched-tokens: 4096  # #200 E02: 2048 -> 4096 (prefill-bound at 2048; arena growth comes out of the 2.32 GiB unusable)
         kv-cache-dtype: i8        # card's serve block; #1618 regression closed but fix release unconfirmed -> needle-test
         vision-tower-placement: vram  # BF16 tower is in the .rad and card-resident in the measured layout; host RAM is tight
         checkpoint-slots: 8        # 32 pinned ~1.9 GiB host RAM; bigly is RAM-poor (OOM at load 2026-12-23)
@@ -98,7 +98,7 @@ spec:
       annotations:
         # Bump on every ConfigMap-only change: Radiance reads radiance.yaml once at start, and this makes the
         # ConfigMap edit roll the pod through Flux (no kubectl restart). Value = the #200 experiment id.
-        home-k8s/config-rev: "e01"
+        home-k8s/config-rev: "e02"
     spec:
       schedulerName: hami-scheduler
       enableServiceLinks: false

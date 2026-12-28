@@ -47,3 +47,12 @@ Production traffic on this engine is light (tens of requests a day), so controll
   accepted tokens per verify. Above 3 in flight, requests queue (max-num-seqs 3).
 - Resizable BAR is off on bigly (Radiance warns kernel args stay in host memory, chained launches off): a BIOS fix
   the owner has noted for later.
+
+## Gotchas learned
+- **Pre-pull a new Radiance image before switching** (the Deployment is Recreate): on 2026-12-28 the 2.13.0 pull took
+  ~15 min on bigly's link while a weights download ran, and Glimmer was down on our side the whole time. Pull it
+  first with a throwaway Job on bigly that runs the new image with a trivial command, then switch.
+- 2.13.0 startup report also flags **PCIe link 8.0 GT/s x4 of 32 GT/s x16** at the card's upstream port (0000:06:00.0),
+  besides small BAR. Both are physical/BIOS items for the owner, not config.
+- Weight downloads compete with benchmarks (bigly: 3.95 CPUs, one NIC). Never measure while a download Job runs.
+- Pi runners for research/fixtures used Mistral 5 (PRO 6000), not Qwen4, so they don't load bigly's other card/CPUs.
