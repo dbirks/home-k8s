@@ -426,6 +426,19 @@ def cmd_smoke(a):
         return ok, f"finish {r['finish']} calls {tc}"
     check("tool call", tool)
 
+    def tool_followup():
+        # Tool result turn: the model must answer from it and stop, not repeat the call (the QAT pack's <|eot|> fix).
+        msgs = [{"role": "user", "content": "What's the weather in Oslo? Use the tool."},
+                {"role": "assistant", "content": "", "tool_calls": [{"id": "call_1", "type": "function",
+                 "function": {"name": "get_weather", "arguments": "{\"city\":\"Oslo\"}"}}]},
+                {"role": "tool", "tool_call_id": "call_1", "content": "{\"temp_c\": -7, \"sky\": \"snow\"}"}]
+        r = stream_chat(a.base, msgs, 800, "low", {"tools": tools}, timeout=120)
+        c = r["content"].lower()
+        ok = r["finish"] == "stop" and not r["tool_calls"] and ("-7" in c or "7" in c) and "snow" in c
+        return ok, f"finish {r['finish']} calls {len(r['tool_calls'])} {r['content'][:70]!r}"
+    for i in range(3):
+        check(f"tool follow-up {i + 1}", tool_followup)
+
     def image():
         url = "data:image/png;base64," + base64.b64encode(tiny_png()).decode()
         msgs = [{"role": "user", "content": [{"type": "text", "text": "What two colors are in this image, left then right? Two words."},

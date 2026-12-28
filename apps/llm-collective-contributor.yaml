@@ -263,7 +263,8 @@ data:
       - name: muse-glimmer
         url: http://muse-glimmer-radiance.default.svc.cluster.local:8000
         protocols: [openai]
-        concurrency: 4    # #200 Phase 3: 2 -> 4 after E04 (Radiance max-num-seqs 6, shared 1.07M-token KV; prod 4 + dev 1 = 5)
+        concurrency: 6    # #200 Phase 3: 2 -> 4 -> 6 (owner asked 2026-12-28). Radiance max-num-seqs 6, shared 1.07M-token KV;
+                          # prod 6 + dev 1 = 7, the 7th queues in Radiance (tested: 8 in flight, 6 run / rest wait, no errors).
         models:
           - alias: muse-glimmer-1-5-30b   # = justin-dickey's alias, so the two pool (both 262144 ctx)
             model: muse-glimmer-1-5-30b
