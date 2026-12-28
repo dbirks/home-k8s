@@ -52,9 +52,7 @@ data:
                                   # refused loads (medgemma-radiance skill, qwen38-27b-radiance skill)
     models:
       muse-glimmer-1-5-30b:       # config key = the id clients send as "model" = the Collective alias
-        model: /models/Muse-Glimmer-1.5-30B-IQ4R-QAT.rad  # #200 E05: Maternion IQ4R-V4 QAT @ f5ef30af (owner-approved).
-                                  # ROLLBACK: /models/Muse-Glimmer-1.5-30B-IQ4R.rad + claimName muse-glimmer-radiance-models
-                                  # + the b2cc2604 marker in wait-ready (Danielkgr pack, PVC kept).
+        model: /models/Muse-Glimmer-1.5-30B-IQ4R.rad
         tp: 1                     # the pod is given exactly one card (card 0); no P2P on bigly -> TP1
         placement: all_vram       # 19.93 GiB weights on-card; only the 2.50 GiB embedding is off-card (card layout)
         weights-disk-tier: false  # never true here: #1162 disk tier + prefill-span fault
@@ -103,7 +101,7 @@ spec:
       annotations:
         # Bump on every ConfigMap-only change: Radiance reads radiance.yaml once at start, and this makes the
         # ConfigMap edit roll the pod through Flux (no kubectl restart). Value = the #200 experiment id.
-        home-k8s/config-rev: "e05"
+        home-k8s/config-rev: "e05r"
     spec:
       schedulerName: hami-scheduler
       enableServiceLinks: false
@@ -122,7 +120,7 @@ spec:
         # wait for the download Job's verified marker (the Job's guard refuses while disk is below the floor)
         - name: wait-ready
           image: docker.io/stilldeadcode/radiance:2.10.0@sha256:b2faff5c248335e575bbbec60327ccfa6848bce42ab2f016a3abe58795acfa44
-          command: ["busybox", "sh", "-c", "until [ -f /models/.verified-Muse-Glimmer-1.5-30B-IQ4R-QAT.rad-f5ef30aff51bbe71a26245d1c11a1971e529b6a9 ]; do echo waiting for weights; sleep 15; done"]
+          command: ["busybox", "sh", "-c", "until [ -f /models/.verified-Muse-Glimmer-1.5-30B-IQ4R.rad-b2cc2604d3030ede81749d50f21e8d001f5c7340 ]; do echo waiting for weights; sleep 15; done"]
           securityContext: { allowPrivilegeEscalation: false, capabilities: { drop: ["ALL"] }, readOnlyRootFilesystem: true }
           resources:
             requests: { cpu: 10m, memory: 16Mi }
@@ -167,7 +165,7 @@ spec:
             - { name: tmp, mountPath: /tmp }
       volumes:
         - name: models
-          persistentVolumeClaim: { claimName: muse-glimmer-radiance-qat-models, readOnly: true }
+          persistentVolumeClaim: { claimName: muse-glimmer-radiance-models, readOnly: true }
         - name: config
           configMap: { name: muse-glimmer-radiance }
         - name: tmp
