@@ -57,13 +57,14 @@ data:
         placement: all_vram       # 19.93 GiB weights on-card; only the 2.50 GiB embedding is off-card (card layout)
         weights-disk-tier: false  # never true here: #1162 disk tier + prefill-span fault
         max-model-len: 262144     # card-tested; i8 KV pool 9.82 GiB = 5.7 full sessions (we run 2 slots)
-        max-num-seqs: 3           # VRAM: 29.96 claimable - 19.93 weights - 1.11 activations - 2.50 embedding (below) = ~6.4 GiB
-                                  # KV; 1.74 GiB per 262,144-token session -> 3. (2 left 6.55 GiB unusable; 4 needs 6.9.)
+        max-num-seqs: 6           # #200 E04: 3 -> 6. Shared, over-subscribed pool: Radiance caps KV at what VRAM allows,
+                                  # admits/queues against it and preempts by recompute when full (2.13 spec/scheduler).
+                                  # At 3 the pool was sized to exactly 3 x 262,144 with 2 GiB unusable.
         embedding-placement: vram # 2026-12-23: the default (ram) pins the 2.50 GiB token embedding in host RAM and the load was
                                   # OOMKilled at 6Gi and again at 10Gi (bigly has 15.5 GiB, qwen4 holds ~5.6). VRAM has the room.
         max-num-batched-tokens: 4096  # #200 E02: 2048 -> 4096 (prefill-bound at 2048; arena growth comes out of the 2.32 GiB unusable)
-        checkpoint-interval: 4096 # #200 E03: prefill chunks = min(budget, this); default 2048 capped E02. Prefix
-                                  # resume points every 4096 tokens instead of 2048.
+        # checkpoint-interval stays at the 2048 default: #200 E03 tried 4096 (prefill +2-4%) but warm prefix
+        # resume at 118K/240K fell back to a full re-prefill (54 s / 143 s vs ~1 s). Do not raise it.
         kv-cache-dtype: i8        # card's serve block; #1618 regression closed but fix release unconfirmed -> needle-test
         vision-tower-placement: vram  # BF16 tower is in the .rad and card-resident in the measured layout; host RAM is tight
         checkpoint-slots: 8        # 32 pinned ~1.9 GiB host RAM; bigly is RAM-poor (OOM at load 2026-12-23)
@@ -100,7 +101,7 @@ spec:
       annotations:
         # Bump on every ConfigMap-only change: Radiance reads radiance.yaml once at start, and this makes the
         # ConfigMap edit roll the pod through Flux (no kubectl restart). Value = the #200 experiment id.
-        home-k8s/config-rev: "e03"
+        home-k8s/config-rev: "e04"
     spec:
       schedulerName: hami-scheduler
       enableServiceLinks: false
