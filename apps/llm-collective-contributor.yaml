@@ -136,6 +136,22 @@ data:
       # `instructions` ignored. ~0.45 s for a 3.4 s sentence, 33 s of speech in ~3.5 s (RTF ~0.11). The server
       # runs 4 at once (more = immediate 429, no queue); 4 concurrent share the CPU (each ~4x slower, still
       # faster than real time). prod 3 + dev 1 = the server's 4, so the contributor 429s before the server does.
+      # MiniCPM-o 5.5 (35B-A3B, full-duplex audio + video, #201) on llama.cpp-omni Q4_K_M beside NemoChonk on the
+      # PRO 6000 (apps/minicpm-o.yaml). Realtime door only: GET /v1/realtime?model=minicpm-o-5-5&mode=audio|omni.
+      # NOT the OpenAI realtime schema: MiniCPM's own (session.init -> session.created, input.append {input: {audio:
+      # base64 f32 PCM 16 kHz, 1 s per unit, video_frames: [jpeg b64] in omni mode}}, response.output.delta /
+      # response.done with text + base64 f32 PCM 24 kHz audio). The engine serves ONE duplex session, so prod 1 and
+      # not in the dev contributor. Measured 2026-12-29: one unit per second (real time), first audio ~0.6 s before
+      # the user's trailing silence ends, stops talking within ~1 s of a barge-in.
+      - name: minicpm-o
+        url: http://minicpm-o.default.svc.cluster.local:8066
+        protocols: [openai]
+        concurrency: 1
+        models:
+          - alias: minicpm-o-5-5
+            model: MiniCPM-o-5.5
+            types: [realtime]
+            inputs: [audio, image]
       - name: phonon
         url: http://phonon-tts.default.svc.cluster.local:8880
         protocols: [openai]
