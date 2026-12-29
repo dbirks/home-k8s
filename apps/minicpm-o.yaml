@@ -101,7 +101,8 @@ spec:
             periodSeconds: 10
             failureThreshold: 90          # 15 min: 25 GB from NVMe + omni_init
           livenessProbe:
-            httpGet: { path: /health, port: 19095, host: 127.0.0.1 }
+            # the engine binds 127.0.0.1 only; an httpGet with host 127.0.0.1 hits the NODE's loopback and fails
+            exec: { command: ["curl", "-fsS", "-o", "/dev/null", "--max-time", "8", "http://127.0.0.1:19095/health"] }
             periodSeconds: 20
             timeoutSeconds: 10
             failureThreshold: 6
