@@ -71,6 +71,7 @@ spec:
                 curl -fsSL -o "/tmp/rife/train_log/$f" \
                   "https://huggingface.co/gpanaretou/practical-rife-interpolation/resolve/main/train_log/$f"
               done
+              sed -i 's/PracticalRIFE\.model\./model./g' /tmp/rife/train_log/*.py
               ls -lh /tmp/rife/train_log/
 
               echo "=== [3/4] Downloading source clip slice from office-tv ==="
