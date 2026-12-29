@@ -1,0 +1,144 @@
+# MiniCPM-o 5.5 (35B-A3B MoE, full-duplex audio + video, #201) on the RTX PRO 6000 BESIDE NemoChonk Nano.
+# Stack (one pod, one image ghcr.io/dbirks/minicpm-omni built by .github/workflows/build-minicpm-omni.yaml):
+#   engine  : llama.cpp-omni `llama-omni-server` (CUDA sm_120), 127.0.0.1:19095, official Q4_K_M GGUF bundle
+#             from apps/minicpm-o-models.yaml. POST /v1/stream/omni_init once after start (upstream requirement).
+#   worker  : MiniCPM-o-Demo o5.5 cpp/worker.py, 127.0.0.1:22465 (normalizes session.init, relays to /backend).
+#   gateway : cpp/gateway.py, :8066 public (WS /v1/realtime?mode=audio|omni&model=MiniCPM-o-5.5, /v1/models,
+#             /health), :8067 internal (worker registration). ONE duplex session at a time (upstream design).
+# Protocol is the ModelBest MiniCPM-o 5.5 realtime API (session.init / input.append / response.*), NOT OpenAI's.
+#
+# GPU sharing: NemoChonk's pod claims the whole card in HAMi (nvidia.com/gpumem 97800) but Basalt actually holds
+# ~58 GB, leaving ~38 GB. This pod takes NO HAMi resource and sees the card via NVIDIA_VISIBLE_DEVICES=all (the
+# repo's sidecar pattern), so nothing about NemoChonk changes. Owner approved trying it there (2026-12-29).
+# Rollback: replicas: 0 here (and the Collective backend block); NemoChonk is untouched either way.
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: minicpm-o
+  namespace: default
+spec:
+  selector:
+    app.kubernetes.io/name: minicpm-o
+  ports:
+    - { name: http, port: 8066, targetPort: 8066 }
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: minicpm-o-engine
+  namespace: default
+data:
+  start-engine.sh: |
+    #!/bin/bash
+    set -euo pipefail
+    rm -f /run/omni/ready
+    mkdir -p /run/omni/output
+    /app/llama-omni-server -m /models/MiniCPM-o-5_5-Q4_K_M.gguf \
+      -ngl 99 -c 16384 -b 2048 -ub 512 -t 4 --seed 123 --host 127.0.0.1 --port 19095 &
+    PID=$!
+    until curl -fsS -o /dev/null http://127.0.0.1:19095/health; do
+      kill -0 $PID || { echo "engine exited during start"; exit 1; }; sleep 2
+    done
+    echo "engine up; omni_init (loads every sub-model)"
+    curl -fsS --max-time 900 -H 'Content-Type: application/json' \
+      -d '{"media_type":2,"duplex_mode":true,"use_tts":true,"fc_mode":false,"output_dir":"/run/omni/output"}' \
+      http://127.0.0.1:19095/v1/stream/omni_init
+    echo; echo "omni_init done"
+    touch /run/omni/ready
+    wait $PID
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: minicpm-o
+  namespace: default
+  labels:
+    app.kubernetes.io/name: minicpm-o
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: minicpm-o
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: minicpm-o
+      annotations:
+        home-k8s/config-rev: "1"
+    spec:
+      runtimeClassName: nvidia
+      enableServiceLinks: false
+      automountServiceAccountToken: false
+      nodeSelector: { kubernetes.io/hostname: talos-210-73x }
+      terminationGracePeriodSeconds: 30
+      initContainers:
+        - name: wait-models
+          image: python:3.12-slim
+          command: ["sh", "-c", "until [ -f /models/.verified-409762fc ]; do echo waiting for models; sleep 15; done"]
+          resources:
+            requests: { cpu: 10m, memory: 16Mi }
+            limits: { memory: 64Mi }
+          volumeMounts:
+            - { name: models, mountPath: /models, readOnly: true }
+      containers:
+        - name: engine
+          image: ghcr.io/dbirks/minicpm-omni:o55-0f7114f@sha256:691ee42aad1be6ef7490341b54e95026e8d3b10c3c77ef6ce3c26c257cc1dbde
+          command: ["/bin/bash", "/scripts/start-engine.sh"]
+          env:
+            - { name: NVIDIA_VISIBLE_DEVICES, value: "all" }
+            - { name: CUDA_DISABLE_CONTROL, value: "true" }
+            # upstream docs/SKILL.md "measured tuning" (the LLAMA_MOE_* ones are for SSD expert streaming: not used)
+            - { name: OMNI_TTS_RETRY_FIRST, value: "1" }
+            - { name: OMNI_O5_WINDOW_MODE, value: "capacity" }
+            - { name: OMNI_O5_EAGER_PCM, value: "1" }
+            - { name: OMNI_O5_AUDIO_GRACE_MS, value: "120" }
+            - { name: OMNI_O5_REQUIRE_PROMPT_CACHE, value: "1" }
+          startupProbe:
+            exec: { command: ["test", "-f", "/run/omni/ready"] }
+            periodSeconds: 10
+            failureThreshold: 90          # 15 min: 25 GB from NVMe + omni_init
+          livenessProbe:
+            httpGet: { path: /health, port: 19095, host: 127.0.0.1 }
+            periodSeconds: 20
+            timeoutSeconds: 10
+            failureThreshold: 6
+          resources:
+            requests: { cpu: "2", memory: 4Gi }
+            limits: { cpu: "8", memory: 16Gi }
+          volumeMounts:
+            - { name: models, mountPath: /models, readOnly: true }
+            - { name: scripts, mountPath: /scripts, readOnly: true }
+            - { name: run, mountPath: /run/omni }
+            - { name: dshm, mountPath: /dev/shm }
+        - name: worker
+          image: ghcr.io/dbirks/minicpm-omni:o55-0f7114f@sha256:691ee42aad1be6ef7490341b54e95026e8d3b10c3c77ef6ce3c26c257cc1dbde
+          command: ["python3", "/app/bridge/worker.py", "--host", "127.0.0.1", "--port", "22465",
+                    "--backend-server-url", "http://127.0.0.1:19095", "--gateway-url", "http://127.0.0.1:8067",
+                    "--worker-id", "minicpm-o-0", "--gpu-group", "cuda"]
+          resources:
+            requests: { cpu: 50m, memory: 64Mi }
+            limits: { memory: 512Mi }
+        - name: gateway
+          image: ghcr.io/dbirks/minicpm-omni:o55-0f7114f@sha256:691ee42aad1be6ef7490341b54e95026e8d3b10c3c77ef6ce3c26c257cc1dbde
+          command: ["python3", "/app/bridge/gateway.py", "--host", "0.0.0.0", "--port", "8066",
+                    "--internal-host", "127.0.0.1", "--internal-port", "8067"]
+          ports:
+            - containerPort: 8066
+          readinessProbe:
+            httpGet: { path: /health, port: 8066 }
+            periodSeconds: 10
+          resources:
+            requests: { cpu: 50m, memory: 64Mi }
+            limits: { memory: 512Mi }
+      volumes:
+        - name: models
+          persistentVolumeClaim: { claimName: minicpm-o-models, readOnly: true }
+        - name: scripts
+          configMap: { name: minicpm-o-engine }
+        - name: run
+          emptyDir: {}
+        - name: dshm
+          emptyDir: { medium: Memory, sizeLimit: 1Gi }
