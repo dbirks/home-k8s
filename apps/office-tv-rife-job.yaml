@@ -31,7 +31,9 @@ spec:
             claimName: office-tv-rife-work
       containers:
         - name: rife-av1
-          image: pytorch/pytorch:2.7.1-cuda12.8-cudnn9-devel@sha256:3d614dfd422b7e43647491cbf07d6acc516c032fc49c594a94afdebd52552fb9
+          # Reuse vllm-openai:v0.33.0 already running on talos-8me-tcy (includes PyTorch + Blackwell CUDA)
+          image: docker.io/vllm/vllm-openai:v0.33.0@sha256:d825baf9ce4b1b6bfc5ecc7b79880c7e6748c65a72d697ce3d47607aafa84c6e
+          imagePullPolicy: IfNotPresent
           resources:
             requests:
               cpu: "2"
