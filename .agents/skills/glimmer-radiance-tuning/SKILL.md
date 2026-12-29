@@ -56,3 +56,14 @@ Production traffic on this engine is light (tens of requests a day), so controll
   besides small BAR. Both are physical/BIOS items for the owner, not config.
 - Weight downloads compete with benchmarks (bigly: 3.95 CPUs, one NIC). Never measure while a download Job runs.
 - Pi runners for research/fixtures used Mistral 5 (PRO 6000), not Qwen4, so they don't load bigly's other card/CPUs.
+
+## Results so far (E00-E13, 2026-12-28; full table in the #200 leaderboard comment)
+- Live best: 2.14.0, max-num-seqs 6, max-num-batched-tokens 4096, num-speculative-tokens 15, **draft-verify: block**.
+- Don't retry: checkpoint-interval 4096 (breaks warm prefix reuse past ~100K), spec depth 7, draft-min-accept 2.0,
+  draft-max-lanes 4, CPU limit 4 (peak use 1.8 cores), max-num-seqs 8 (preemption, lower aggregate),
+  prefill-interleave auto:0.5 (doubles per-stream speed but TTFT and agent throughput get worse; a chat-feel knob).
+- Maternion QAT/QAD packs (U6 token embedding) do not load on museglimmer@0.1.0 (2.13.0 and 2.14.0), any
+  embedding placement, spec on or off. The staged file on PVC muse-glimmer-radiance-qat-models is the one now
+  named IQ5R-Conversion upstream. Retry when a release notes quantized-embedding support for museglimmer.
+- `scripts/glimmer_eval.py pressure` sizes prompts with the engine's `/tokenize` (char estimates overflow 262K).
+- Docker-pulling Radiance images on the workstation fills its small root disk: inspect images in-cluster instead.
