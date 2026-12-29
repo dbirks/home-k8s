@@ -39,6 +39,7 @@ jobs:
       - name: Build
         run: |
           docker build --build-arg OMNI_REV=${{ inputs.omni_rev }} --build-arg DEMO_REV=${{ inputs.demo_rev }} \
+            --label org.opencontainers.image.source=https://github.com/${{ github.repository }} \
             -t ghcr.io/dbirks/minicpm-omni:${{ inputs.tag }} build/minicpm-omni
           docker run --rm --entrypoint sh ghcr.io/dbirks/minicpm-omni:${{ inputs.tag }} -c \
             'cat OMNI_REV DEMO_REV; ldd /app/llama-omni-server | grep -i "not found" || true; python3 -c "import fastapi, uvicorn, httpx, websockets; print(\"bridge deps ok\")"'
