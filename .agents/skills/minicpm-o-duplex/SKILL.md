@@ -55,6 +55,8 @@ and `--header "Authorization: Bearer $LLMC_API_KEY"` (run under `bash -lic` so t
 
 ## Measured (2026-12-29, image o55-0f7114f)
 - Cold start ~25 s after the image is present (25 GB from NVMe + omni_init). VRAM ~25.5 GB.
+- Gotcha: the engine binds 127.0.0.1, so its liveness probe must be `exec curl`; an `httpGet` with `host: 127.0.0.1`
+  probes the NODE loopback and killed the engine every ~2 min (fixed the same day).
 - Units arrive once per second on schedule (keeps up with real time). First audio ~0.5-0.6 s BEFORE the end of
   the 10 s trailing silence the client sends, i.e. it starts answering during the user's pause.
 - Speech is clean: qwen3-asr transcribed a reply word-for-word.
