@@ -57,7 +57,7 @@ data:
         placement: all_vram       # 19.93 GiB weights on-card; only the 2.50 GiB embedding is off-card (card layout)
         weights-disk-tier: false  # never true here: #1162 disk tier + prefill-span fault
         max-model-len: 262144     # card-tested; i8 KV pool 9.82 GiB = 5.7 full sessions (we run 2 slots)
-        max-num-seqs: 6           # #200 E04: 3 -> 6. Shared, over-subscribed pool: Radiance caps KV at what VRAM allows,
+        max-num-seqs: 8           # #200 E12: 6 -> 8 (prod 6 + dev 1 = 7). E04: 3 -> 6. Shared, over-subscribed pool: Radiance caps KV at what VRAM allows,
                                   # admits/queues against it and preempts by recompute when full (2.13 spec/scheduler).
                                   # At 3 the pool was sized to exactly 3 x 262,144 with 2 GiB unusable.
         embedding-placement: vram # 2026-12-23: the default (ram) pins the 2.50 GiB token embedding in host RAM and the load was
@@ -102,7 +102,7 @@ spec:
       annotations:
         # Bump on every ConfigMap-only change: Radiance reads radiance.yaml once at start, and this makes the
         # ConfigMap edit roll the pod through Flux (no kubectl restart). Value = the #200 experiment id.
-        home-k8s/config-rev: "e11"
+        home-k8s/config-rev: "e12"
     spec:
       schedulerName: hami-scheduler
       enableServiceLinks: false
@@ -158,7 +158,7 @@ spec:
             failureThreshold: 6
           resources:
             requests: { amd.com/gpu: "1", cpu: "1", memory: 4Gi }
-            limits: { amd.com/gpu: "1", cpu: "4", memory: 10Gi }  # #200 E11: cpu 2 -> 4 (request stays 1). 6Gi was OOMKilled during load 2026-12-23 (loader
+            limits: { amd.com/gpu: "1", cpu: "2", memory: 10Gi }  # #200 E11: cpu 4 gained nothing (peak use 1.8). 6Gi was OOMKilled during load 2026-12-23 (loader
                                                                  # buffers + 2.51 GiB pinned embedding); qwen4 steady ~4.6 of its 9Gi
           volumeMounts:
             - { name: models, mountPath: /models, readOnly: true }
