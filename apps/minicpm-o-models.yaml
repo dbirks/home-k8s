@@ -1,0 +1,144 @@
+# MiniCPM-o 5.5 (#201) official GGUF bundle on the main node's NVMe (talos-210-73x), for apps/minicpm-o.yaml.
+# openbmb/MiniCPM-o-5_5-gguf @ 409762fc: Q4_K_M LLM (21.17 GB) + vision / audio / TTS / projector F16 + token2wav-gguf
+# (5-step prompt cache) = 24.68 GB, sha256-checked per file. Layout is what llama.cpp-omni derives from -m.
+# NVMe free before: ~136 GB, after: ~111 GB (eviction line ~100 GB). Own file so parking the engine never prunes the PVC.
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: minicpm-o-models
+  namespace: default
+spec:
+  accessModes: ["ReadWriteOnce"]
+  storageClassName: local-path
+  resources:
+    requests:
+      storage: 28Gi
+---
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: minicpm-o-download
+  namespace: default
+spec:
+  ttlSecondsAfterFinished: 604800
+  backoffLimit: 10
+  template:
+    spec:
+      restartPolicy: OnFailure
+      enableServiceLinks: false
+      automountServiceAccountToken: false
+      nodeSelector: { kubernetes.io/hostname: talos-210-73x }
+      containers:
+        - name: download
+          # 8-way ranged download with pwrite into a sparse file per big file (single-stream HF ran ~6 MB/s on
+          # this link, see nemochonk-nano-basalt-pack.yaml), progress JSON so a restart keeps every byte.
+          image: python:3.12-slim
+          command: ["/bin/bash", "-c"]
+          args:
+            - |
+              set -euo pipefail
+              cd /models
+              if [ -f .verified-409762fc ]; then echo "already verified"; find . -type f | sort; exit 0; fi
+              python3 -u - <<'PY'
+              import hashlib, json, os, threading, time, urllib.request
+              REV = "409762fc4236f3ed9b1e32bbcd68522a6ca4817f"
+              FILES = [
+                  ("MiniCPM-o-5_5-Q4_K_M.gguf", 21166323776, "20988ab7be8e2236c7d6fd3eed3647bb2ff240d09a8c02a3c0e94f63d194389b"),
+                  ("vision/MiniCPM-o-5_5-vision-F16.gguf", 1106898496, "f7db92342114362372ad502159ff1ed2f457c04d2de0145a48ad57bfed8c7d6b"),
+                  ("audio/MiniCPM-o-5_5-audio-F16.gguf", 630791392, "b7e0f0c105a0acfd4da33c858c50e69a2bb57f68f81d8fdf89f26cd386f45cef"),
+                  ("tts/MiniCPM-o-5_5-tts-F16.gguf", 837197888, "124ecc2d496e5cd44a694bb47db9fbc2247d73be987e77ce979591f9be03f521"),
+                  ("tts/MiniCPM-o-5_5-projector-F16.gguf", 4331808, "3e60e7ecb957016c24c502f23358af95127116e6010445439ef063176f7353fd"),
+                  ("token2wav-gguf/encoder.gguf", 151338848, "b8184d7a78d5bc40ae88aee946fdec898f4dd07f10fc966258dc951dc5db93b8"),
+                  ("token2wav-gguf/flow_matching.gguf", 458250144, "f8d710a1bd986f2a4e8e826df42580f10b7f700150a653c4f6534d0bb8b00ad7"),
+                  ("token2wav-gguf/flow_extra.gguf", 13663232, "df73ff4e43f7b1f96b8ffcf546c5d0fc49fa177c3d9f6d5c4b9acfe9e61c4905"),
+                  ("token2wav-gguf/causal_hift.gguf", 83079104, "9bbba4ea8d102c6c31d20d889c054c3845eb99c5180959acd8b5f234a8415a73"),
+                  ("token2wav-gguf/prompt_cache.gguf", 211612928, "419aeed1da6d65e37453b93e3f71637176ac3fc04900f59151b8dd0aa6ed3486"),
+              ]
+              def sha256(p):
+                  h = hashlib.sha256()
+                  with open(p, "rb") as f:
+                      for b in iter(lambda: f.read(8 << 20), b""):
+                          h.update(b)
+                  return h.hexdigest()
+              def fetch(F, SIZE):
+                  URL = f"https://huggingface.co/openbmb/MiniCPM-o-5_5-gguf/resolve/{REV}/{F}"
+                  N = 8 if SIZE > (512 << 20) else 1
+                  part, prog = F + ".part", F + ".prog.json"
+                  os.makedirs(os.path.dirname(F) or ".", exist_ok=True)
+                  if not os.path.exists(part):
+                      open(part, "wb").close()
+                  if os.path.exists(prog):
+                      chunks = json.load(open(prog))
+                  else:
+                      b = [SIZE * i // N >> 20 << 20 for i in range(N)] + [SIZE]
+                      chunks = [[b[i], b[i], b[i + 1]] for i in range(N)]
+                  if os.path.getsize(part) < SIZE:
+                      os.truncate(part, SIZE)
+                  fd = os.open(part, os.O_WRONLY)
+                  lock = threading.Lock()
+                  def save():
+                      os.fsync(fd)
+                      with open(prog + ".tmp", "w") as f:
+                          json.dump(chunks, f)
+                      os.replace(prog + ".tmp", prog)
+                  def worker(c):
+                      while c[1] < c[2]:
+                          try:
+                              req = urllib.request.Request(URL, headers={"Range": f"bytes={c[1]}-{c[2] - 1}"})
+                              with urllib.request.urlopen(req, timeout=60) as r:
+                                  if r.status != 206:
+                                      raise RuntimeError(f"HTTP {r.status}, wanted 206")
+                                  since = 0
+                                  while c[1] < c[2]:
+                                      buf = r.read(1 << 20)
+                                      if not buf:
+                                          break
+                                      os.pwrite(fd, buf, c[1])
+                                      with lock:
+                                          c[1] += len(buf)
+                                      since += len(buf)
+                                      if since >= 256 << 20:
+                                          with lock:
+                                              save()
+                                          since = 0
+                          except Exception as e:
+                              print(F, "chunk", c[0], "retry after", repr(e), flush=True)
+                              time.sleep(5)
+                  ts = [threading.Thread(target=worker, args=(c,)) for c in chunks]
+                  for t in ts:
+                      t.start()
+                  t0, d0 = time.time(), sum(c[1] - c[0] for c in chunks)
+                  while any(t.is_alive() for t in ts):
+                      time.sleep(15)
+                      d = sum(c[1] - c[0] for c in chunks)
+                      print(f"{F}: {d / 1e9:.2f}/{SIZE / 1e9:.2f} GB  {(d - d0) / (time.time() - t0) / 1e6:.1f} MB/s", flush=True)
+                  with lock:
+                      save()
+                  os.close(fd)
+                  assert all(c[1] == c[2] for c in chunks), chunks
+              for F, SIZE, SHA in FILES:
+                  if os.path.exists(F) and os.path.getsize(F) == SIZE:
+                      print("have", F, flush=True)
+                      continue
+                  fetch(F, SIZE)
+                  got = sha256(F + ".part")
+                  if got != SHA:
+                      os.remove(F + ".part"); os.remove(F + ".prog.json")
+                      raise SystemExit(f"sha256 mismatch for {F}: {got}")
+                  os.replace(F + ".part", F)
+                  os.remove(F + ".prog.json")
+                  print("verified", F, flush=True)
+              PY
+              rm -rf /models/.cache
+              touch .verified-409762fc && echo verified && find . -type f | sort && du -sh .
+          env:
+            - { name: HOME, value: /tmp }
+          resources:
+            requests: { cpu: 100m, memory: 16Mi }
+            limits: { memory: 1Gi }
+          volumeMounts:
+            - { name: models, mountPath: /models }
+      volumes:
+        - name: models
+          persistentVolumeClaim: { claimName: minicpm-o-models }
