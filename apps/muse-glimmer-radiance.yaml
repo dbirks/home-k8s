@@ -57,7 +57,7 @@ data:
         placement: all_vram       # 19.93 GiB weights on-card; only the 2.50 GiB embedding is off-card (card layout)
         weights-disk-tier: false  # never true here: #1162 disk tier + prefill-span fault
         max-model-len: 262144     # card-tested; i8 KV pool 9.82 GiB = 5.7 full sessions (we run 2 slots)
-        max-num-seqs: 8           # #200 E12: 6 -> 8 (prod 6 + dev 1 = 7). E04: 3 -> 6. Shared, over-subscribed pool: Radiance caps KV at what VRAM allows,
+        max-num-seqs: 6           # #200 E04: 3 -> 6 (kept). E12: 8 was worse (thinner card, preemption under big bursts). Shared, over-subscribed pool: Radiance caps KV at what VRAM allows,
                                   # admits/queues against it and preempts by recompute when full (2.13 spec/scheduler).
                                   # At 3 the pool was sized to exactly 3 x 262,144 with 2 GiB unusable.
         embedding-placement: vram # 2026-12-23: the default (ram) pins the 2.50 GiB token embedding in host RAM and the load was
@@ -70,6 +70,7 @@ data:
         checkpoint-slots: 8        # 32 pinned ~1.9 GiB host RAM; bigly is RAM-poor (OOM at load 2026-12-23)
         num-speculative-tokens: 15 # DFlash2 bundled; card-tested 15; >= 16 corrupts (#1228). #200 E07: 7 was worse single-stream.
         draft-verify: block       # #200 E10: coupled block verification (default token). E08 min-accept 2.0 and E09 max-lanes 4 were worse.
+        prefill-interleave: auto:0.5  # #200 E13: decode-only steps after a prefill chunk fill 0.5 of its time (default auto:0.25)
                                    # Do NOT add draft-window: adaptive (#1117 wrong prefix-cache hits on tp1).
         prefix-cache-mib: 0       # ZDR: no host-RAM prefix tier (card used 4096; our convention for Collective-facing
                                   # engines is 0 - GPU prefix reuse stays on)
@@ -102,7 +103,7 @@ spec:
       annotations:
         # Bump on every ConfigMap-only change: Radiance reads radiance.yaml once at start, and this makes the
         # ConfigMap edit roll the pod through Flux (no kubectl restart). Value = the #200 experiment id.
-        home-k8s/config-rev: "e12"
+        home-k8s/config-rev: "e13"
     spec:
       schedulerName: hami-scheduler
       enableServiceLinks: false
