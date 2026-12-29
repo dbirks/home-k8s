@@ -68,7 +68,8 @@ data:
         kv-cache-dtype: i8        # card's serve block; #1618 regression closed but fix release unconfirmed -> needle-test
         vision-tower-placement: vram  # BF16 tower is in the .rad and card-resident in the measured layout; host RAM is tight
         checkpoint-slots: 8        # 32 pinned ~1.9 GiB host RAM; bigly is RAM-poor (OOM at load 2026-12-23)
-        num-speculative-tokens: 7  # #200 E07: 15 -> 7 (fewer wasted draft positions under load?). DFlash2 bundled; card-tested 15 (30.95% draft acceptance); >= 16 corrupts (#1228).
+        num-speculative-tokens: 15 # DFlash2 bundled; card-tested 15; >= 16 corrupts (#1228). #200 E07: 7 was worse single-stream.
+        draft-min-accept: 2.0     # #200 E08: stop drafting a sequence while it accepts < 2 tokens/verify (resumes > 2.4)
                                    # Do NOT add draft-window: adaptive (#1117 wrong prefix-cache hits on tp1).
         prefix-cache-mib: 0       # ZDR: no host-RAM prefix tier (card used 4096; our convention for Collective-facing
                                   # engines is 0 - GPU prefix reuse stays on)
@@ -101,7 +102,7 @@ spec:
       annotations:
         # Bump on every ConfigMap-only change: Radiance reads radiance.yaml once at start, and this makes the
         # ConfigMap edit roll the pod through Flux (no kubectl restart). Value = the #200 experiment id.
-        home-k8s/config-rev: "e07"
+        home-k8s/config-rev: "e08"
     spec:
       schedulerName: hami-scheduler
       enableServiceLinks: false
