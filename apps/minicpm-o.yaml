@@ -34,7 +34,20 @@ data:
     set -euo pipefail
     rm -f /run/omni/ready
     mkdir -p /run/omni/output
-    /app/llama-omni-server -m /models/MiniCPM-o-5_5-Q4_K_M.gguf \
+    # Voice (apps/minicpm-o-voices.yaml): the engine resolves vision/audio/tts/token2wav-gguf next to -m, so a
+    # custom voice runs from a symlinked model dir whose token2wav-gguf/prompt_cache.gguf is that voice's cache.
+    MODEL=/models/MiniCPM-o-5_5-Q4_K_M.gguf
+    VOICE=${MINICPMO_VOICE:-default}
+    if [ "$VOICE" != default ]; then
+      [ -f "/models/voices/$VOICE/.installed" ] || { echo "voice $VOICE not installed on the PVC"; exit 1; }
+      R=/run/omni/models; rm -rf "$R"; mkdir -p "$R/token2wav-gguf"
+      for x in MiniCPM-o-5_5-Q4_K_M.gguf audio tts vision; do ln -s "/models/$x" "$R/$x"; done
+      for f in /models/token2wav-gguf/*.gguf; do ln -s "$f" "$R/token2wav-gguf/"; done
+      ln -sf "/models/voices/$VOICE/prompt_cache.gguf" "$R/token2wav-gguf/prompt_cache.gguf"
+      MODEL=$R/MiniCPM-o-5_5-Q4_K_M.gguf
+    fi
+    echo "voice: $VOICE"
+    /app/llama-omni-server -m "$MODEL" \
       -ngl 99 -c 16384 -b 2048 -ub 512 -t 4 --seed 123 --host 127.0.0.1 --port 19095 &
     PID=$!
     until curl -fsS -o /dev/null http://127.0.0.1:19095/health; do
@@ -67,7 +80,7 @@ spec:
       labels:
         app.kubernetes.io/name: minicpm-o
       annotations:
-        home-k8s/config-rev: "2"
+        home-k8s/config-rev: "3"
     spec:
       runtimeClassName: nvidia
       enableServiceLinks: false
@@ -96,6 +109,8 @@ spec:
             - { name: OMNI_O5_EAGER_PCM, value: "1" }
             - { name: OMNI_O5_AUDIO_GRACE_MS, value: "120" }
             - { name: OMNI_O5_REQUIRE_PROMPT_CACHE, value: "1" }
+            # default = upstream voice; otherwise a name under /models/voices (apps/minicpm-o-voices.yaml)
+            - { name: MINICPMO_VOICE, value: little-my }
           startupProbe:
             exec: { command: ["test", "-f", "/run/omni/ready"] }
             periodSeconds: 10
