@@ -2,7 +2,7 @@
 # gallery/scene service that hosts FC scene presets and tool routes), served by the upstream `vite preview`
 # server so its same-origin /v1/ + /e/ WebSocket proxy and app-side routes keep working. CPU only.
 # Built by .github/workflows/build-minicpm-o-ui.yaml; deployed by apps/minicpm-o-ui.yaml.
-FROM node:24-bookworm-slim
+FROM node:26-bookworm-slim
 ARG DEMO_REV
 ENV PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD=1 PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1
 RUN apt-get update && apt-get install -y --no-install-recommends git ca-certificates python3 tini \
