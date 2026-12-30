@@ -68,3 +68,21 @@ and `--header "Authorization: Bearer $LLMC_API_KEY"` (run under `bash -lic` so t
 
 ## Rollback
 `replicas: 0` in apps/minicpm-o.yaml + delete the `minicpm-o` backend block in the contributor. NemoChonk is untouched.
+
+## React playground + native FC (#203)
+
+- UI: `apps/minicpm-o-ui.yaml` on dave-droid (CPU only, needs the `dedicated=pascal` toleration), tailnet-only
+  https://minicpm-o.beluga-wyvern.ts.net. Image `build/minicpm-o-ui/` (workflow `build-minicpm-o-ui.yaml`): upstream
+  MiniCPM-o-Demo o5.5 `app/` at the bridge's pin, `vite build` with `VITE_PLAYGROUND_DEFAULT_API=/` and
+  `VITE_PLAYGROUND_ALLOW_FC=1`, run as gallery scene service (127.0.0.1:10032) + `vite preview` :9529 whose proxy
+  carries `/v1/` + `/e/` (ws) to `minicpm-o:8066` and `/api/demos` + `/demos` to the gallery. Not a static SPA.
+- Gotcha: `vite preview` 403s unknown Host headers and IGNORES `__VITE_ADDITIONAL_SERVER_ALLOWED_HOSTS`; the image
+  seds `preview.allowedHosts` to read `PLAYGROUND_ALLOWED_HOSTS` (comma list) at runtime.
+- Gotcha: a new GHCR package's first push can be "denied" even with the source label; re-running the job worked.
+- FC backend: omni_init `fc_mode:true`, and the worker container appends `omni_fc` to `worker.CAPABILITIES` via a
+  `python3 -c` launcher (upstream hard-codes the list). Check: gateway `/v1/info` workers[].capabilities.
+- The engine picks FC per session from `session.init` `fc_duplex` and rebuilds its context when the mode differs from
+  the warm one: with FC warm, a plain duplex session (Collective, duplex_client.py) waits ~4.8 s for `session.created`.
+- Search scenes (SERP/Tavily keys) and the subagent scene (E2B/Claude keys) have no credentials and fail closed.
+- Retention: client/proxy traces, session storage and rendered-audio dirs are unset (upstream defaults off).
+- Still one realtime slot: an open playground tab blocks Collective callers.
