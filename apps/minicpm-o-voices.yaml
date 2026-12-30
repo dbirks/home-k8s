@@ -7,11 +7,10 @@
 # The reference code hard-codes CUDA, so the build runs on the laptop RTX 5090 (no HAMi claim, ~3 GB beside Valen
 # + Caesura) and the result is piped onto the models PVC on talos-210-73x by the install pod:
 #   1. kubectl cp <clip.wav> <build-pod>:/work/ref.wav          (clips are NOT committed: public repo)
-#   2. build pod writes /work/out/prompt_cache.gguf + .sha256, then waits
-#   3. kubectl exec <build-pod> -- cat /work/out/prompt_cache.gguf \
-#        | kubectl exec -i <install-pod> -- sh -c 'cat > /models/voices/$VOICE/prompt_cache.gguf.part'
-#      install pod checks the sha256, renames, and both pods exit once /models/voices/$VOICE/.installed exists
-#      (touch /work/out/.collected in the build pod).
+#   2. build pod writes /work/out/prompt_cache.gguf + .sha256 and serves them on :8000 (Service
+#      minicpm-o-voice-build); the install pod downloads, checks the sha256, writes
+#      /models/voices/$VOICE/{prompt_cache.gguf,.installed} and GETs /collected so the build pod exits.
+#      (Piping 500 MB through two `kubectl exec` websockets broke mid-stream; don't.)
 # Another voice: add a pair of Jobs with new names and VOICE (Job templates are immutable; see the Job pitfall in
 # AGENTS.md). Fixing build.sh/install.sh is safe: edit the ConfigMap, then delete the Job so Flux recreates it.
 ---
@@ -64,21 +63,43 @@ data:
     PY
     sha256sum /work/out/prompt_cache.gguf | tee /work/out/prompt_cache.gguf.sha256
     ls -la /work/out
-    echo "BUILT; waiting for /work/out/.collected"
-    until [ -f /work/out/.collected ]; do sleep 5; done
+    echo "BUILT; serving /work/out on :8000 until the install pod fetches /collected"
+    cd /work/out
+    python - <<'PY'
+    import http.server, functools, os
+    class H(http.server.SimpleHTTPRequestHandler):
+        def do_GET(self):
+            if self.path == "/collected":
+                self.send_response(200); self.end_headers(); self.wfile.write(b"bye\n")
+                os._exit(0)
+            return super().do_GET()
+    http.server.ThreadingHTTPServer(("0.0.0.0", 8000), functools.partial(H, directory="/work/out")).serve_forever()
+    PY
   install.sh: |
     #!/bin/sh
     set -eu
     D=/models/voices/$VOICE
+    SRC=http://minicpm-o-voice-build.default.svc.cluster.local:8000
     mkdir -p "$D"
-    echo "waiting for $D/prompt_cache.gguf.part + $D/expected.sha256 (piped in by kubectl exec)"
-    until [ -f "$D/expected.sha256" ]; do sleep 5; done
+    echo "waiting for $SRC/prompt_cache.gguf.sha256"
+    until wget -q -O "$D/expected.sha256" "$SRC/prompt_cache.gguf.sha256" 2>/dev/null; do sleep 10; done
+    wget -q -O "$D/prompt_cache.gguf.part" "$SRC/prompt_cache.gguf"
     got=$(sha256sum "$D/prompt_cache.gguf.part" | cut -d' ' -f1)
     want=$(cut -d' ' -f1 "$D/expected.sha256")
-    [ "$got" = "$want" ] || { echo "sha mismatch $got != $want"; rm -f "$D/expected.sha256"; exit 1; }
+    [ -n "$want" ] && [ "$got" = "$want" ] || { echo "sha mismatch $got != $want"; exit 1; }
     mv "$D/prompt_cache.gguf.part" "$D/prompt_cache.gguf"
     touch "$D/.installed"
+    wget -q -O - "$SRC/collected" || true
     ls -la "$D"
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: minicpm-o-voice-build
+  namespace: default
+spec:
+  selector: { app: minicpm-o-voice-build }
+  ports: [{ name: http, port: 8000, targetPort: 8000 }]
 ---
 apiVersion: batch/v1
 kind: Job
