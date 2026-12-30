@@ -42,7 +42,7 @@ data:
     done
     echo "engine up; omni_init (loads every sub-model)"
     curl -fsS --max-time 900 -H 'Content-Type: application/json' \
-      -d '{"media_type":2,"duplex_mode":true,"use_tts":true,"fc_mode":false,"output_dir":"/run/omni/output"}' \
+      -d '{"media_type":2,"duplex_mode":true,"use_tts":true,"fc_mode":true,"output_dir":"/run/omni/output"}' \
       http://127.0.0.1:19095/v1/stream/omni_init
     echo; echo "omni_init done"
     touch /run/omni/ready
@@ -67,7 +67,7 @@ spec:
       labels:
         app.kubernetes.io/name: minicpm-o
       annotations:
-        home-k8s/config-rev: "1"
+        home-k8s/config-rev: "2"
     spec:
       runtimeClassName: nvidia
       enableServiceLinks: false
@@ -116,7 +116,12 @@ spec:
             - { name: dshm, mountPath: /dev/shm }
         - name: worker
           image: ghcr.io/dbirks/minicpm-omni:o55-0f7114f@sha256:691ee42aad1be6ef7490341b54e95026e8d3b10c3c77ef6ce3c26c257cc1dbde
-          command: ["python3", "/app/bridge/worker.py", "--host", "127.0.0.1", "--port", "22465",
+          # #203: advertise native FC (omni_fc) in the worker's periodic gateway registration; the playground
+          # shows tool scenes only for workers that declare it. Upstream worker.py hard-codes CAPABILITIES
+          # without it, so this launcher appends it before main() (drop the append to advertise no-FC again).
+          command: ["python3", "-c",
+                    "import sys; sys.path.insert(0, '/app/bridge'); import worker; worker.CAPABILITIES.append('omni_fc'); worker.main(sys.argv[1:])",
+                    "--host", "127.0.0.1", "--port", "22465",
                     "--backend-server-url", "http://127.0.0.1:19095", "--gateway-url", "http://127.0.0.1:8067",
                     "--worker-id", "minicpm-o-0", "--gpu-group", "cuda"]
           resources:
