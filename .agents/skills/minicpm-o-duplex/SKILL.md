@@ -99,5 +99,12 @@ and `--header "Authorization: Bearer $LLMC_API_KEY"` (run under `bash -lic` so t
 - A 15 s clip gives a ~520 MB cache (default is 211 MB); the engine accepts it. Select with `MINICPMO_VOICE` in
   apps/minicpm-o.yaml (`default` = upstream voice); start-engine.sh builds a symlinked model dir in /run/omni/models.
   Check the engine log for `prompt voice template loaded from /run/omni/models/token2wav-gguf/prompt_cache.gguf`.
+- Two places take the voice: Token2Wav (`prompt_cache.gguf`, timbre) and the LLM's per-session reference-audio
+  prefill (its speech tokens follow it). The install Job also writes `voices/<name>/ref.wav` and start-engine.sh
+  exports `OMNI_O5_DEFAULT_REF_AUDIO` to it (log line `llm ref audio: ...`). Cartoon voices only half transfer
+  (90s Little My clip 400 Hz median F0, output ~254 Hz); natural adult voices transfer better.
+- Changing start-engine.sh (a ConfigMap) does NOT roll the pod: bump `home-k8s/config-rev` too.
+- Pick clips by transcript + pitch: segment with ffmpeg silencedetect, transcribe each piece (Collective
+  qwen3-asr-1-7b), and compare median F0 per chunk to catch other speakers (narrators, co-stars).
 - Gotchas: convert_o5_t2w.py must sit at `<x>/tools/omni/convert/` (it does `parents[3]`); piping 500 MB through two
   `kubectl exec` websockets broke mid-stream.
