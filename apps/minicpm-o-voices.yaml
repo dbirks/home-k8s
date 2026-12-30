@@ -26,7 +26,7 @@ data:
     set -euo pipefail
     HF=https://huggingface.co/openbmb/MiniCPM-o-5_5/resolve/b2edea784972888c43d42ce5c76d97ea5814d4b9/assets/token2wav_causal_vocoder
     OMNI=https://raw.githubusercontent.com/OpenBMB/llama.cpp-omni/0f7114f
-    mkdir -p /work/t2w /work/conv /work/out
+    mkdir -p /work/t2w /work/omni/tools/omni/convert /work/out
     export PATH=/uv:$PATH
     uv pip install --system --break-system-packages -q "minicpmo-utils[tts]==2.0.6" gguf
     python - <<'PY'
@@ -45,14 +45,14 @@ data:
             assert hashlib.sha256(open(p, "rb").read()).hexdigest() == h, f"sha mismatch {name}"
             print("sha ok", name, flush=True)
     for f in ["convert_o5_t2w.py", "convert_causal_hift.py"]:
-        urllib.request.urlretrieve(f"{os.environ['OMNI']}/tools/omni/convert/{f}", f"/work/conv/{f}")
+        urllib.request.urlretrieve(f"{os.environ['OMNI']}/tools/omni/convert/{f}", f"/work/omni/tools/omni/convert/{f}")
     PY
     echo "waiting for /work/ref.wav (kubectl cp)"
     until [ -f /work/ref.wav ]; do sleep 5; done
     sleep 3
     python - <<'PY'
     import sys
-    sys.path.insert(0, "/work/conv")
+    sys.path.insert(0, "/work/omni/tools/omni/convert")
     from convert_o5_t2w import write_prompt
     from stepaudio2.token2wav import Token2wav
     m = Token2wav("/work/t2w", float16=False, n_timesteps=5)
