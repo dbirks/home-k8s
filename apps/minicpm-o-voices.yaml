@@ -11,7 +11,7 @@
 #      minicpm-o-voice-build); the install pod downloads, checks the sha256, writes
 #      /models/voices/$VOICE/{prompt_cache.gguf,.installed} and GETs /collected so the build pod exits.
 #      (Piping 500 MB through two `kubectl exec` websockets broke mid-stream; don't.)
-# Built so far (on the PVC under /models/voices): little-my (2019 Moominvalley), little-my-90s, hayley.
+# Built so far (on the PVC under /models/voices): little-my (2019 Moominvalley), little-my-90s, hayley, hayley-long (37 s clip).
 # Only the latest pair stays here; finished Jobs are removed so their TTL does not make Flux rerun them.
 # Another voice: rename the Job pair to the new VOICE (Job templates are immutable; see the Job pitfall in
 # AGENTS.md). Fixing build.sh/install.sh is safe: edit the ConfigMap, then delete the Job so Flux recreates it.
@@ -108,14 +108,14 @@ spec:
 apiVersion: batch/v1
 kind: Job
 metadata:
-  name: minicpm-o-voice-build-hayley
+  name: minicpm-o-voice-build-hayley-long
   namespace: default
 spec:
   backoffLimit: 0
   ttlSecondsAfterFinished: 86400
   template:
     metadata:
-      labels: { app: minicpm-o-voice-build, voice: hayley }
+      labels: { app: minicpm-o-voice-build, voice: hayley-long }
     spec:
       restartPolicy: Never
       enableServiceLinks: false
@@ -153,14 +153,14 @@ spec:
 apiVersion: batch/v1
 kind: Job
 metadata:
-  name: minicpm-o-voice-install-hayley
+  name: minicpm-o-voice-install-hayley-long
   namespace: default
 spec:
   backoffLimit: 0
   ttlSecondsAfterFinished: 86400
   template:
     metadata:
-      labels: { app: minicpm-o-voice-install, voice: hayley }
+      labels: { app: minicpm-o-voice-install, voice: hayley-long }
     spec:
       restartPolicy: Never
       enableServiceLinks: false
@@ -170,7 +170,7 @@ spec:
           image: busybox:1.37
           command: ["/bin/sh", "/scripts/install.sh"]
           env:
-            - { name: VOICE, value: hayley }
+            - { name: VOICE, value: hayley-long }
           resources:
             requests: { cpu: 10m, memory: 16Mi }
             limits: { memory: 64Mi }
