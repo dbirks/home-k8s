@@ -41,6 +41,8 @@ spec:
       enableServiceLinks: false
       # CPU only; keep it off the RAM-tight GPU node.
       nodeSelector: { kubernetes.io/hostname: dave-droid }
+      tolerations:
+        - { key: dedicated, operator: Equal, value: pascal, effect: NoSchedule }
       securityContext:
         runAsNonRoot: true
         runAsUser: 1000
