@@ -38,6 +38,7 @@ data:
   minicpm_o5_5_sglang.yaml: |
     config_cls: MiniCPMODuplexPipelineConfig
     model_path: /models
+    reference_audio: /legacy-models/voices/hayley/ref.wav
     max_sessions: 4
     batch_sessions: true
     mps: "off"
@@ -164,6 +165,7 @@ spec:
             limits: { cpu: "12", memory: 24Gi }
           volumeMounts:
             - { name: models, mountPath: /models, readOnly: true }
+            - { name: legacy-models, mountPath: /legacy-models, readOnly: true }
             - { name: config, mountPath: /config, readOnly: true }
             - { name: tmp, mountPath: /tmp }
             - { name: dshm, mountPath: /dev/shm }
@@ -185,7 +187,7 @@ spec:
             - --duplex-protocol
             - fc
           env:
-            - { name: BRIDGE_DEFAULT_REF_AUDIO, value: "/models/assets/HT_ref_audio.wav" }
+            - { name: BRIDGE_DEFAULT_REF_AUDIO, value: "/legacy-models/voices/hayley/ref.wav" }
           ports:
             - containerPort: 8066
           readinessProbe:
@@ -197,9 +199,12 @@ spec:
             limits: { cpu: "2", memory: 1Gi }
           volumeMounts:
             - { name: models, mountPath: /models, readOnly: true }
+            - { name: legacy-models, mountPath: /legacy-models, readOnly: true }
       volumes:
         - name: models
           persistentVolumeClaim: { claimName: minicpm-o-gptq-models-hdd, readOnly: true }
+        - name: legacy-models
+          persistentVolumeClaim: { claimName: minicpm-o-models, readOnly: true }
         - name: config
           configMap: { name: minicpm-o-sglang-config }
         - name: tmp
