@@ -152,7 +152,11 @@ spec:
             httpGet: { path: /health, port: 8000 }
             periodSeconds: 10
             timeoutSeconds: 5
-            failureThreshold: 90          # 15 min: HDD cold load + CUDA graph capture
+            failureThreshold: 240          # 40 min: HDD cold load + first-run FlashInfer SM120 JIT + CUDA graph capture
+          securityContext:
+            # PyTorch direct CUDA IPC between stage worker processes uses pidfd_getfd (requires CAP_SYS_PTRACE).
+            capabilities:
+              add: ["SYS_PTRACE"]
           readinessProbe:
             httpGet: { path: /health, port: 8000 }
             periodSeconds: 10
