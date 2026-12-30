@@ -1,0 +1,98 @@
+# MiniCPM-o 5.5 React playground (#203) — the official MiniCPM-o-Demo o5.5 app (pinned d793664, same pin as
+# the bridge in apps/minicpm-o.yaml) against our existing llama.cpp-omni deployment. Private evaluation UI only:
+# no GPU, no model, no extra engine replica. Tailnet-only at https://minicpm-o.beluga-wyvern.ts.net (trusted
+# TLS from the Tailscale ingress, so the browser allows mic + camera and the page talks wss same-origin).
+#
+# One pod, two processes (build/minicpm-o-ui/entrypoint.sh):
+#   gallery : python -m gallery.server on 127.0.0.1:10032 (FC scene presets + tool routes)
+#   ui      : vite preview on :9529 — static UI + same-origin proxy /v1/ and /e/ (ws) -> minicpm-o:8066,
+#             /api/demos + /demos -> gallery, plus upstream's app-side routes.
+# The engine serves ONE realtime session: an open playground tab holds it (Collective callers get "busy").
+#
+# Retention (#98): client/proxy traces, session storage and rendered-audio dirs stay unset (all off by default
+# upstream). Search scenes need SERP/Tavily keys and the subagent scene needs E2B/Claude keys; none are given,
+# so those scenes fail closed. Image: build via .github/workflows/build-minicpm-o-ui.yaml, then pin the digest.
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: minicpm-o-ui
+  namespace: default
+spec:
+  selector: { app: minicpm-o-ui }
+  ports:
+    - name: http
+      port: 9529
+      targetPort: 9529
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: minicpm-o-ui
+  namespace: default
+spec:
+  replicas: 1
+  selector:
+    matchLabels: { app: minicpm-o-ui }
+  template:
+    metadata:
+      labels: { app: minicpm-o-ui }
+    spec:
+      enableServiceLinks: false
+      # CPU only; keep it off the RAM-tight GPU node.
+      nodeSelector: { kubernetes.io/hostname: dave-droid }
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1000
+        runAsGroup: 1000
+        seccompProfile: { type: RuntimeDefault }
+      containers:
+        - name: ui
+          image: ghcr.io/dbirks/minicpm-o-ui:o55-d793664@sha256:b1c9ebbab6979e0810b14074573e7d5a9d7044cc0730e9dd6c457d84acbed541
+          env:
+            - name: PLAYGROUND_API_TARGET
+              value: http://minicpm-o.default.svc.cluster.local:8066
+            # vite preview rejects unknown Host headers; allow the tailnet name and in-cluster names.
+            - name: __VITE_ADDITIONAL_SERVER_ALLOWED_HOSTS
+              value: minicpm-o.beluga-wyvern.ts.net,minicpm-o-ui,minicpm-o-ui.default.svc.cluster.local
+          ports:
+            - containerPort: 9529
+          readinessProbe:
+            tcpSocket: { port: 9529 }
+            periodSeconds: 5
+          livenessProbe:
+            tcpSocket: { port: 9529 }
+            initialDelaySeconds: 30
+            periodSeconds: 20
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities: { drop: [ALL] }
+          resources:
+            requests: { cpu: 100m, memory: 256Mi }
+            limits: { memory: 1Gi }
+          volumeMounts:
+            - { name: tmp, mountPath: /tmp }
+      volumes:
+        - name: tmp
+          emptyDir: { medium: Memory, sizeLimit: 128Mi }
+---
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: minicpm-o-ts
+  namespace: default
+spec:
+  ingressClassName: tailscale
+  tls:
+    - hosts: [minicpm-o]
+  rules:
+    - host: minicpm-o
+      http:
+        paths:
+          - path: /
+            pathType: Prefix
+            backend:
+              service:
+                name: minicpm-o-ui
+                port:
+                  number: 9529
