@@ -19,6 +19,7 @@ import contextlib
 import json
 import logging
 import os
+import re
 import time
 import uuid
 from pathlib import Path
@@ -38,8 +39,10 @@ MAX_SESSIONS = int(os.environ.get("BRIDGE_MAX_SESSIONS", "4"))
 UPSTREAM_HTTP = os.environ.get("BRIDGE_UPSTREAM_HTTP", "http://127.0.0.1:8000").rstrip("/")
 UPSTREAM_WS = os.environ.get("BRIDGE_UPSTREAM_WS", "ws://127.0.0.1:8000/v1/realtime")
 DEFAULT_REF_AUDIO_PATH = os.environ.get("BRIDGE_DEFAULT_REF_AUDIO", "").strip()
+VOICES_DIR = os.environ.get("BRIDGE_VOICES_DIR", "").strip()
 DUPLEX_PROTOCOL = os.environ.get("BRIDGE_DUPLEX_PROTOCOL", "fc").strip()
 MAX_REF_AUDIO_BYTES = 10 * 1024 * 1024  # 10 MiB hard cap per session
+VOICE_NAME_RE = re.compile(r"^[a-zA-Z0-9_-]{1,64}$")
 PCM16_CHUNK_BYTES = 1280  # 40 ms @ 16 kHz mono int16 (matches sglang-omni cookbook)
 FC_UPSTREAM_TYPES = (
     "tool_result",
@@ -61,6 +64,49 @@ def _load_default_ref_b64() -> str | None:
         logger.warning("DEFAULT_REF_AUDIO_PATH exceeds %d bytes, ignoring", MAX_REF_AUDIO_BYTES)
         return None
     return base64.b64encode(data).decode("ascii")
+
+
+def _discover_voices(voices_dir: str) -> dict[str, Path]:
+    out: dict[str, Path] = {}
+    if not voices_dir:
+        return out
+    root = Path(voices_dir)
+    if not root.is_dir():
+        return out
+    for child in sorted(root.iterdir()):
+        if not child.is_dir() or not VOICE_NAME_RE.match(child.name):
+            continue
+        wav = child / "ref.wav"
+        if wav.is_file() and wav.stat().st_size <= MAX_REF_AUDIO_BYTES:
+            out[child.name] = wav
+    return out
+
+
+class VoiceLibrary:
+    """In-memory cache of installed named voice WAVs (<voices_dir>/<name>/ref.wav)."""
+
+    def __init__(self, voices_dir: str = "") -> None:
+        self.voices_dir = voices_dir
+        self._cache: dict[str, str] = {}
+
+    def names(self) -> list[str]:
+        return ["default", *_discover_voices(self.voices_dir).keys()]
+
+    def get_b64(self, name: str) -> str | None:
+        name = name.strip()
+        if not name or name == "default":
+            return None
+        if not VOICE_NAME_RE.match(name):
+            raise ValueError(f"invalid voice name: {name!r}")
+        if name in self._cache:
+            return self._cache[name]
+        available = _discover_voices(self.voices_dir)
+        wav = available.get(name)
+        if wav is None:
+            raise ValueError(f"unknown voice {name!r}; available: {['default', *available.keys()]}")
+        b64 = base64.b64encode(wav.read_bytes()).decode("ascii")
+        self._cache[name] = b64
+        return b64
 
 
 def _f32_to_pcm16_bytes(b64_f32: str) -> bytes:
@@ -146,6 +192,8 @@ def _build_session_update(
     payload: dict[str, Any],
     default_ref_b64: str | None,
     duplex_protocol: str,
+    voice_lib: VoiceLibrary | None = None,
+    query_voice: str = "",
 ) -> dict[str, Any]:
     instructions = str(
         payload.get("system_prompt")
@@ -153,10 +201,22 @@ def _build_session_update(
         or "You are a helpful voice assistant. Answer briefly in English."
     )
     tools = _extract_tools(payload)
+    requested_voice = str(payload.get("voice") or query_voice or "").strip()
+    named_ref_b64: str | None = None
+    if requested_voice and requested_voice != "default":
+        if voice_lib is None:
+            raise ValueError(f"named voice {requested_voice!r} requested, but no voices dir configured")
+        named_ref_b64 = voice_lib.get_b64(requested_voice)
+
     ref_raw = (
         payload.get("ref_audio")
         or payload.get("ref_audio_base64")
-        or ({"data": default_ref_b64, "media_type": "audio/wav"} if default_ref_b64 else None)
+        or ({"data": named_ref_b64, "media_type": "audio/wav"} if named_ref_b64 else None)
+        or (
+            {"data": default_ref_b64, "media_type": "audio/wav"}
+            if (default_ref_b64 and requested_voice != "default")
+            else None
+        )
     )
     tts_ref_raw = (
         payload.get("tts_ref_audio")
@@ -262,13 +322,19 @@ def create_app(
     max_sessions: int = MAX_SESSIONS,
     model_id: str = MODEL_ID,
     default_ref_b64: str | None = None,
+    voices_dir: str = VOICES_DIR,
     duplex_protocol: str = DUPLEX_PROTOCOL,
 ) -> FastAPI:
     app = FastAPI(title="minicpm-o-sglang-bridge")
     pool = SessionSlotPool(max_sessions)
+    voice_lib = VoiceLibrary(voices_dir)
     caps = ["chat", "streaming", "half_duplex_audio", "audio_duplex", "omni_duplex"]
     if duplex_protocol == "fc":
         caps.append("omni_fc")
+
+    @app.get("/v1/voices")
+    async def list_voices() -> dict[str, Any]:
+        return {"object": "list", "data": [{"id": n, "object": "voice"} for n in voice_lib.names()]}
 
     @app.get("/health")
     async def health() -> dict[str, Any]:
@@ -403,7 +469,10 @@ def create_app(
                     return
 
             try:
-                update_ev = _build_session_update(init_payload, default_ref_b64, duplex_protocol)
+                query_voice = str(websocket.query_params.get("voice") or "")
+                update_ev = _build_session_update(
+                    init_payload, default_ref_b64, duplex_protocol, voice_lib=voice_lib, query_voice=query_voice
+                )
             except ValueError as exc:
                 await send_client(_error_payload("invalid_request", str(exc), "client_error"))
                 await websocket.close(code=1008)

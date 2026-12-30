@@ -38,7 +38,9 @@ data:
   minicpm_o5_5_sglang.yaml: |
     config_cls: MiniCPMODuplexPipelineConfig
     model_path: /models
-    reference_audio: /legacy-models/voices/hayley/ref.wav
+    # Default voice stays the checkpoint's bundled assets/HT_ref_audio.wav (keeps speech chunk CUDA graphs fast).
+    # Clients can request installed voices per session via the bridge ("voice": "hayley" | "little-my-90s",
+    # or ?voice=<name>, or raw base64 ref_audio) or directly via SGLang-Omni session.sglang.reference_audio.
     max_sessions: 4
     batch_sessions: true
     mps: "off"
@@ -187,7 +189,7 @@ spec:
             - --duplex-protocol
             - fc
           env:
-            - { name: BRIDGE_DEFAULT_REF_AUDIO, value: "/legacy-models/voices/hayley/ref.wav" }
+            - { name: BRIDGE_VOICES_DIR, value: "/legacy-models/voices" }
           ports:
             - containerPort: 8066
           readinessProbe:
