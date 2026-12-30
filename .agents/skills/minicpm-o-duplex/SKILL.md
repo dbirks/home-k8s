@@ -94,7 +94,7 @@ and `--header "Authorization: Bearer $LLMC_API_KEY"` (run under `bash -lic` so t
   upstream's PyTorch server (BF16, ~70 GB) or an engine patch that loads several caches and picks one per session.
 - Build a voice: `apps/minicpm-o-voices.yaml` (GPU Job on the 5090 + install Job on talos-210-73x). Feed the clip
   with `kubectl exec -i <build-pod> -c build -- sh -c 'cat > /work/ref.wav.part && mv /work/ref.wav.part /work/ref.wav' < clip.wav`
-  (mono 48 kHz PCM16, 10-15 s clean single-speaker speech). Clips stay OUT of git (public repo, copyrighted audio).
+  (mono 48 kHz PCM16, clean single-speaker speech, HARD MAX ~20 s: the DiT att cache is 1000 frames at 50/s, a 39.6 s clip dies with "expanded size of the tensor (1000) must match ... (1980)"; 19.5 s worked, 680 MB cache). Clips stay OUT of git (public repo, copyrighted audio).
   The install pod fetches the cache over the `minicpm-o-voice-build` Service and writes `/models/voices/<name>/`.
 - A 15 s clip gives a ~520 MB cache (default is 211 MB); the engine accepts it. Select with `MINICPMO_VOICE` in
   apps/minicpm-o.yaml (`default` = upstream voice); start-engine.sh builds a symlinked model dir in /run/omni/models.
