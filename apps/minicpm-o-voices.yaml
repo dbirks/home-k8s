@@ -1,0 +1,159 @@
+# MiniCPM-o 5.5 custom voices (#203 follow-up). MiniCPM-o's output timbre is NOT per session: llama.cpp-omni's
+# Token2Wav speaks with the deployment prompt cache `token2wav-gguf/prompt_cache.gguf` (5-step DiT). A new voice =
+# a new prompt cache built from a ~10-15 s clean mono reference clip with upstream's reference code
+# (minicpmo-utils stepaudio2.Token2wav.set_stream_cache + llama.cpp-omni tools/omni/convert/convert_o5_t2w.py
+# write_prompt, --steps 5). apps/minicpm-o.yaml picks one with MINICPMO_VOICE.
+#
+# The reference code hard-codes CUDA, so the build runs on the laptop RTX 5090 (no HAMi claim, ~3 GB beside Valen
+# + Caesura) and the result is piped onto the models PVC on talos-210-73x by the install pod:
+#   1. kubectl cp <clip.wav> <build-pod>:/work/ref.wav          (clips are NOT committed: public repo)
+#   2. build pod writes /work/out/prompt_cache.gguf + .sha256, then waits
+#   3. kubectl exec <build-pod> -- cat /work/out/prompt_cache.gguf \
+#        | kubectl exec -i <install-pod> -- sh -c 'cat > /models/voices/$VOICE/prompt_cache.gguf.part'
+#      install pod checks the sha256, renames, and both pods exit once /models/voices/$VOICE/.installed exists
+#      (touch /work/out/.collected in the build pod).
+# Another voice: add a pair of Jobs with new names and VOICE (Job templates are immutable; see the Job pitfall in
+# AGENTS.md). Fixing build.sh/install.sh is safe: edit the ConfigMap, then delete the Job so Flux recreates it.
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: minicpm-o-voice-build
+  namespace: default
+data:
+  build.sh: |
+    #!/bin/bash
+    set -euo pipefail
+    HF=https://huggingface.co/openbmb/MiniCPM-o-5_5/resolve/b2edea784972888c43d42ce5c76d97ea5814d4b9/assets/token2wav_causal_vocoder
+    OMNI=https://raw.githubusercontent.com/OpenBMB/llama.cpp-omni/0f7114f
+    mkdir -p /work/t2w /work/conv /work/out
+    export PATH=/uv:$PATH
+    uv pip install --system --break-system-packages -q "minicpmo-utils[tts]==2.0.6" gguf
+    python - <<'PY'
+    import os, urllib.request, hashlib
+    hf = os.environ["HF"]
+    for f in ["flow.pt", "flow.yaml", "config.yaml", "hift.pt", "hift_original.pt", "campplus.onnx",
+              "speech_tokenizer_v2_25hz.onnx", "SHA256SUMS"]:
+        p = f"/work/t2w/{f}"
+        if not os.path.exists(p):
+            urllib.request.urlretrieve(f"{hf}/{f}", p + ".part"); os.rename(p + ".part", p)
+        print("got", f, os.path.getsize(p), flush=True)
+    for line in open("/work/t2w/SHA256SUMS"):
+        h, name = line.split()[:2]; name = name.lstrip("*")
+        p = f"/work/t2w/{name}"
+        if os.path.exists(p):
+            assert hashlib.sha256(open(p, "rb").read()).hexdigest() == h, f"sha mismatch {name}"
+            print("sha ok", name, flush=True)
+    for f in ["convert_o5_t2w.py", "convert_causal_hift.py"]:
+        urllib.request.urlretrieve(f"{os.environ['OMNI']}/tools/omni/convert/{f}", f"/work/conv/{f}")
+    PY
+    echo "waiting for /work/ref.wav (kubectl cp)"
+    until [ -f /work/ref.wav ]; do sleep 5; done
+    sleep 3
+    python - <<'PY'
+    import sys
+    sys.path.insert(0, "/work/conv")
+    from convert_o5_t2w import write_prompt
+    from stepaudio2.token2wav import Token2wav
+    m = Token2wav("/work/t2w", float16=False, n_timesteps=5)
+    cache, _ = m.set_stream_cache("/work/ref.wav")
+    _, _, spk, _, _ = m.cache["/work/ref.wav"]
+    for k, v in cache.items():
+        print("cache", k, tuple(v.shape), flush=True)
+    write_prompt("/work/out/prompt_cache.gguf", cache, spk, steps=5)
+    PY
+    sha256sum /work/out/prompt_cache.gguf | tee /work/out/prompt_cache.gguf.sha256
+    ls -la /work/out
+    echo "BUILT; waiting for /work/out/.collected"
+    until [ -f /work/out/.collected ]; do sleep 5; done
+  install.sh: |
+    #!/bin/sh
+    set -eu
+    D=/models/voices/$VOICE
+    mkdir -p "$D"
+    echo "waiting for $D/prompt_cache.gguf.part + $D/expected.sha256 (piped in by kubectl exec)"
+    until [ -f "$D/expected.sha256" ]; do sleep 5; done
+    got=$(sha256sum "$D/prompt_cache.gguf.part" | cut -d' ' -f1)
+    want=$(cut -d' ' -f1 "$D/expected.sha256")
+    [ "$got" = "$want" ] || { echo "sha mismatch $got != $want"; rm -f "$D/expected.sha256"; exit 1; }
+    mv "$D/prompt_cache.gguf.part" "$D/prompt_cache.gguf"
+    touch "$D/.installed"
+    ls -la "$D"
+---
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: minicpm-o-voice-build-little-my
+  namespace: default
+spec:
+  backoffLimit: 0
+  ttlSecondsAfterFinished: 86400
+  template:
+    metadata:
+      labels: { app: minicpm-o-voice-build, voice: little-my }
+    spec:
+      restartPolicy: Never
+      enableServiceLinks: false
+      runtimeClassName: nvidia
+      nodeSelector: { kubernetes.io/hostname: talos-8me-tcy, home-k8s/egpu: rtx5090 }
+      initContainers:
+        - name: uv
+          image: ghcr.io/astral-sh/uv:debian-slim
+          command: ["cp", "/usr/local/bin/uv", "/uvbin/uv"]
+          volumeMounts: [{ name: uv, mountPath: /uvbin }]
+      containers:
+        - name: build
+          image: pytorch/pytorch:2.7.1-cuda12.8-cudnn9-runtime
+          command: ["/bin/bash", "/scripts/build.sh"]
+          env:
+            - { name: NVIDIA_VISIBLE_DEVICES, value: all }
+            - { name: CUDA_DISABLE_CONTROL, value: "true" }
+            - { name: HF, value: "https://huggingface.co/openbmb/MiniCPM-o-5_5/resolve/b2edea784972888c43d42ce5c76d97ea5814d4b9/assets/token2wav_causal_vocoder" }
+            - { name: OMNI, value: "https://raw.githubusercontent.com/OpenBMB/llama.cpp-omni/0f7114f" }
+          resources:
+            requests: { cpu: 500m, memory: 4Gi }
+            limits: { memory: 12Gi }
+          volumeMounts:
+            - { name: scripts, mountPath: /scripts }
+            - { name: work, mountPath: /work }
+            - { name: uv, mountPath: /uv }
+      volumes:
+        - name: scripts
+          configMap: { name: minicpm-o-voice-build }
+        - name: work
+          emptyDir: { sizeLimit: 8Gi }
+        - name: uv
+          emptyDir: {}
+---
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: minicpm-o-voice-install-little-my
+  namespace: default
+spec:
+  backoffLimit: 0
+  ttlSecondsAfterFinished: 86400
+  template:
+    metadata:
+      labels: { app: minicpm-o-voice-install, voice: little-my }
+    spec:
+      restartPolicy: Never
+      enableServiceLinks: false
+      nodeSelector: { kubernetes.io/hostname: talos-210-73x }
+      containers:
+        - name: install
+          image: busybox:1.37
+          command: ["/bin/sh", "/scripts/install.sh"]
+          env:
+            - { name: VOICE, value: little-my }
+          resources:
+            requests: { cpu: 10m, memory: 16Mi }
+            limits: { memory: 64Mi }
+          volumeMounts:
+            - { name: scripts, mountPath: /scripts }
+            - { name: models, mountPath: /models }
+      volumes:
+        - name: scripts
+          configMap: { name: minicpm-o-voice-build }
+        - name: models
+          persistentVolumeClaim: { claimName: minicpm-o-models }
