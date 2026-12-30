@@ -83,7 +83,7 @@ spec:
       labels:
         app.kubernetes.io/name: minicpm-o
       annotations:
-        home-k8s/config-rev: "5"
+        home-k8s/config-rev: "6"
     spec:
       runtimeClassName: nvidia
       enableServiceLinks: false
@@ -113,7 +113,7 @@ spec:
             - { name: OMNI_O5_AUDIO_GRACE_MS, value: "120" }
             - { name: OMNI_O5_REQUIRE_PROMPT_CACHE, value: "1" }
             # default = upstream voice; otherwise a name under /models/voices (apps/minicpm-o-voices.yaml)
-            - { name: MINICPMO_VOICE, value: hayley }
+            - { name: MINICPMO_VOICE, value: hayley-long }
           startupProbe:
             exec: { command: ["test", "-f", "/run/omni/ready"] }
             periodSeconds: 10

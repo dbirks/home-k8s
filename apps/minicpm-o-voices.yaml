@@ -11,7 +11,9 @@
 #      minicpm-o-voice-build); the install pod downloads, checks the sha256, writes
 #      /models/voices/$VOICE/{prompt_cache.gguf,.installed} and GETs /collected so the build pod exits.
 #      (Piping 500 MB through two `kubectl exec` websockets broke mid-stream; don't.)
-# Built so far (on the PVC under /models/voices): little-my (2019 Moominvalley), little-my-90s, hayley, hayley-long (37 s clip).
+# Built so far (on the PVC under /models/voices): little-my (2019 Moominvalley), little-my-90s, hayley, hayley-long (19.5 s clip).
+# Clip limit: about 20 s. The DiT attention cache is fixed at 1000 frames (50 per second); a 39.6 s clip failed with
+# "expanded size of the tensor (1000) must match ... (1980)".
 # Only the latest pair stays here; finished Jobs are removed so their TTL does not make Flux rerun them.
 # Another voice: rename the Job pair to the new VOICE (Job templates are immutable; see the Job pitfall in
 # AGENTS.md). Fixing build.sh/install.sh is safe: edit the ConfigMap, then delete the Job so Flux recreates it.
