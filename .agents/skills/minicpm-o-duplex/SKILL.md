@@ -86,3 +86,18 @@ and `--header "Authorization: Bearer $LLMC_API_KEY"` (run under `bash -lic` so t
 - Search scenes (SERP/Tavily keys) and the subagent scene (E2B/Claude keys) have no credentials and fail closed.
 - Retention: client/proxy traces, session storage and rendered-audio dirs are unset (upstream defaults off).
 - Still one realtime slot: an open playground tab blocks Collective callers.
+
+## Custom voices (deployment-wide)
+
+- llama.cpp-omni's output timbre comes from `token2wav-gguf/prompt_cache.gguf`, loaded once at startup. Session
+  `ref_audio*` only reaches the LLM prompt (and cpp/worker.py strips voice keys anyway). Per-session cloning needs
+  upstream's PyTorch server (BF16, ~70 GB) or an engine patch that loads several caches and picks one per session.
+- Build a voice: `apps/minicpm-o-voices.yaml` (GPU Job on the 5090 + install Job on talos-210-73x). Feed the clip
+  with `kubectl exec -i <build-pod> -c build -- sh -c 'cat > /work/ref.wav.part && mv /work/ref.wav.part /work/ref.wav' < clip.wav`
+  (mono 48 kHz PCM16, 10-15 s clean single-speaker speech). Clips stay OUT of git (public repo, copyrighted audio).
+  The install pod fetches the cache over the `minicpm-o-voice-build` Service and writes `/models/voices/<name>/`.
+- A 15 s clip gives a ~520 MB cache (default is 211 MB); the engine accepts it. Select with `MINICPMO_VOICE` in
+  apps/minicpm-o.yaml (`default` = upstream voice); start-engine.sh builds a symlinked model dir in /run/omni/models.
+  Check the engine log for `prompt voice template loaded from /run/omni/models/token2wav-gguf/prompt_cache.gguf`.
+- Gotchas: convert_o5_t2w.py must sit at `<x>/tools/omni/convert/` (it does `parents[3]`); piping 500 MB through two
+  `kubectl exec` websockets broke mid-stream.
