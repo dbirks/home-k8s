@@ -1,0 +1,200 @@
+# MiniCPM-o 5.5 GPTQ (W4A16, compressed-tensors, actorder:static) on talos-210-73x HDD (local-path-hdd, ~958 GB free).
+# Why HDD first: NVMe (/var) only had ~105 GB free (89.4% used) with llama.cpp-omni's GGUF bundle still live, so
+# staging 25.45 GB on NVMe risked kubelet DiskPressure eviction. Once SGLang-Omni is cut over and the GGUF bundle
+# is retired, we can move this checkpoint to NVMe for faster cold load.
+# Source: openbmb/MiniCPM-o-5_5-GPTQ @ 464196aaa4baf49d33b5dd538f2595522d0123b6
+# Skips unused non-causal assets/token2wav/, demo media (assets/audio_cases/, *.mp4, *.png, *.mp3, extra wavs),
+# keeping assets/HT_ref_audio.wav, assets/system_ref_audio*.wav, assets/token2wav_causal_vocoder/, all safetensors,
+# configs, tokenizer, and custom Python files (25.45 GB / 23.70 GiB total, sha256-checked on every LFS file).
+# Own file so parking the engine never prunes the PVC.
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: minicpm-o-gptq-models-hdd
+  namespace: default
+spec:
+  accessModes: ["ReadWriteOnce"]
+  storageClassName: local-path-hdd
+  resources:
+    requests:
+      storage: 32Gi
+---
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: minicpm-o-gptq-download
+  namespace: default
+spec:
+  ttlSecondsAfterFinished: 604800
+  backoffLimit: 10
+  template:
+    spec:
+      restartPolicy: OnFailure
+      enableServiceLinks: false
+      automountServiceAccountToken: false
+      nodeSelector: { kubernetes.io/hostname: talos-210-73x }
+      containers:
+        - name: download
+          image: python:3.12-slim
+          command: ["/bin/bash", "-c"]
+          args:
+            - |
+              set -euo pipefail
+              cd /models
+              if [ -f .verified-464196aa ]; then echo "already verified"; du -sh .; ls -la; exit 0; fi
+              python3 -u - <<'PY'
+              import hashlib, json, os, threading, time, urllib.request
+              REPO = "openbmb/MiniCPM-o-5_5-GPTQ"
+              REV = "464196aaa4baf49d33b5dd538f2595522d0123b6"
+              KEEP_ASSET_WAVS = {
+                  "assets/HT_ref_audio.wav",
+                  "assets/system_ref_audio.wav",
+                  "assets/system_ref_audio_2.wav",
+              }
+              # Fetch exact manifest from pinned commit so no config/tokenizer/.py file is ever missed.
+              api_url = f"https://huggingface.co/api/models/{REPO}/revision/{REV}?blobs=true"
+              meta = json.loads(urllib.request.urlopen(api_url, timeout=30).read())
+              files = []
+              for s in sorted(meta["siblings"], key=lambda x: x["rfilename"]):
+                  fn = s["rfilename"]
+                  if fn in {".gitattributes", ".gitignore", "README.md", "README_zh.md"}:
+                      continue
+                  if fn.startswith(("assets/token2wav/", "assets/audio_cases/")):
+                      continue
+                  if fn.endswith((".mp4", ".png", ".mp3")):
+                      continue
+                  if fn.startswith("assets/") and fn.endswith(".wav") and fn not in KEEP_ASSET_WAVS:
+                      continue
+                  sz = int(s.get("size") or 0)
+                  sha = (s.get("lfs") or {}).get("sha256", "")
+                  files.append((fn, sz, sha))
+              # Hard sanity pin on the 5 model shards (fail fast if upstream ever rewrote history).
+              EXPECTED_SHARDS = {
+                  "model-00001-of-00005.safetensors": "3d297279a43698f9644c5b8dca1962a27003d31a0908cb4d06abe83d9902c667",
+                  "model-00002-of-00005.safetensors": "d39c29570ddf37f7afd515513f0d503e9b68519d3018ab7498b2fa43fa817c11",
+                  "model-00003-of-00005.safetensors": "c16442ac43cf813c5149cfe9e54ad46f9b30e056bfa316759f51207695bcb1a0",
+                  "model-00004-of-00005.safetensors": "ba7200a4935cab7935c94835b0a7be77308cea6f6e94f456ff0e3abc0210f8f8",
+                  "model-00005-of-00005.safetensors": "469e7afc7cf1771b0f9f421c9ba2627e1e3588cd7908f7a57f63a7a26e2ad87a",
+              }
+              by_name = {f: sha for f, _, sha in files}
+              for k, v in EXPECTED_SHARDS.items():
+                  assert by_name.get(k) == v, f"unexpected sha for {k}: {by_name.get(k)}"
+              tot = sum(sz for _, sz, _ in files)
+              print(f"Downloading {len(files)} files, {tot/1e9:.2f} GB total from {REPO}@{REV[:8]}", flush=True)
+
+              def sha256(p):
+                  h = hashlib.sha256()
+                  with open(p, "rb") as f:
+                      for b in iter(lambda: f.read(8 << 20), b""):
+                          h.update(b)
+                  return h.hexdigest()
+
+              def fetch(F, SIZE):
+                  URL = f"https://huggingface.co/{REPO}/resolve/{REV}/{F}"
+                  parent = os.path.dirname(F)
+                  if parent:
+                      os.makedirs(parent, exist_ok=True)
+                  if SIZE <= (64 << 20):
+                      part = F + ".part"
+                      for attempt in range(8):
+                          try:
+                              req = urllib.request.Request(URL)
+                              with urllib.request.urlopen(req, timeout=60) as r, open(part, "wb") as out:
+                                  while True:
+                                      buf = r.read(1 << 20)
+                                      if not buf:
+                                          break
+                                      out.write(buf)
+                              if SIZE and os.path.getsize(part) != SIZE:
+                                  raise RuntimeError(f"size {os.path.getsize(part)} != {SIZE}")
+                              return
+                          except Exception as e:
+                              print(F, "retry", attempt + 1, repr(e), flush=True)
+                              time.sleep(5)
+                      raise SystemExit(f"failed to download {F}")
+                  N = 8
+                  part, prog = F + ".part", F + ".prog.json"
+                  if not os.path.exists(part):
+                      open(part, "wb").close()
+                  if os.path.exists(prog):
+                      chunks = json.load(open(prog))
+                  else:
+                      b = [SIZE * i // N >> 20 << 20 for i in range(N)] + [SIZE]
+                      chunks = [[b[i], b[i], b[i + 1]] for i in range(N)]
+                  if os.path.getsize(part) < SIZE:
+                      os.truncate(part, SIZE)
+                  fd = os.open(part, os.O_WRONLY)
+                  lock = threading.Lock()
+                  def save():
+                      os.fsync(fd)
+                      with open(prog + ".tmp", "w") as f:
+                          json.dump(chunks, f)
+                      os.replace(prog + ".tmp", prog)
+                  def worker(c):
+                      while c[1] < c[2]:
+                          try:
+                              req = urllib.request.Request(URL, headers={"Range": f"bytes={c[1]}-{c[2] - 1}"})
+                              with urllib.request.urlopen(req, timeout=60) as r:
+                                  if r.status != 206:
+                                      raise RuntimeError(f"HTTP {r.status}, wanted 206")
+                                  since = 0
+                                  while c[1] < c[2]:
+                                      buf = r.read(1 << 20)
+                                      if not buf:
+                                          break
+                                      os.pwrite(fd, buf, c[1])
+                                      with lock:
+                                          c[1] += len(buf)
+                                      since += len(buf)
+                                      if since >= 256 << 20:
+                                          with lock:
+                                              save()
+                                          since = 0
+                          except Exception as e:
+                              print(F, "chunk", c[0], "retry after", repr(e), flush=True)
+                              time.sleep(5)
+                  ts = [threading.Thread(target=worker, args=(c,)) for c in chunks]
+                  for t in ts:
+                      t.start()
+                  t0, d0 = time.time(), sum(c[1] - c[0] for c in chunks)
+                  while any(t.is_alive() for t in ts):
+                      time.sleep(15)
+                      d = sum(c[1] - c[0] for c in chunks)
+                      dt = max(time.time() - t0, 1e-3)
+                      print(f"{F}: {d / 1e9:.2f}/{SIZE / 1e9:.2f} GB  {(d - d0) / dt / 1e6:.1f} MB/s", flush=True)
+                  with lock:
+                      save()
+                  os.close(fd)
+                  assert all(c[1] == c[2] for c in chunks), chunks
+
+              # Small files first so metadata/vocoder assets are ready fast, big shards last.
+              for F, SIZE, SHA in sorted(files, key=lambda x: x[1]):
+                  if os.path.exists(F) and (SIZE == 0 or os.path.getsize(F) == SIZE):
+                      print("have", F, flush=True)
+                      continue
+                  fetch(F, SIZE)
+                  if SHA:
+                      got = sha256(F + ".part")
+                      if got != SHA:
+                          os.remove(F + ".part")
+                          if os.path.exists(F + ".prog.json"):
+                              os.remove(F + ".prog.json")
+                          raise SystemExit(f"sha256 mismatch for {F}: {got} != {SHA}")
+                  os.replace(F + ".part", F)
+                  if os.path.exists(F + ".prog.json"):
+                      os.remove(F + ".prog.json")
+                  print("verified" if SHA else "saved", F, flush=True)
+              PY
+              rm -rf /models/.cache
+              touch .verified-464196aa && echo "ALL VERIFIED" && du -sh .
+          env:
+            - { name: HOME, value: /tmp }
+          resources:
+            requests: { cpu: 100m, memory: 64Mi }
+            limits: { memory: 1Gi }
+          volumeMounts:
+            - { name: models, mountPath: /models }
+      volumes:
+        - name: models
+          persistentVolumeClaim: { claimName: minicpm-o-gptq-models-hdd }
