@@ -50,12 +50,13 @@ spec:
         seccompProfile: { type: RuntimeDefault }
       containers:
         - name: ui
-          image: ghcr.io/dbirks/minicpm-o-ui:o55-d793664@sha256:b1c9ebbab6979e0810b14074573e7d5a9d7044cc0730e9dd6c457d84acbed541
+          image: ghcr.io/dbirks/minicpm-o-ui:o55-d793664-2@sha256:c3920ef0a448ea18b8e3a79a0e1579d48941ab7328b2392595a3c3f7d6035136
           env:
             - name: PLAYGROUND_API_TARGET
               value: http://minicpm-o.default.svc.cluster.local:8066
-            # vite preview rejects unknown Host headers; allow the tailnet name and in-cluster names.
-            - name: __VITE_ADDITIONAL_SERVER_ALLOWED_HOSTS
+            # vite preview rejects unknown Host headers; allow the tailnet name and in-cluster names
+            # (read by the image's patched vite.config.ts preview.allowedHosts).
+            - name: PLAYGROUND_ALLOWED_HOSTS
               value: minicpm-o.beluga-wyvern.ts.net,minicpm-o-ui,minicpm-o-ui.default.svc.cluster.local
           ports:
             - containerPort: 9529
