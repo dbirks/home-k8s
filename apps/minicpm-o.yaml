@@ -83,7 +83,7 @@ spec:
       labels:
         app.kubernetes.io/name: minicpm-o
       annotations:
-        home-k8s/config-rev: "3"
+        home-k8s/config-rev: "4"
     spec:
       runtimeClassName: nvidia
       enableServiceLinks: false
