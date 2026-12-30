@@ -72,7 +72,7 @@ metadata:
   labels:
     app.kubernetes.io/name: minicpm-o
 spec:
-  replicas: 1
+  replicas: 0   # Swapped to apps/minicpm-o-sglang.yaml (rollback: set back to 1 and sglang to 0)
   strategy:
     type: Recreate
   selector:

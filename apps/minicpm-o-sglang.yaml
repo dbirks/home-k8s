@@ -98,7 +98,7 @@ metadata:
   labels:
     app.kubernetes.io/name: minicpm-o-sglang
 spec:
-  replicas: 0   # Shadow deploy: flip to 1 once image digest pinned + GPTQ verified + minicpm-o scaled to 0.
+  replicas: 1   # LIVE: swapped from apps/minicpm-o.yaml (rollback: set back to 0 and minicpm-o to 1)
   strategy:
     type: Recreate
   selector:
