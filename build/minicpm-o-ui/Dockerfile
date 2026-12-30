@@ -19,6 +19,11 @@ RUN uv venv .venv --python /usr/bin/python3 && VIRTUAL_ENV=/demo/app/.venv uv pi
 
 # UI: same-origin API ("/") and FC enabled, baked in at build time.
 ENV VITE_PLAYGROUND_DEFAULT_API=/ VITE_PLAYGROUND_ALLOW_FC=1
+# vite preview rejects unknown Host headers and (unlike the dev server) ignores __VITE_ADDITIONAL_SERVER_ALLOWED_HOSTS,
+# so let the preview server read a comma-separated PLAYGROUND_ALLOWED_HOSTS at runtime.
+RUN cd playground && grep -q "preview: { port: 5186, strictPort: true, https }," vite.config.ts \
+ && sed -i "s|preview: { port: 5186, strictPort: true, https },|preview: { port: 5186, strictPort: true, https, allowedHosts: (env.PLAYGROUND_ALLOWED_HOSTS \|\| '').split(',').filter(Boolean) },|" vite.config.ts \
+ && grep -q "PLAYGROUND_ALLOWED_HOSTS" vite.config.ts
 RUN cd playground && npm ci --no-audit --no-fund && npx vite build && test -f dist/index.html
 
 COPY entrypoint.sh /usr/local/bin/minicpm-o-ui
