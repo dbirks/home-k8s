@@ -1,0 +1,208 @@
+# MiniCPM-o 5.5 (35B-A3B MoE, full-duplex audio + video + FC) on SGLang-Omni (PR #7171)
+# serving openbmb/MiniCPM-o-5_5-GPTQ (W4A16 Marlin INT4) from HDD PVC apps/minicpm-o-gptq-models.yaml.
+# Co-resident with NemoChonk Nano (Basalt, ~63 GiB live on 2026-12-30) on RTX PRO 6000 (95.59 GiB total).
+#
+# GPU sharing: NemoChonk claims the whole card in HAMi (nvidia.com/gpumem 97800), so this pod takes NO
+# HAMi resource and sees the card via NVIDIA_VISIBLE_DEVICES=all + CUDA_DISABLE_CONTROL=true.
+# SGLang-Omni's OmniKVCacheConfigurator sizes each colocated stage as (total_VRAM * gpu_memory_fraction - stage_weights).
+# Thinker hybrid GDN+attention backbone ignores dense kv_cache_bytes and sizes the shared FP8 KV pool + recurrent state
+# from gpu_memory_fraction:
+#   perception 0.030 (~2.87 GiB) + thinker 0.245 (~23.42 GiB) + talker 0.025 (~2.39 GiB) + speech 0.025 (~2.39 GiB)
+#   = 0.325 * 95.59 GiB = ~31.07 GiB cap (plus Basalt ~63.04 GiB -> ~1.5 GiB worst-case guard).
+#   With FP8 KV (10 KiB/tok on the 10 full-attn layers), ~3.5 GiB KV = ~367K tokens shared across 4 sessions.
+#
+# Ports:
+#   :8000 = native SGLang-Omni OpenAI-Realtime + sglang.* full-duplex WebSocket (/v1/realtime) + /health
+#   :8066 = thin ModelBest <-> SGLang-Omni WS bridge (keeps apps/minicpm-o-ui.yaml + duplex_client.py working)
+#
+# Rollback: replicas: 0 here, replicas: 1 in apps/minicpm-o.yaml. NemoChonk and 350 W cap untouched.
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: minicpm-o-sglang
+  namespace: default
+spec:
+  selector:
+    app.kubernetes.io/name: minicpm-o-sglang
+  ports:
+    - { name: bridge, port: 8066, targetPort: 8066 }
+    - { name: native, port: 8000, targetPort: 8000 }
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: minicpm-o-sglang-config
+  namespace: default
+data:
+  minicpm_o5_5_sglang.yaml: |
+    config_cls: MiniCPMODuplexPipelineConfig
+    model_path: /models
+    max_sessions: 4
+    batch_sessions: true
+    mps: "off"
+    downsample_mode: "16x"
+    speech_state_bytes_per_session: 1073741824
+    window:
+      sliding_window_mode: basic
+      basic_window_high_tokens: 96000
+      basic_window_low_tokens: 72000
+      cut_strategy: kv_only
+    sampling:
+      duplex_protocol: fc
+      greedy: true
+      max_new_tokens_per_unit: 24
+      non_spoken_budget_while_listening: 45
+      non_spoken_budget_while_speaking: 25
+      tts_pad_protocol: revised
+      force_listen_count: 0
+      strict_unit: true
+      log_prob: true
+      listen_speak_decision_mode: binary
+      speak_threshold: 0.3
+    speech:
+      dtype: float16
+      n_timesteps: 5
+      enable_chunk_cuda_graph: true
+    stages:
+      perception:
+        gpu: 0
+        gpu_memory_fraction: 0.03
+      thinker:
+        gpu: 0
+        gpu_memory_fraction: 0.245
+        engine:
+          context_length: 131072
+          kv_cache_dtype: fp8_e4m3
+          disable_radix_cache: true
+          enable_torch_compile: false
+          disable_speculative_decoding: true
+      talker:
+        gpu: 0
+        gpu_memory_fraction: 0.025
+        engine:
+          disable_radix_cache: true
+          enable_torch_compile: false
+      speech:
+        gpu: 0
+        gpu_memory_fraction: 0.025
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: minicpm-o-sglang
+  namespace: default
+  labels:
+    app.kubernetes.io/name: minicpm-o-sglang
+spec:
+  replicas: 0   # Shadow deploy: flip to 1 once image digest pinned + GPTQ verified + minicpm-o scaled to 0.
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: minicpm-o-sglang
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: minicpm-o-sglang
+      annotations:
+        home-k8s/config-rev: "1"
+    spec:
+      runtimeClassName: nvidia
+      enableServiceLinks: false
+      automountServiceAccountToken: false
+      nodeSelector: { kubernetes.io/hostname: talos-210-73x }
+      terminationGracePeriodSeconds: 30
+      initContainers:
+        - name: wait-models
+          image: python:3.12-slim
+          command: ["sh", "-c", "until [ -f /models/.verified-464196aa ]; do echo waiting for GPTQ models; sleep 15; done"]
+          resources:
+            requests: { cpu: 10m, memory: 16Mi }
+            limits: { memory: 64Mi }
+          volumeMounts:
+            - { name: models, mountPath: /models, readOnly: true }
+      containers:
+        - name: engine
+          image: ghcr.io/dbirks/sglang-omni-minicpm:o55-41b98455-pr7171
+          command:
+            - /opt/sglang/bin/sgl-omni
+            - serve
+            - --config
+            - /config/minicpm_o5_5_sglang.yaml
+            - --enable-realtime
+            - --host
+            - 0.0.0.0
+            - --port
+            - "8000"
+          env:
+            - { name: NVIDIA_VISIBLE_DEVICES, value: "all" }
+            - { name: CUDA_DISABLE_CONTROL, value: "true" }
+            - { name: SGLANG_OMNI_AUTO_CLONE, value: "0" }
+            - { name: HF_HUB_OFFLINE, value: "1" }
+            - { name: TRANSFORMERS_OFFLINE, value: "1" }
+            - { name: FLASHINFER_WORKSPACE_BASE, value: "/tmp/flashinfer" }
+            - { name: PYTORCH_CUDA_ALLOC_CONF, value: "expandable_segments:True" }
+          ports:
+            - containerPort: 8000
+          startupProbe:
+            httpGet: { path: /health, port: 8000 }
+            periodSeconds: 10
+            timeoutSeconds: 5
+            failureThreshold: 90          # 15 min: HDD cold load + CUDA graph capture
+          readinessProbe:
+            httpGet: { path: /health, port: 8000 }
+            periodSeconds: 10
+            timeoutSeconds: 5
+          livenessProbe:
+            httpGet: { path: /health, port: 8000 }
+            periodSeconds: 20
+            timeoutSeconds: 10
+            failureThreshold: 6
+          resources:
+            requests: { cpu: "4", memory: 8Gi }
+            limits: { cpu: "12", memory: 24Gi }
+          volumeMounts:
+            - { name: models, mountPath: /models, readOnly: true }
+            - { name: config, mountPath: /config, readOnly: true }
+            - { name: tmp, mountPath: /tmp }
+            - { name: dshm, mountPath: /dev/shm }
+        - name: bridge
+          image: ghcr.io/dbirks/sglang-omni-minicpm:o55-41b98455-pr7171
+          command:
+            - /opt/sglang/bin/python3
+            - /app/bridge.py
+            - --host
+            - 0.0.0.0
+            - --port
+            - "8066"
+            - --upstream-http
+            - http://127.0.0.1:8000
+            - --upstream-ws
+            - ws://127.0.0.1:8000/v1/realtime
+            - --max-sessions
+            - "4"
+            - --duplex-protocol
+            - fc
+          env:
+            - { name: BRIDGE_DEFAULT_REF_AUDIO, value: "/models/assets/HT_ref_audio.wav" }
+          ports:
+            - containerPort: 8066
+          readinessProbe:
+            httpGet: { path: /health, port: 8066 }
+            periodSeconds: 10
+            timeoutSeconds: 5
+          resources:
+            requests: { cpu: 50m, memory: 128Mi }
+            limits: { cpu: "2", memory: 1Gi }
+          volumeMounts:
+            - { name: models, mountPath: /models, readOnly: true }
+      volumes:
+        - name: models
+          persistentVolumeClaim: { claimName: minicpm-o-gptq-models-hdd, readOnly: true }
+        - name: config
+          configMap: { name: minicpm-o-sglang-config }
+        - name: tmp
+          emptyDir: { sizeLimit: 4Gi }
+        - name: dshm
+          emptyDir: { medium: Memory, sizeLimit: 2Gi }
