@@ -45,7 +45,10 @@ data:
       for f in /models/token2wav-gguf/*.gguf; do ln -s "$f" "$R/token2wav-gguf/"; done
       ln -sf "/models/voices/$VOICE/prompt_cache.gguf" "$R/token2wav-gguf/prompt_cache.gguf"
       MODEL=$R/MiniCPM-o-5_5-Q4_K_M.gguf
+      # The LLM is primed with a reference clip each session (its speech tokens follow it); use the same clip.
+      if [ -f "/models/voices/$VOICE/ref.wav" ]; then export OMNI_O5_DEFAULT_REF_AUDIO="/models/voices/$VOICE/ref.wav"; fi
     fi
+    echo "llm ref audio: ${OMNI_O5_DEFAULT_REF_AUDIO:-built-in default}"
     echo "voice: $VOICE"
     /app/llama-omni-server -m "$MODEL" \
       -ngl 99 -c 16384 -b 2048 -ub 512 -t 4 --seed 123 --host 127.0.0.1 --port 19095 &
