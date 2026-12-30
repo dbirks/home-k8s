@@ -61,6 +61,7 @@ data:
         print("cache", k, tuple(v.shape), flush=True)
     write_prompt("/work/out/prompt_cache.gguf", cache, spk, steps=5)
     PY
+    cp /work/ref.wav /work/out/ref.wav   # also used to prime the LLM side (OMNI_O5_DEFAULT_REF_AUDIO)
     sha256sum /work/out/prompt_cache.gguf | tee /work/out/prompt_cache.gguf.sha256
     ls -la /work/out
     echo "BUILT; serving /work/out on :8000 until the install pod fetches /collected"
@@ -88,6 +89,7 @@ data:
     want=$(cut -d' ' -f1 "$D/expected.sha256")
     [ -n "$want" ] && [ "$got" = "$want" ] || { echo "sha mismatch $got != $want"; exit 1; }
     mv "$D/prompt_cache.gguf.part" "$D/prompt_cache.gguf"
+    wget -q -O "$D/ref.wav" "$SRC/ref.wav"
     touch "$D/.installed"
     wget -q -O - "$SRC/collected" || true
     ls -la "$D"
