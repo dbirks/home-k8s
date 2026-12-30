@@ -178,3 +178,82 @@ spec:
           configMap: { name: minicpm-o-voice-build }
         - name: models
           persistentVolumeClaim: { claimName: minicpm-o-models }
+---
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: minicpm-o-voice-build-little-my-90s
+  namespace: default
+spec:
+  backoffLimit: 0
+  ttlSecondsAfterFinished: 86400
+  template:
+    metadata:
+      labels: { app: minicpm-o-voice-build, voice: little-my-90s }
+    spec:
+      restartPolicy: Never
+      enableServiceLinks: false
+      runtimeClassName: nvidia
+      nodeSelector: { kubernetes.io/hostname: talos-8me-tcy, home-k8s/egpu: rtx5090 }
+      initContainers:
+        - name: uv
+          image: ghcr.io/astral-sh/uv:debian-slim
+          command: ["cp", "/usr/local/bin/uv", "/uvbin/uv"]
+          volumeMounts: [{ name: uv, mountPath: /uvbin }]
+      containers:
+        - name: build
+          image: pytorch/pytorch:2.7.1-cuda12.8-cudnn9-runtime
+          command: ["/bin/bash", "/scripts/build.sh"]
+          env:
+            - { name: NVIDIA_VISIBLE_DEVICES, value: all }
+            - { name: CUDA_DISABLE_CONTROL, value: "true" }
+            - { name: HF, value: "https://huggingface.co/openbmb/MiniCPM-o-5_5/resolve/b2edea784972888c43d42ce5c76d97ea5814d4b9/assets/token2wav_causal_vocoder" }
+            - { name: OMNI, value: "https://raw.githubusercontent.com/OpenBMB/llama.cpp-omni/0f7114f" }
+          resources:
+            requests: { cpu: 500m, memory: 4Gi }
+            limits: { memory: 12Gi }
+          volumeMounts:
+            - { name: scripts, mountPath: /scripts }
+            - { name: work, mountPath: /work }
+            - { name: uv, mountPath: /uv }
+      volumes:
+        - name: scripts
+          configMap: { name: minicpm-o-voice-build }
+        - name: work
+          emptyDir: { sizeLimit: 8Gi }
+        - name: uv
+          emptyDir: {}
+---
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: minicpm-o-voice-install-little-my-90s
+  namespace: default
+spec:
+  backoffLimit: 0
+  ttlSecondsAfterFinished: 86400
+  template:
+    metadata:
+      labels: { app: minicpm-o-voice-install, voice: little-my-90s }
+    spec:
+      restartPolicy: Never
+      enableServiceLinks: false
+      nodeSelector: { kubernetes.io/hostname: talos-210-73x }
+      containers:
+        - name: install
+          image: busybox:1.37
+          command: ["/bin/sh", "/scripts/install.sh"]
+          env:
+            - { name: VOICE, value: little-my-90s }
+          resources:
+            requests: { cpu: 10m, memory: 16Mi }
+            limits: { memory: 64Mi }
+          volumeMounts:
+            - { name: scripts, mountPath: /scripts }
+            - { name: models, mountPath: /models }
+      volumes:
+        - name: scripts
+          configMap: { name: minicpm-o-voice-build }
+        - name: models
+          persistentVolumeClaim: { claimName: minicpm-o-models }
+
