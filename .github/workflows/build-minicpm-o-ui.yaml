@@ -1,0 +1,41 @@
+name: build-minicpm-o-ui
+
+# MiniCPM-o 5.5 React playground image (#203): MiniCPM-o-Demo o5.5 app/ (vite UI + gallery scene service).
+# Manual trigger only. Usage: gh workflow run build-minicpm-o-ui.yaml -f demo_rev=<sha> -f tag=<tag>
+on:
+  workflow_dispatch:
+    inputs:
+      demo_rev:
+        description: "github.com/OpenBMB/MiniCPM-o-Demo commit (o5.5 branch); keep in step with the bridge in build-minicpm-omni"
+        default: "d793664"
+        required: true
+      tag:
+        description: "image tag"
+        default: "o55-d793664"
+        required: true
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Log in to GHCR
+        run: echo "${{ secrets.GITHUB_TOKEN }}" | docker login ghcr.io -u ${{ github.actor }} --password-stdin
+
+      - name: Build
+        run: |
+          docker build --build-arg DEMO_REV=${{ inputs.demo_rev }} \
+            --label org.opencontainers.image.source=https://github.com/${{ github.repository }} \
+            -t ghcr.io/dbirks/minicpm-o-ui:${{ inputs.tag }} build/minicpm-o-ui
+          docker run --rm --entrypoint sh ghcr.io/dbirks/minicpm-o-ui:${{ inputs.tag }} -c \
+            'id; cat /demo/DEMO_REV; ls /demo/app/playground/dist | head; /demo/app/.venv/bin/python -c "import fastapi, uvicorn, httpx; print(\"gallery deps ok\")"'
+
+      - name: Push to GHCR
+        run: |
+          docker push ghcr.io/dbirks/minicpm-o-ui:${{ inputs.tag }}
+          docker inspect --format '{{index .RepoDigests 0}}' ghcr.io/dbirks/minicpm-o-ui:${{ inputs.tag }}
