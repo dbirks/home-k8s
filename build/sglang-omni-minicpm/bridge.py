@@ -16,12 +16,14 @@ import argparse
 import asyncio
 import base64
 import contextlib
+import io
 import json
 import logging
 import os
 import re
 import time
 import uuid
+import wave
 from pathlib import Path
 from typing import Any
 
@@ -29,7 +31,7 @@ import httpx
 import numpy as np
 import uvicorn
 import websockets
-from fastapi import FastAPI, WebSocket, WebSocketDisconnect
+from fastapi import FastAPI, Response, WebSocket, WebSocketDisconnect
 from websockets.exceptions import ConnectionClosed
 
 logger = logging.getLogger("minicpmo-sglang-bridge")
@@ -41,7 +43,8 @@ UPSTREAM_WS = os.environ.get("BRIDGE_UPSTREAM_WS", "ws://127.0.0.1:8000/v1/realt
 DEFAULT_REF_AUDIO_PATH = os.environ.get("BRIDGE_DEFAULT_REF_AUDIO", "").strip()
 VOICES_DIR = os.environ.get("BRIDGE_VOICES_DIR", "").strip()
 DUPLEX_PROTOCOL = os.environ.get("BRIDGE_DUPLEX_PROTOCOL", "fc").strip()
-MAX_REF_AUDIO_BYTES = 10 * 1024 * 1024  # 10 MiB hard cap per session
+MAX_REF_AUDIO_BYTES = 10 * 1024 * 1024  # 10 MiB hard cap accepted from client
+SGLANG_MAX_REF_BYTES = 1024 * 1024  # SGLang-Omni's MAX_REFERENCE_AUDIO_BYTES (1 MiB)
 VOICE_NAME_RE = re.compile(r"^[a-zA-Z0-9_-]{1,64}$")
 PCM16_CHUNK_BYTES = 1280  # 40 ms @ 16 kHz mono int16 (matches sglang-omni cookbook)
 FC_UPSTREAM_TYPES = (
@@ -50,6 +53,42 @@ FC_UPSTREAM_TYPES = (
     "tool_result.done",
     "standalone_event",
 )
+
+
+def _shrink_wav_for_sglang(wav_bytes: bytes) -> bytes:
+    """Downsample/mix PCM16 WAV in memory to 16 kHz mono when it exceeds SGLang-Omni's 1 MiB limit."""
+    if len(wav_bytes) <= SGLANG_MAX_REF_BYTES:
+        return wav_bytes
+    with wave.open(io.BytesIO(wav_bytes), "rb") as w:
+        rate = w.getframerate()
+        ch = w.getnchannels()
+        width = w.getsampwidth()
+        raw = w.readframes(w.getnframes())
+    if width != 2:
+        raise ValueError("reference audio must be PCM16 WAV")
+    samples = np.frombuffer(raw, dtype=np.int16).astype(np.float32)
+    if ch > 1:
+        samples = samples.reshape(-1, ch).mean(axis=1)
+    if rate != 16000:
+        n_out = max(1, int(round(len(samples) * 16000.0 / rate)))
+        try:
+            import soxr
+            samples = soxr.resample(samples, rate, 16000)
+        except Exception:
+            x_old = np.linspace(0.0, 1.0, len(samples), endpoint=False)
+            x_new = np.linspace(0.0, 1.0, n_out, endpoint=False)
+            samples = np.interp(x_new, x_old, samples)
+    pcm16 = np.clip(samples, -32768.0, 32767.0).astype(np.int16)
+    buf = io.BytesIO()
+    with wave.open(buf, "wb") as out:
+        out.setnchannels(1)
+        out.setsampwidth(2)
+        out.setframerate(16000)
+        out.writeframes(pcm16.tobytes())
+    result = buf.getvalue()
+    if len(result) > SGLANG_MAX_REF_BYTES:
+        raise ValueError(f"reference audio still {len(result)} bytes (>1 MiB) after 16 kHz mono resample")
+    return result
 
 
 def _load_default_ref_b64() -> str | None:
@@ -63,7 +102,7 @@ def _load_default_ref_b64() -> str | None:
     if len(data) > MAX_REF_AUDIO_BYTES:
         logger.warning("DEFAULT_REF_AUDIO_PATH exceeds %d bytes, ignoring", MAX_REF_AUDIO_BYTES)
         return None
-    return base64.b64encode(data).decode("ascii")
+    return base64.b64encode(_shrink_wav_for_sglang(data)).decode("ascii")
 
 
 def _discover_voices(voices_dir: str) -> dict[str, Path]:
@@ -104,7 +143,7 @@ class VoiceLibrary:
         wav = available.get(name)
         if wav is None:
             raise ValueError(f"unknown voice {name!r}; available: {['default', *available.keys()]}")
-        b64 = base64.b64encode(wav.read_bytes()).decode("ascii")
+        b64 = base64.b64encode(_shrink_wav_for_sglang(wav.read_bytes())).decode("ascii")
         self._cache[name] = b64
         return b64
 
@@ -155,6 +194,9 @@ def _normalize_ref_audio_obj(raw: Any) -> dict[str, str] | None:
     decoded = base64.b64decode(data_b64, validate=True)
     if len(decoded) > MAX_REF_AUDIO_BYTES:
         raise ValueError("reference audio exceeds 10 MiB limit")
+    if len(decoded) > SGLANG_MAX_REF_BYTES:
+        decoded = _shrink_wav_for_sglang(decoded)
+        data_b64 = base64.b64encode(decoded).decode("ascii")
     return {"media_type": media_type, "data": data_b64}
 
 
@@ -337,7 +379,7 @@ def create_app(
         return {"object": "list", "data": [{"id": n, "object": "voice"} for n in voice_lib.names()]}
 
     @app.get("/health")
-    async def health() -> dict[str, Any]:
+    async def health(response: Response) -> dict[str, Any]:
         active = await pool.active_count()
         upstream_ok = False
         try:
@@ -346,6 +388,8 @@ def create_app(
                 upstream_ok = r.status_code == 200
         except Exception:
             upstream_ok = False
+        if not upstream_ok:
+            response.status_code = 503
         return {
             "status": "healthy" if upstream_ok else "unhealthy",
             "upstream_ok": upstream_ok,
@@ -608,7 +652,7 @@ def create_app(
                     async for raw in upstream:
                         ev = json.loads(raw)
                         et = ev.get("type", "")
-                        if et == "response.output_text.delta":
+                        if et in ("response.output_text.delta", "response.output_audio_transcript.delta"):
                             delta = str(ev.get("delta") or "")
                             if delta:
                                 unit_text_parts.append(delta)

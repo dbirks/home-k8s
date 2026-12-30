@@ -175,7 +175,7 @@ async def run_session(
                 async for raw in ws:
                     ev = json.loads(raw)
                     t = ev.get("type", "")
-                    if t == "response.output_text.delta":
+                    if t in ("response.output_text.delta", "response.output_audio_transcript.delta"):
                         d = ev.get("delta", "")
                         if d:
                             if res["first_text_s"] is None:
