@@ -1,9 +1,74 @@
 ---
 name: minicpm-o-duplex
-description: Run, test and troubleshoot MiniCPM-o 5.5 (35B-A3B full-duplex audio + video omni model, issue 201) on OpenBMB llama.cpp-omni beside NemoChonk on the RTX PRO 6000, published on the LLM Collective realtime door as minicpm-o-5-5. Use when the duplex voice model is down, silent or slow, when testing it with audio or camera frames, when upgrading llama.cpp-omni or the GGUFs, or when deciding where else it could run.
+description: Run, test and troubleshoot MiniCPM-o 5.5 (35B-A3B full-duplex audio + video + FC omni model, issues 201 and 203) on SGLang-Omni GPTQ (live, 4 concurrent sessions, 126K shared FP8 KV) or parked OpenBMB llama.cpp-omni beside NemoChonk on the RTX PRO 6000, published on the LLM Collective realtime door as minicpm-o-5-5. Use when the duplex voice model is down, silent or slow, when testing it with audio/camera frames/FC/voices, when upgrading SGLang-Omni or llama.cpp-omni, or when rolling back.
 ---
 
-# MiniCPM-o 5.5 full-duplex on llama.cpp-omni
+# MiniCPM-o 5.5 full-duplex (SGLang-Omni live, llama.cpp-omni rollback)
+
+## What runs (live since 2026-12-30)
+- `apps/minicpm-o-gptq-models.yaml`: HDD PVC `minicpm-o-gptq-models-hdd` (32Gi, `talos-210-73x`) + download Job pulling
+  `openbmb/MiniCPM-o-5_5-GPTQ` @ `464196aaa4baf49d33b5dd538f2595522d0123b6` (W4A16 Marlin INT4, 24 GB on disk,
+  marker `.verified-464196aa`, skipped non-causal `assets/token2wav/`).
+- `apps/minicpm-o-sglang.yaml`: one pod (`2/2 Running`), image `ghcr.io/dbirks/sglang-omni-minicpm` (built by
+  `.github/workflows/build-sglang-omni-minicpm.yaml` from `build/sglang-omni-minicpm/`: `zhaochenyang20/sglang-omni:sglang-1.0.0`
+  + `sglang-omni` @ `41b98455` + `pr7171.patch` + `/app/bridge.py`):
+  - `engine`: `sgl-omni serve --config /config/minicpm_o5_5_sglang.yaml --enable-realtime --port 8000` (native OpenAI Realtime
+    + `sglang.*` WS, PCM16). Needs `CAP_SYS_PTRACE` (`pidfd_getfd` for direct CUDA IPC between stage workers) and
+    `startupProbe.failureThreshold: 240` (HDD cold load ~8 min).
+  - `bridge`: `/app/bridge.py` on `:8066` (Service `minicpm-o-sglang:8066`), translates ModelBest WS schema (`session.init`,
+    `input.append` float32 16 kHz, `response.output.delta`/`response.done` float32 24 kHz, `response.tool_call.begin`/`done`,
+    `input.tool_result`) to native `:8000` (PCM16), enforces 4 slots (5th gets `server_busy` / WS `1013`), exposes
+    `GET /health` (503 when upstream down), `/v1/models`, `/v1/info` (`omni_fc`), `/v1/voices`.
+  - Mounts `minicpm-o-models` read-only at `/legacy-models` so `BRIDGE_VOICES_DIR=/legacy-models/voices` serves named voices
+    (`default`, `hayley`, `little-my-90s`, `hayley-long`) per session.
+- **KV / VRAM budget beside NemoChonk Nano** (RTX PRO 6000 95.59 GiB; NemoChonk holds ~60–63 GiB live, untouched):
+  No HAMi request (`NVIDIA_VISIBLE_DEVICES=all`, `CUDA_DISABLE_CONTROL=true`). `perception: 0.03`, `thinker: 0.236`
+  (**126,043 shared FP8 `float8_e4m3fn` KV tokens** + `0.36 GiB` GDN state for `max_mamba_cache_size: 5`),
+  `talker: 0.020` (6,549 BF16 KV tokens), `speech: 0.025` (`enable_chunk_cuda_graph: false` saves ~0.6 GiB).
+- **Collective:** backend `minicpm-o` in `apps/llm-collective-contributor.yaml` → `http://minicpm-o-sglang.default.svc.cluster.local:8066`,
+  `concurrency: 4`, alias `minicpm-o-5-5`, model `MiniCPM-o-5.5` (**no client payload changes required**).
+- **React playground:** `apps/minicpm-o-ui.yaml` (`https://minicpm-o.beluga-wyvern.ts.net`) → `PLAYGROUND_API_TARGET=http://minicpm-o-sglang.default.svc.cluster.local:8066`.
+
+## Hard-won SGLang-Omni gotchas (why `bridge.py` v4 does what it does)
+1. **Official FC system prefix is mandatory in `duplex_protocol: fc`:** Without OpenBMB's `default_sys_prefix_en_no_video` /
+   `default_sys_prefix_en_video` (from checkpoint `/models/cap_fc_duplex.py`) in `instructions`, the model wastes its
+   45-token non-spoken budget (`0.30 s` listen lags), loops, or goes silent (`hayley` returned `audio_s=0`!). `bridge.py`
+   injects the right prefix automatically and places custom `system_prompt` text in `post_audio_instructions`.
+2. **SGLang-Omni does NOT render `session.tools` into the prompt:** Tool schemas must be rendered in `post_audio_instructions`
+   using OpenBMB's `minicpm4_xml` format (`<tools>[...]</tools>` + `<function name="..."><param name="...">...`). `bridge.py`
+   does this automatically when `tools` (or `system.tools`) is provided.
+3. **`MiniCPM-o-Demo` playground FC schema:** UI sends `system.segments` / `system.tools` in `session.init` and `input.tool_result`
+   with `tool_call_id`; it listens for `response.tool_call.begin` and `response.tool_call.done` (`call: {name, arguments}`).
+   `bridge.py` emits both those and `response.output.delta {kind: "tool_call"}`.
+4. **Named voices use `tts_reference_audio` ONLY (not `reference_audio`):** Keeps Thinker on its calibrated bundled
+   `assets/HT_ref_audio.wav` (avoids turn-taking drift and closer Hayley F0: 214.3 Hz vs ref 228.6 Hz) and saves ~580 MiB VRAM
+   in `perception` per custom voice. Override with raw `ref_audio` or `voice_in_thinker: true`.
+5. **Reference WAV limit:** SGLang-Omni requires PCM16 WAV ≤ 1 MiB (`MAX_REFERENCE_AUDIO_BYTES`). `bridge.py` auto-downsamples
+   48 kHz WAVs in memory to 16 kHz mono PCM16 (`hayley`: 1.58 MB → 528 KB; `little-my-90s`: 1.21 MB → 405 KB).
+6. **Transcript event name:** SGLang-Omni emits `response.output_audio_transcript.delta` (not only `output_text.delta`).
+7. **`speech` stage caches unique reference voices in VRAM** (`prompt_cache_capacity=max_open_sessions`). With `default` +
+   `hayley` + `little-my-90s` loaded, `speech` peaked at ~4.8 GiB (still **1,691 MiB free** on the card after full N=4 + FC + vision).
+8. **`MiniCPMO` hybrid KV sizing:** `native_stages.py` ignores `kv_cache_bytes` for the hybrid 5.5 thinker; adjust
+   `thinker.gpu_memory_fraction` (`0.01` ≈ 0.96 GiB ≈ ~100K FP8 KV tokens).
+
+## Measured (2026-12-30, image o55-41b98455-pr7171-v4)
+- Startup (HDD warm page cache): `~8 min` (`pipeline=460 s`, `warmup=7.3 s`).
+- N=4 concurrent via `:8066` (`default`, `hayley`, `little-my-90s`, `default`): **4/4 ok**, `setup=0.11–0.35 s`,
+  `lag_p50=0.30–0.43 s`, `lag_max=0.83–0.89 s`, clean answers; 5th session gets `server_busy` / WS `1013`.
+- Native FC via `:8066` (`get_time`, `add_numbers`): both emitted `tool_call.begin`/`done`/`delta`, accepted `input.tool_result`,
+  and spoke the returned result verbatim (`lag_p50=0.136–0.143 s`).
+- Vision (`omni`, 640×480 JPEG): `lag_p50=0.187 s` (first cold frame `2.05 s`), clean answer.
+- Barge-in (native `:8000`): stopped mid-sentence within 1 unit (`u=7`).
+- Co-residence stress (N=4 duplex + NemoChonk Nano @ 247K context): wall `4.92 s`; NemoChonk `200` (`256` tok in `1.19 s`,
+  `215.6 tok/s`); zero restarts.
+
+## Rollback to llama.cpp-omni
+`apps/minicpm-o.yaml` (`replicas: 0`) and `minicpm-o-models` PVC stay intact. To roll back:
+1. `replicas: 1` in `apps/minicpm-o.yaml`, `replicas: 0` in `apps/minicpm-o-sglang.yaml`.
+2. Point `apps/llm-collective-contributor.yaml` (`concurrency: 1`) and `apps/minicpm-o-ui.yaml` back to
+   `http://minicpm-o.default.svc.cluster.local:8066`.
+
+## Parked: llama.cpp-omni details (historical / rollback)
 
 ## What runs
 - `apps/minicpm-o-models.yaml`: PVC `minicpm-o-models` (local-path NVMe, talos-210-73x) + Job that pulls the official
