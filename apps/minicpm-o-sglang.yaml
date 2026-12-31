@@ -66,14 +66,14 @@ data:
     speech:
       dtype: float16
       n_timesteps: 5
-      enable_chunk_cuda_graph: true
+      enable_chunk_cuda_graph: false   # saves ~0.6 GiB VRAM (custom voices >6s skip graphs anyway) -> more shared KV
     stages:
       perception:
         gpu: 0
         gpu_memory_fraction: 0.03
       thinker:
         gpu: 0
-        gpu_memory_fraction: 0.245
+        gpu_memory_fraction: 0.236     # ~126K shared FP8 KV tokens + ~1.5-2 GiB safety headroom beside Basalt
         engine:
           context_length: 131072
           kv_cache_dtype: fp8_e4m3
@@ -82,7 +82,7 @@ data:
           disable_speculative_decoding: true
       talker:
         gpu: 0
-        gpu_memory_fraction: 0.025
+        gpu_memory_fraction: 0.020     # ~7K Talker BF16 KV tokens (saves ~0.48 GiB vs 0.025)
         engine:
           disable_radix_cache: true
           enable_torch_compile: false
@@ -109,7 +109,7 @@ spec:
       labels:
         app.kubernetes.io/name: minicpm-o-sglang
       annotations:
-        home-k8s/config-rev: "1"
+        home-k8s/config-rev: "2"
     spec:
       runtimeClassName: nvidia
       enableServiceLinks: false
@@ -127,7 +127,7 @@ spec:
             - { name: models, mountPath: /models, readOnly: true }
       containers:
         - name: engine
-          image: ghcr.io/dbirks/sglang-omni-minicpm:o55-41b98455-pr7171-v2@sha256:88da3180a9574dd74f132c322fd74e56a41d8e45acb0ea508bdf3648cf6d46ac
+          image: ghcr.io/dbirks/sglang-omni-minicpm:o55-41b98455-pr7171-v3@sha256:dd4520047eddec32fcb27ba8b3376761a39593244a6b05ee5eb75bce927318a3
           command:
             - /opt/sglang/bin/sgl-omni
             - serve
@@ -176,7 +176,7 @@ spec:
             - { name: tmp, mountPath: /tmp }
             - { name: dshm, mountPath: /dev/shm }
         - name: bridge
-          image: ghcr.io/dbirks/sglang-omni-minicpm:o55-41b98455-pr7171-v2@sha256:88da3180a9574dd74f132c322fd74e56a41d8e45acb0ea508bdf3648cf6d46ac
+          image: ghcr.io/dbirks/sglang-omni-minicpm:o55-41b98455-pr7171-v3@sha256:dd4520047eddec32fcb27ba8b3376761a39593244a6b05ee5eb75bce927318a3
           command:
             - /opt/sglang/bin/python3
             - /app/bridge.py
