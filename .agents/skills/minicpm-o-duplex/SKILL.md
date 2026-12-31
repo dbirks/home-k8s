@@ -6,9 +6,10 @@ description: Run, test and troubleshoot MiniCPM-o 5.5 (35B-A3B full-duplex audio
 # MiniCPM-o 5.5 full-duplex (SGLang-Omni live, llama.cpp-omni rollback)
 
 ## What runs (live since 2026-12-30)
-- `apps/minicpm-o-gptq-models.yaml`: HDD PVC `minicpm-o-gptq-models-hdd` (32Gi, `talos-210-73x`) + download Job pulling
-  `openbmb/MiniCPM-o-5_5-GPTQ` @ `464196aaa4baf49d33b5dd538f2595522d0123b6` (W4A16 Marlin INT4, 24 GB on disk,
-  marker `.verified-464196aa`, skipped non-causal `assets/token2wav/`).
+- `apps/minicpm-o-gptq-models-ssd.yaml`: NVMe PVC `minicpm-o-gptq-models-ssd` (32Gi, `local-path`, `talos-210-73x`) holding
+  `openbmb/MiniCPM-o-5_5-GPTQ` @ `464196aaa4baf49d33b5dd538f2595522d0123b6` (W4A16 Marlin INT4, 25.45 GB / 65 files,
+  marker `.verified-464196aa`, skipped non-causal `assets/token2wav/`). Copied from HDD and SHA-256 verified 2026-12-30;
+  original HDD manifest parked at `apps/minicpm-o-gptq-models.yaml.hold` and PVC pruned.
 - `apps/minicpm-o-sglang.yaml`: one pod (`2/2 Running`), image `ghcr.io/dbirks/sglang-omni-minicpm` (built by
   `.github/workflows/build-sglang-omni-minicpm.yaml` from `build/sglang-omni-minicpm/`: `zhaochenyang20/sglang-omni:sglang-1.0.0`
   + `sglang-omni` @ `41b98455` + `pr7171.patch` + `/app/bridge.py`):
@@ -20,7 +21,7 @@ description: Run, test and troubleshoot MiniCPM-o 5.5 (35B-A3B full-duplex audio
     `input.tool_result`) to native `:8000` (PCM16), enforces 4 slots (5th gets `server_busy` / WS `1013`), exposes
     `GET /health` (503 when upstream down), `/v1/models`, `/v1/info` (`omni_fc`), `/v1/voices`.
   - Mounts `minicpm-o-models` read-only at `/legacy-models` so `BRIDGE_VOICES_DIR=/legacy-models/voices` serves named voices
-    (`default`, `hayley`, `little-my-90s`, `hayley-long`) per session.
+    (`default`, `hayley`, `hayley-parent-trap`, `little-my-90s`, `hayley-long`) per session.
 - **KV / VRAM budget beside NemoChonk Nano** (RTX PRO 6000 95.59 GiB; NemoChonk holds ~60–63 GiB live, untouched):
   No HAMi request (`NVIDIA_VISIBLE_DEVICES=all`, `CUDA_DISABLE_CONTROL=true`). `perception: 0.03`, `thinker: 0.236`
   (**126,043 shared FP8 `float8_e4m3fn` KV tokens** + `0.36 GiB` GDN state for `max_mamba_cache_size: 5`),
@@ -52,7 +53,8 @@ description: Run, test and troubleshoot MiniCPM-o 5.5 (35B-A3B full-duplex audio
    `thinker.gpu_memory_fraction` (`0.01` ≈ 0.96 GiB ≈ ~100K FP8 KV tokens).
 
 ## Measured (2026-12-30, image o55-41b98455-pr7171-v4)
-- Startup (HDD warm page cache): `~8 min` (`pipeline=460 s`, `warmup=7.3 s`).
+- Startup: `~7m08s` (`427.9 s`: `pipeline=417.8 s`, `http_setup_and_warmup=10.1 s`) from NVMe (vs `467.3 s` warm-cache HDD —
+  most startup time is stage init + FlashInfer/CUDA graph setup, not disk I/O).
 - N=4 concurrent via `:8066` (`default`, `hayley`, `little-my-90s`, `default`): **4/4 ok**, `setup=0.11–0.35 s`,
   `lag_p50=0.30–0.43 s`, `lag_max=0.83–0.89 s`, clean answers; 5th session gets `server_busy` / WS `1013`.
 - Native FC via `:8066` (`get_time`, `add_numbers`): both emitted `tool_call.begin`/`done`/`delta`, accepted `input.tool_result`,
