@@ -1,5 +1,5 @@
 # MiniCPM-o 5.5 (35B-A3B MoE, full-duplex audio + video + FC) on SGLang-Omni (PR #7171)
-# serving openbmb/MiniCPM-o-5_5-GPTQ (W4A16 Marlin INT4) from HDD PVC apps/minicpm-o-gptq-models.yaml.
+# serving openbmb/MiniCPM-o-5_5-GPTQ (W4A16 Marlin INT4) from NVMe PVC apps/minicpm-o-gptq-models-ssd.yaml.
 # Co-resident with NemoChonk Nano (Basalt, ~63 GiB live on 2026-12-30) on RTX PRO 6000 (95.59 GiB total).
 #
 # GPU sharing: NemoChonk claims the whole card in HAMi (nvidia.com/gpumem 97800), so this pod takes NO
@@ -208,7 +208,7 @@ spec:
             - { name: legacy-models, mountPath: /legacy-models, readOnly: true }
       volumes:
         - name: models
-          persistentVolumeClaim: { claimName: minicpm-o-gptq-models-hdd, readOnly: true }
+          persistentVolumeClaim: { claimName: minicpm-o-gptq-models-ssd, readOnly: true }
         - name: legacy-models
           persistentVolumeClaim: { claimName: minicpm-o-models, readOnly: true }
         - name: config
