@@ -1,0 +1,121 @@
+# Copy of openbmb/MiniCPM-o-5_5-GPTQ (W4A16, @ 464196aa, 25.45 GB) on talos-210-73x NVMe (local-path).
+# Copies from minicpm-o-gptq-models-hdd read-only so the live minicpm-o-sglang pod keeps serving untouched.
+# Switch apps/minicpm-o-sglang.yaml's `models` volume to `minicpm-o-gptq-models-ssd` once `.verified-464196aa`
+# appears (cuts cold start from ~8 min HDD to ~1-2 min NVMe). Own file so parking the engine never prunes the PVC.
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: minicpm-o-gptq-models-ssd
+  namespace: default
+spec:
+  accessModes: ["ReadWriteOnce"]
+  storageClassName: local-path
+  resources:
+    requests:
+      storage: 32Gi
+---
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: minicpm-o-gptq-copy-ssd
+  namespace: default
+spec:
+  ttlSecondsAfterFinished: 604800
+  backoffLimit: 3
+  template:
+    spec:
+      restartPolicy: OnFailure
+      enableServiceLinks: false
+      automountServiceAccountToken: false
+      nodeSelector: { kubernetes.io/hostname: talos-210-73x }
+      containers:
+        - name: copy
+          image: python:3.12-slim
+          command: ["python3", "-u", "-c"]
+          args:
+            - |
+              import hashlib, os, time
+              from pathlib import Path
+
+              SRC = Path("/src")
+              DST = Path("/dst")
+              MARKER = ".verified-464196aa"
+              CHUNK = 8 << 20
+
+              if (DST / MARKER).is_file():
+                  print("already verified on NVMe", flush=True)
+                  raise SystemExit(0)
+
+              if not (SRC / MARKER).is_file():
+                  raise SystemExit(f"source marker {SRC / MARKER} missing")
+
+              files = sorted(
+                  p.relative_to(SRC)
+                  for p in SRC.rglob("*")
+                  if p.is_file() and p.name != MARKER and "lost+found" not in p.parts
+              )
+              total_bytes = sum((SRC / rel).stat().st_size for rel in files)
+              print(f"Copying {len(files)} files ({total_bytes / 1e9:.2f} GB) HDD -> NVMe...", flush=True)
+
+              def copy_and_verify(rel: Path) -> None:
+                  src = SRC / rel
+                  dst = DST / rel
+                  tmp = dst.with_name(dst.name + ".part")
+                  dst.parent.mkdir(parents=True, exist_ok=True)
+                  size = src.stat().st_size
+
+                  def sha256(path: Path) -> str:
+                      h = hashlib.sha256()
+                      with path.open("rb") as f:
+                          for b in iter(lambda: f.read(CHUNK), b""):
+                              h.update(b)
+                      return h.hexdigest()
+
+                  if dst.is_file() and dst.stat().st_size == size:
+                      if sha256(src) == sha256(dst):
+                          print(f"have {rel} ({size / 1e6:.1f} MB)", flush=True)
+                          return
+
+                  t0 = time.monotonic()
+                  hs = hashlib.sha256()
+                  hd = hashlib.sha256()
+                  copied = 0
+                  last_log = t0
+                  with src.open("rb") as fin, tmp.open("wb") as fout:
+                      for b in iter(lambda: fin.read(CHUNK), b""):
+                          hs.update(b)
+                          fout.write(b)
+                          copied += len(b)
+                          now = time.monotonic()
+                          if size >= (256 << 20) and now - last_log >= 10.0:
+                              print(f"  {rel}: {copied / 1e9:.2f}/{size / 1e9:.2f} GB ({copied / max(now - t0, 1e-3) / 1e6:.1f} MB/s)", flush=True)
+                              last_log = now
+                      fout.flush()
+                      os.fsync(fout.fileno())
+                  with tmp.open("rb") as fchk:
+                      for b in iter(lambda: fchk.read(CHUNK), b""):
+                          hd.update(b)
+                  if hs.hexdigest() != hd.hexdigest() or tmp.stat().st_size != size:
+                      tmp.unlink(missing_ok=True)
+                      raise SystemExit(f"verify failed for {rel}")
+                  os.replace(tmp, dst)
+                  dt = max(time.monotonic() - t0, 1e-3)
+                  print(f"verified {rel} ({size / 1e6:.1f} MB, {size / dt / 1e6:.1f} MB/s)", flush=True)
+
+              t_all = time.monotonic()
+              for rel in files:
+                  copy_and_verify(rel)
+              (DST / MARKER).write_bytes((SRC / MARKER).read_bytes())
+              print(f"ALL {len(files)} FILES VERIFIED ({total_bytes / 1e9:.2f} GB) in {time.monotonic() - t_all:.1f}s", flush=True)
+          resources:
+            requests: { cpu: 100m, memory: 128Mi }
+            limits: { cpu: "2", memory: 1Gi }
+          volumeMounts:
+            - { name: src, mountPath: /src, readOnly: true }
+            - { name: dst, mountPath: /dst }
+      volumes:
+        - name: src
+          persistentVolumeClaim: { claimName: minicpm-o-gptq-models-hdd, readOnly: true }
+        - name: dst
+          persistentVolumeClaim: { claimName: minicpm-o-gptq-models-ssd }
