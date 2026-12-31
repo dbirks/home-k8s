@@ -127,7 +127,7 @@ spec:
             - { name: models, mountPath: /models, readOnly: true }
       containers:
         - name: engine
-          image: ghcr.io/dbirks/sglang-omni-minicpm:o55-41b98455-pr7171-v3@sha256:dd4520047eddec32fcb27ba8b3376761a39593244a6b05ee5eb75bce927318a3
+          image: ghcr.io/dbirks/sglang-omni-minicpm:o55-41b98455-pr7171-v4@sha256:90d7c90e1a7353d5e63eb0159f60b8eb755133cb0727a7eddc5d0cde782ba8f8
           command:
             - /opt/sglang/bin/sgl-omni
             - serve
@@ -176,7 +176,7 @@ spec:
             - { name: tmp, mountPath: /tmp }
             - { name: dshm, mountPath: /dev/shm }
         - name: bridge
-          image: ghcr.io/dbirks/sglang-omni-minicpm:o55-41b98455-pr7171-v3@sha256:dd4520047eddec32fcb27ba8b3376761a39593244a6b05ee5eb75bce927318a3
+          image: ghcr.io/dbirks/sglang-omni-minicpm:o55-41b98455-pr7171-v4@sha256:90d7c90e1a7353d5e63eb0159f60b8eb755133cb0727a7eddc5d0cde782ba8f8
           command:
             - /opt/sglang/bin/python3
             - /app/bridge.py
