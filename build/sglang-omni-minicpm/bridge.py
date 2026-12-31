@@ -202,6 +202,8 @@ def _normalize_ref_audio_obj(raw: Any) -> dict[str, str] | None:
 
 def _extract_tools(payload: dict[str, Any]) -> list[dict[str, Any]]:
     raw_tools = payload.get("tools") or []
+    if not raw_tools and isinstance(payload.get("system"), dict):
+        raw_tools = payload["system"].get("tools") or []
     out: list[dict[str, Any]] = []
     if not isinstance(raw_tools, list):
         return out
@@ -296,10 +298,21 @@ def _build_session_update(
     query_mode: str = "",
 ) -> dict[str, Any]:
     raw_instructions = str(payload.get("system_prompt") or payload.get("instructions") or "").strip()
+    sys_segments_text: list[str] = []
+    if isinstance(payload.get("system"), dict):
+        for seg in payload["system"].get("segments") or []:
+            if isinstance(seg, dict) and seg.get("kind") == "text" and isinstance(seg.get("text"), str):
+                t_val = seg["text"].strip()
+                if t_val:
+                    sys_segments_text.append(t_val)
+    if not raw_instructions and sys_segments_text:
+        raw_instructions = sys_segments_text[0]
     tools = _extract_tools(payload)
     input_mode = str(payload.get("input_mode") or query_mode or "audio").strip().lower()
     has_video = input_mode == "omni"
     post_instr_parts: list[str] = []
+    if len(sys_segments_text) > 1:
+        post_instr_parts.extend(sys_segments_text[1:])
     explicit_post = payload.get("post_audio_instructions")
     if isinstance(explicit_post, str) and explicit_post.strip():
         post_instr_parts.append(explicit_post.strip())
@@ -786,15 +799,43 @@ def create_app(
                                     }
                                 )
                         elif et == "response.function_call_arguments.done":
+                            call_id = ev.get("call_id")
+                            fn_name = ev.get("name")
+                            raw_args = ev.get("arguments")
+                            try:
+                                parsed_args = json.loads(raw_args) if isinstance(raw_args, str) else (raw_args or {})
+                            except Exception:
+                                parsed_args = {}
+                            ts_now = time.time()
+                            # Emit ModelBest playground FC events (MiniCPM-o-Demo controller.ts)
+                            await send_client(
+                                {
+                                    "type": "response.tool_call.begin",
+                                    "tool_call_id": call_id,
+                                    "unit_index": unit_index,
+                                    "call": {"name": fn_name},
+                                    "server_send_ts": ts_now,
+                                }
+                            )
+                            await send_client(
+                                {
+                                    "type": "response.tool_call.done",
+                                    "tool_call_id": call_id,
+                                    "unit_index": unit_index,
+                                    "call": {"name": fn_name, "arguments": parsed_args},
+                                    "server_send_ts": ts_now,
+                                }
+                            )
+                            # Also emit compact delta event for simpler custom clients
                             await send_client(
                                 {
                                     "type": "response.output.delta",
                                     "kind": "tool_call",
-                                    "call_id": ev.get("call_id"),
-                                    "name": ev.get("name"),
-                                    "arguments": ev.get("arguments"),
+                                    "call_id": call_id,
+                                    "name": fn_name,
+                                    "arguments": raw_args,
                                     "unit_index": unit_index,
-                                    "server_send_ts": time.time(),
+                                    "server_send_ts": ts_now,
                                 }
                             )
                         elif et == "sglang.unit.done":
