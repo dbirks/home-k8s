@@ -136,17 +136,15 @@ data:
       # `instructions` ignored. ~0.45 s for a 3.4 s sentence, 33 s of speech in ~3.5 s (RTF ~0.11). The server
       # runs 4 at once (more = immediate 429, no queue); 4 concurrent share the CPU (each ~4x slower, still
       # faster than real time). prod 3 + dev 1 = the server's 4, so the contributor 429s before the server does.
-      # MiniCPM-o 5.5 (35B-A3B, full-duplex audio + video, #201) on llama.cpp-omni Q4_K_M beside NemoChonk on the
-      # PRO 6000 (apps/minicpm-o.yaml). Realtime door only: GET /v1/realtime?model=minicpm-o-5-5&mode=audio|omni.
-      # NOT the OpenAI realtime schema: MiniCPM's own (session.init -> session.created, input.append {input: {audio:
-      # base64 f32 PCM 16 kHz, 1 s per unit, video_frames: [jpeg b64] in omni mode}}, response.output.delta /
-      # response.done with text + base64 f32 PCM 24 kHz audio). The engine serves ONE duplex session, so prod 1 and
-      # not in the dev contributor. Measured 2026-12-29: one unit per second (real time), first audio ~0.6 s before
-      # the user's trailing silence ends, stops talking within ~1 s of a barge-in.
+      # MiniCPM-o 5.5 (35B-A3B, full-duplex audio + video + FC, #201) on SGLang-Omni W4A16 GPTQ (PR #7171) beside
+      # NemoChonk on the PRO 6000 (apps/minicpm-o-sglang.yaml, :8066 ModelBest-compatible bridge; rollback:
+      # apps/minicpm-o.yaml :8066). Keeps the exact same alias/model id and ModelBest WS schema so clients need NO
+      # payload changes; optional additive `voice` ("default" | "hayley" | "little-my-90s" | "hayley-long") or
+      # raw base64 ref_audio/tts_ref_audio. Shared 126K FP8 KV pool across 4 concurrent sessions.
       - name: minicpm-o
-        url: http://minicpm-o.default.svc.cluster.local:8066
+        url: http://minicpm-o-sglang.default.svc.cluster.local:8066
         protocols: [openai]
-        concurrency: 1
+        concurrency: 4
         models:
           - alias: minicpm-o-5-5
             model: MiniCPM-o-5.5

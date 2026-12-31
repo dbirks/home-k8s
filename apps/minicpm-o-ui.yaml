@@ -7,7 +7,7 @@
 #   gallery : python -m gallery.server on 127.0.0.1:10032 (FC scene presets + tool routes)
 #   ui      : vite preview on :9529 — static UI + same-origin proxy /v1/ and /e/ (ws) -> minicpm-o:8066,
 #             /api/demos + /demos -> gallery, plus upstream's app-side routes.
-# The engine serves ONE realtime session: an open playground tab holds it (Collective callers get "busy").
+# The engine serves FOUR concurrent realtime sessions on SGLang-Omni (apps/minicpm-o-sglang.yaml :8066 bridge).
 #
 # Retention (#98): client/proxy traces, session storage and rendered-audio dirs stay unset (all off by default
 # upstream). Search scenes need SERP/Tavily keys and the subagent scene needs E2B/Claude keys; none are given,
@@ -53,7 +53,7 @@ spec:
           image: ghcr.io/dbirks/minicpm-o-ui:o55-d793664-2@sha256:c3920ef0a448ea18b8e3a79a0e1579d48941ab7328b2392595a3c3f7d6035136
           env:
             - name: PLAYGROUND_API_TARGET
-              value: http://minicpm-o.default.svc.cluster.local:8066
+              value: http://minicpm-o-sglang.default.svc.cluster.local:8066
             # vite preview rejects unknown Host headers; allow the tailnet name and in-cluster names
             # (read by the image's patched vite.config.ts preview.allowedHosts).
             - name: PLAYGROUND_ALLOWED_HOSTS
