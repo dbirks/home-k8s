@@ -230,19 +230,96 @@ def _extract_tools(payload: dict[str, Any]) -> list[dict[str, Any]]:
     return [x for x in out if x["name"]]
 
 
+FC_PREFIX_NO_VIDEO = (
+    "You are operating in duplex Agent mode. The timeline is organized into units of approximately one second. "
+    "In the user_audio_slot, you receive the user's speech for the current unit. When you need to speak, make a "
+    "speak decision in the ai_spoken_slot and generate the text to be spoken during the current unit; otherwise, "
+    "make a listen decision. In the ai_non_spoken_slot, you may generate tool_call content, but you must not "
+    "generate think content; if no additional action is needed, generate no_action. In the input_event_slot, you "
+    "receive tool results or other independent event information. Unless there are other special requirements, you "
+    "must follow these interaction principles: you should not speak while the user is speaking. You should begin "
+    "replying to the user in the unit where the user finishes expressing their intent. If the user's intent can be "
+    "answered without any tool call, you should only generate the text to be spoken in the ai_spoken_slot. If the "
+    "user's request requires a tool call to fulfill, then in that same unit you should begin generating a short "
+    "filler sentence in the ai_spoken_slot to acknowledge the task, and at the same time begin generating the tool "
+    "call content in the ai_non_spoken_slot of that unit. Speak using the voice in the following audio."
+)
+FC_PREFIX_VIDEO = (
+    "You are operating in duplex Agent mode. The timeline is organized into units of approximately one second. "
+    "In the user_video_slot, you receive one frame of the user's video for the current unit. "
+    "In the user_audio_slot, you receive the user's speech for the current unit. When you need to speak, make a "
+    "speak decision in the ai_spoken_slot and generate the text to be spoken during the current unit; otherwise, "
+    "make a listen decision. In the ai_non_spoken_slot, you may generate tool_call content, but you must not "
+    "generate think content; if no additional action is needed, generate no_action. In the input_event_slot, you "
+    "receive tool results or other independent event information. Unless there are other special requirements, you "
+    "must follow these interaction principles: you should not speak while the user is speaking. You should begin "
+    "replying to the user in the unit where the user finishes expressing their intent. If the user's intent can be "
+    "answered without any tool call, you should only generate the text to be spoken in the ai_spoken_slot. If the "
+    "user's request requires a tool call to fulfill, then in that same unit you should begin generating a short "
+    "filler sentence in the ai_spoken_slot to acknowledge the task, and at the same time begin generating the tool "
+    "call content in the ai_non_spoken_slot of that unit. Speak using the voice in the following audio."
+)
+
+
+def _render_minicpm4_tools(tools: list[dict[str, Any]]) -> str:
+    """Render flat OpenAI Realtime tool dicts using OpenBMB's minicpm4_xml format (fc_protocol.py)."""
+    wrapped = [
+        {
+            "type": "function",
+            "function": {
+                "name": t["name"],
+                "description": t.get("description", ""),
+                "parameters": t.get("parameters") or {"type": "object", "properties": {}},
+            },
+        }
+        for t in tools
+    ]
+    return (
+        "You are provided with function signatures within <tools></tools> XML tags:\n"
+        "<tools>\n"
+        + json.dumps(wrapped)
+        + "\n</tools>\n\n"
+        "Tool usage guidelines:\n"
+        "- You may call zero or more functions. If no function calls are needed, just answer normally and do not include any <function ... </function>.\n"
+        "- When calling a function, return an XML object within <function ... </function> using:\n"
+        '<function name="function-name"><param name="param-name">param-value</param></function>\n'
+        "- param-value may be multi-line. If it contains <, & or newline characters, wrap it in a CDATA block: <param name=\"param-name\"><![CDATA[...multi-line value...]]></param>"
+    )
+
+
 def _build_session_update(
     payload: dict[str, Any],
     default_ref_b64: str | None,
     duplex_protocol: str,
     voice_lib: VoiceLibrary | None = None,
     query_voice: str = "",
+    query_mode: str = "",
 ) -> dict[str, Any]:
-    instructions = str(
-        payload.get("system_prompt")
-        or payload.get("instructions")
-        or "You are a helpful voice assistant. Answer briefly in English."
-    )
+    raw_instructions = str(payload.get("system_prompt") or payload.get("instructions") or "").strip()
     tools = _extract_tools(payload)
+    input_mode = str(payload.get("input_mode") or query_mode or "audio").strip().lower()
+    has_video = input_mode == "omni"
+    post_instr_parts: list[str] = []
+    explicit_post = payload.get("post_audio_instructions")
+    if isinstance(explicit_post, str) and explicit_post.strip():
+        post_instr_parts.append(explicit_post.strip())
+
+    # OpenBMB's FC checkpoint expects its duplex Agent slot instructions before the reference audio,
+    # followed by task prompt and serialized <tools> definitions after <|audio_end|>.
+    # Without this prefix, the FC thinker wastes the 45-token non-spoken budget, loops, or stays silent.
+    if duplex_protocol == "fc" and payload.get("use_default_fc_prefix", True) is not False:
+        if raw_instructions and ("ai_spoken_slot" in raw_instructions or "ai_non_spoken_slot" in raw_instructions):
+            instructions = raw_instructions
+        else:
+            instructions = FC_PREFIX_VIDEO if has_video else FC_PREFIX_NO_VIDEO
+            if raw_instructions:
+                post_instr_parts.insert(0, raw_instructions)
+    else:
+        instructions = raw_instructions or "You are a helpful voice assistant. Answer briefly in English."
+
+    if tools and duplex_protocol == "fc" and not any("<tools>" in p for p in post_instr_parts):
+        post_instr_parts.append(_render_minicpm4_tools(tools))
+
     requested_voice = str(payload.get("voice") or query_voice or "").strip()
     named_ref_b64: str | None = None
     if requested_voice and requested_voice != "default":
@@ -250,10 +327,18 @@ def _build_session_update(
             raise ValueError(f"named voice {requested_voice!r} requested, but no voices dir configured")
         named_ref_b64 = voice_lib.get_b64(requested_voice)
 
+    # Named voices default to tts_reference_audio ONLY: keeps Thinker on its calibrated built-in
+    # reference audio (more reliable turn-taking, closer Hayley F0) and avoids caching extra voice
+    # embeddings inside perception (~580 MiB saved per voice). Callers can still pass explicit
+    # ref_audio or set voice_in_thinker=true to also feed Thinker.
+    explicit_ref = payload.get("ref_audio") or payload.get("ref_audio_base64")
     ref_raw = (
-        payload.get("ref_audio")
-        or payload.get("ref_audio_base64")
-        or ({"data": named_ref_b64, "media_type": "audio/wav"} if named_ref_b64 else None)
+        explicit_ref
+        or (
+            {"data": named_ref_b64, "media_type": "audio/wav"}
+            if (named_ref_b64 and payload.get("voice_in_thinker") is True)
+            else None
+        )
         or (
             {"data": default_ref_b64, "media_type": "audio/wav"}
             if (default_ref_b64 and requested_voice != "default")
@@ -263,6 +348,8 @@ def _build_session_update(
     tts_ref_raw = (
         payload.get("tts_ref_audio")
         or payload.get("tts_ref_audio_base64")
+        or ({"data": named_ref_b64, "media_type": "audio/wav"} if named_ref_b64 else None)
+        or explicit_ref
         or ref_raw
     )
     ref_obj = _normalize_ref_audio_obj(ref_raw)
@@ -287,9 +374,8 @@ def _build_session_update(
         sglang_ext["reference_audio"] = ref_obj
     if tts_ref_obj is not None:
         sglang_ext["tts_reference_audio"] = tts_ref_obj
-    post_instr = payload.get("post_audio_instructions")
-    if isinstance(post_instr, str) and post_instr.strip():
-        sglang_ext["post_audio_instructions"] = post_instr
+    if post_instr_parts:
+        sglang_ext["post_audio_instructions"] = "\n\n".join(post_instr_parts)
 
     session_obj: dict[str, Any] = {
         "instructions": instructions,
@@ -514,8 +600,14 @@ def create_app(
 
             try:
                 query_voice = str(websocket.query_params.get("voice") or "")
+                query_mode = str(websocket.query_params.get("mode") or "")
                 update_ev = _build_session_update(
-                    init_payload, default_ref_b64, duplex_protocol, voice_lib=voice_lib, query_voice=query_voice
+                    init_payload,
+                    default_ref_b64,
+                    duplex_protocol,
+                    voice_lib=voice_lib,
+                    query_voice=query_voice,
+                    query_mode=query_mode,
                 )
             except ValueError as exc:
                 await send_client(_error_payload("invalid_request", str(exc), "client_error"))
