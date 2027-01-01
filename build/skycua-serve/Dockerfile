@@ -1,6 +1,6 @@
 # SkyCUA-27B inference server (Accio-org/SkyCUA + quantized_backbone.patch for NVFP4/FP8/MXFP4).
 # Built by .github/workflows/build-skycua-serve.yaml.
-ARG BASE_IMAGE=docker.io/nvidia/cuda:13.0.3-devel-ubuntu24.04
+ARG BASE_IMAGE=docker.io/nvidia/cuda:13.5.1-devel-ubuntu24.04
 FROM ${BASE_IMAGE}
 
 ARG SKYCUA_REV=41490cd327296e3fdfae4b166487cea679f2cfa6
