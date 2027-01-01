@@ -67,7 +67,7 @@ spec:
   interval: 1h
   url: https://github.com/Project-HAMi/amd-device-plugin
   ref:
-    tag: amd-gpu-helm-0.0.3
+    tag: v0.0.4
   ignore: |
     # only the chart is needed
     /*
@@ -99,7 +99,7 @@ spec:
     dp:
       image:
         repository: ghcr.io/project-hami/amd-device-plugin
-        tag: "0.0.3"            # pinned explicitly; chart appVersion alone would not be safe
+        tag: "0.0.4"            # pinned explicitly; chart appVersion alone would not be safe
       hostHookPath: /var/lib/hami-amd      # Talos: /usr/local is read-only
       # splitCount 0 = auto -> 2 shares per gfx12 card. PROVEN WRONG for this node's purpose:
       # a probe pod requesting amd.com/gpu: 2 was bound to ONE physical card twice
