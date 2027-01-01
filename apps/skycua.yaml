@@ -1,0 +1,147 @@
+# ============================================================================
+# SkyCUA-27B (NVFP4 hybrid) on the laptop RTX 5090 (talos-8me-tcy), issue #205.
+#
+# Model:
+#   backbone/: RedHatAI/Qwen3.8-27B-NVFP4 @ e1c2687c627d831da064fc52c589cd5e175bf59a
+#              (visual/lm_head/embed/GDN-norms BF16/FP32, attn+last-8-MLPs FP8, layers 0-55 MLPs NVFP4, ~22.2 GiB)
+#   policy/:   Accio-Lab/SkyCUA-27B @ 776b59b67a309a631ce18260904ab1b257b3dd58
+#              (FP32 spatial head + 8 latent slots + toggleable PEFT LoRA, ~1.30 GiB)
+#   PVC:       skycua-27b-nvfp4-models (apps/skycua-models.yaml)
+#
+# Image: ghcr.io/dbirks/skycua:cuda130-nvfp4-v1 (built by .github/workflows/build-skycua-serve.yaml
+#        from Accio-org/SkyCUA @ 41490cd + build/skycua-serve/quantized_backbone.patch).
+#
+# GPU: Whole laptop RTX 5090 (32,607 MiB). Valen-Decision and Caesura-TTS are parked at replicas 0.
+#      HAMi ledger = 32500 MiB with CUDA_DISABLE_CONTROL=true (no gpucores).
+#
+# Endpoints (ClusterIP svc/skycua:8000):
+#   GET  /healthz, /readyz, /v1/cua/info
+#   POST /v1/cua/act  (SkyCUA V1 wire format — not OpenAI /v1/chat/completions)
+#
+# Verify:
+#   kubectl --context admin@home port-forward svc/skycua 18000:8000
+#   uv run tests/bench_skycua.py --endpoint http://127.0.0.1:18000
+#
+# Rollback: set replicas: 0 here; restore apps/valen-decision.yaml + apps/caesura-tts.yaml to replicas: 1
+#           and uncomment their blocks in apps/llm-collective-contributor*.yaml.
+# ============================================================================
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: skycua-cache
+  namespace: default
+spec:
+  accessModes: ["ReadWriteOnce"]
+  storageClassName: local-path
+  resources:
+    requests:
+      storage: 10Gi
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: skycua
+  namespace: default
+  labels: { app.kubernetes.io/name: skycua }
+spec:
+  replicas: 1
+  strategy: { type: Recreate }
+  selector:
+    matchLabels: { app.kubernetes.io/name: skycua }
+  template:
+    metadata:
+      labels: { app.kubernetes.io/name: skycua }
+      annotations:
+        nvidia.com/use-gputype: "GeForce RTX 5090"
+    spec:
+      runtimeClassName: nvidia
+      enableServiceLinks: false
+      automountServiceAccountToken: false
+      nodeSelector: { kubernetes.io/hostname: talos-8me-tcy, home-k8s/egpu: rtx5090 }
+      terminationGracePeriodSeconds: 60
+      initContainers:
+        - name: wait-models
+          image: docker.io/library/python:3.12-slim@sha256:d348349087e79cfc52b4a3eda389c62ff9cee8f71f01cafb9e0f4e3e7eb70c14
+          command: ["sh", "-c", "until [ -f /models/.verified-e1c2687c-776b59b6 ]; do echo waiting for SkyCUA-27B NVFP4 weights; sleep 15; done"]
+          resources:
+            requests: { cpu: 10m, memory: 16Mi }
+            limits: { memory: 64Mi }
+          volumeMounts:
+            - { name: models, mountPath: /models, readOnly: true }
+      containers:
+        - name: main
+          image: ghcr.io/dbirks/skycua:cuda130-nvfp4-v1@sha256:ab8e31a29c177a7855538613d7d18232f230852e1279f743ffa4e549d725f7f2
+          command: ["/opt/skycua/bin/skycua-serve"]
+          args:
+            - --base
+            - /models/skycua-27b-nvfp4/backbone
+            - --delta
+            - /models/skycua-27b-nvfp4/policy
+            - --backend
+            - vllm
+            - --host
+            - 0.0.0.0
+            - --port
+            - "8000"
+            - --max-model-len
+            - "32768"
+          env:
+            - { name: NVIDIA_VISIBLE_DEVICES, value: "all" }
+            - { name: CUDA_DISABLE_CONTROL, value: "true" }
+            - { name: PYTORCH_CUDA_ALLOC_CONF, value: "expandable_segments:True" }
+            - { name: SKYCUA_ALLOW_QUANTIZED_BACKBONE, value: "1" }
+            - { name: SKYCUA_KV_CACHE_DTYPE, value: "fp8" }
+            - { name: SKYCUA_KV_CACHE_BYTES, value: "2147483648" }
+            - { name: VLLM_LOGGING_LEVEL, value: "INFO" }
+            - { name: HF_HUB_OFFLINE, value: "1" }
+            - { name: TRANSFORMERS_OFFLINE, value: "1" }
+            - { name: PYTHONUNBUFFERED, value: "1" }
+            - { name: XDG_CACHE_HOME, value: "/cache" }
+            - { name: TRITON_CACHE_DIR, value: "/cache/triton" }
+            - { name: TORCHINDUCTOR_CACHE_DIR, value: "/cache/torch" }
+            - { name: VLLM_CACHE_ROOT, value: "/cache/vllm" }
+            - { name: FLASHINFER_WORKSPACE_BASE, value: "/cache/flashinfer" }
+          ports:
+            - { name: http, containerPort: 8000 }
+          startupProbe:
+            httpGet: { path: /readyz, port: http }
+            periodSeconds: 5
+            timeoutSeconds: 5
+            failureThreshold: 120
+          readinessProbe:
+            httpGet: { path: /readyz, port: http }
+            periodSeconds: 10
+            timeoutSeconds: 5
+          livenessProbe:
+            httpGet: { path: /healthz, port: http }
+            periodSeconds: 20
+            timeoutSeconds: 5
+            failureThreshold: 6
+          resources:
+            requests: { cpu: "2", memory: 4Gi }
+            limits: { nvidia.com/gpu: "1", nvidia.com/gpumem: "32500", cpu: "8", memory: 22Gi }
+          volumeMounts:
+            - { name: models, mountPath: /models, readOnly: true }
+            - { name: cache, mountPath: /cache }
+            - { name: cache, mountPath: /root/.cache/triton, subPath: triton }
+            - { name: cache, mountPath: /root/.cache/torch, subPath: torch }
+            - { name: dshm, mountPath: /dev/shm }
+      volumes:
+        - name: models
+          persistentVolumeClaim: { claimName: skycua-27b-nvfp4-models }
+        - name: cache
+          persistentVolumeClaim: { claimName: skycua-cache }
+        - name: dshm
+          emptyDir: { medium: Memory, sizeLimit: 4Gi }
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: skycua
+  namespace: default
+  labels: { app.kubernetes.io/name: skycua }
+spec:
+  type: ClusterIP
+  selector: { app.kubernetes.io/name: skycua }
+  ports:
+    - { name: http, port: 8000, targetPort: http }
