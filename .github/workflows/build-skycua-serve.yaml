@@ -1,0 +1,90 @@
+name: build-skycua-serve
+
+# SkyCUA-27B inference server (Accio-org/SkyCUA + quantized_backbone.patch) on CUDA 13.0.3 devel + pinned vLLM.
+# Manual trigger only. Usage:
+#   gh workflow run build-skycua-serve.yaml -f tag=cuda130-nvfp4-v1
+on:
+  workflow_dispatch:
+    inputs:
+      skycua_rev:
+        description: "github.com/Accio-org/SkyCUA commit SHA"
+        default: "41490cd327296e3fdfae4b166487cea679f2cfa6"
+        required: true
+      tag:
+        description: "Image tag to push (ghcr.io/dbirks/skycua-serve:<tag>)"
+        default: "cuda130-nvfp4-v1"
+        required: true
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Free disk space
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc \
+            /opt/hostedtoolcache/CodeQL /usr/local/share/boost "$AGENT_TOOLSDIRECTORY" || true
+          sudo docker image prune --all --force || true
+          df -h /
+
+      - name: Log in to GHCR
+        run: echo "${{ secrets.GITHUB_TOKEN }}" | docker login ghcr.io -u ${{ github.actor }} --password-stdin
+
+      - name: Build
+        run: |
+          docker build \
+            --build-arg SKYCUA_REV=${{ inputs.skycua_rev }} \
+            --label org.opencontainers.image.source=https://github.com/${{ github.repository }} \
+            -t ghcr.io/dbirks/skycua-serve:${{ inputs.tag }} \
+            build/skycua-serve
+
+      - name: Smoke check imports and quantized proxy + PEFT LoRA
+        run: |
+          docker run --rm ghcr.io/dbirks/skycua-serve:${{ inputs.tag }} /opt/skycua/bin/python -c '
+          import torch, vllm, transformers, peft, fla
+          from peft import LoraConfig, get_peft_model
+          import skycua.serving.launch
+          import skycua.serving.vllm_unified.qwen35_engine
+          from skycua.serving.vllm_unified.vllm_overlay.qwen35_adapters import (
+              _FusedVllmRunner, _VllmLinearProxy,
+          )
+          print("versions:", torch.__version__, vllm.__version__, transformers.__version__, peft.__version__)
+
+          # Verify _VllmLinearProxy + _FusedVllmRunner work under PEFT LoraConfig
+          class DummyVllmFused(torch.nn.Module):
+              def __init__(self):
+                  super().__init__()
+                  self.lin = torch.nn.Linear(64, 48, bias=False, dtype=torch.bfloat16)
+              def forward(self, x):
+                  return self.lin(x), None
+
+          class ToyModel(torch.nn.Module):
+              def __init__(self):
+                  super().__init__()
+                  fused = DummyVllmFused()
+                  runner = _FusedVllmRunner(fused, (32, 16))
+                  self.gate_proj = _VllmLinearProxy(64, 32, torch.device("cpu"), runner, slice_idx=0)
+                  self.up_proj = _VllmLinearProxy(64, 16, torch.device("cpu"), runner, slice_idx=1)
+              def forward(self, x):
+                  return self.gate_proj(x), self.up_proj(x)
+
+          m = ToyModel()
+          cfg = LoraConfig(r=8, lora_alpha=16, target_modules=["gate_proj", "up_proj"], bias="none")
+          wrapped = get_peft_model(m, cfg, autocast_adapter_dtype=True)
+          x = torch.randn(1, 5, 64, dtype=torch.bfloat16)
+          g, u = wrapped(x)
+          assert g.shape == (1, 5, 32) and g.is_contiguous() and g.dtype == torch.bfloat16
+          assert u.shape == (1, 5, 16) and u.is_contiguous() and u.dtype == torch.bfloat16
+          assert any(".lora_A." in n and p.dtype == torch.float32 for n, p in wrapped.named_parameters())
+          print("OK: all imports, _VllmLinearProxy, _FusedVllmRunner, and PEFT LoRA verified")
+          '
+
+      - name: Push to GHCR
+        run: |
+          docker push ghcr.io/dbirks/skycua-serve:${{ inputs.tag }}
+          docker inspect --format '{{index .RepoDigests 0}}' ghcr.io/dbirks/skycua-serve:${{ inputs.tag }}

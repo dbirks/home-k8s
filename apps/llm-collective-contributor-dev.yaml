@@ -119,29 +119,31 @@ data:
             inputs: [text, image]   # Radiance IQ4R pack: BF16 vision tower
       # Valen-Decision-1.5-9B FP8 + AmphionLive-VoiceControl-9B NF4 on the laptop RTX 5090 (#196); same backends as prod
       # (see the prod contributor for notes). Dev at concurrency 1 each, 2026-12-23, user request.
-      - name: valen-decision
-        url: http://valen-decision.default.svc.cluster.local:8000
-        protocols: [openai]
-        concurrency: 1
-        models:
-          - alias: valen-decision-1-5-9b
-            model: valen
-            types: [decision]
-            inputs: [text, image]
+      # PARKED 2027-01-01 (#205): RTX 5090 lent to SkyCUA-27B NVFP4. Rollback = uncomment + valen-decision replicas 1.
+      # - name: valen-decision
+      #   url: http://valen-decision.default.svc.cluster.local:8000
+      #   protocols: [openai]
+      #   concurrency: 1
+      #   models:
+      #     - alias: valen-decision-1-5-9b
+      #       model: valen
+      #       types: [decision]
+      #       inputs: [text, image]
       # (PARKED, block below) Spero-1 TTS fast mode, BF16, laptop RTX 5090 beside Valen (apps/spero-tts.yaml), 2026-12-26, #197. POST /v1/audio/speech
       # (wav | pcm | ulaw; stream=true -> raw PCM16 24 kHz), voices spero-f1 (default) / spero-m1. The server runs ONE synthesis
       # at a time (others wait up to 120 s, then 503), so prod 1 + dev 1.
       # Caesura 0.6B v1.3 TTS, laptop RTX 5090 beside Valen (apps/caesura-tts.yaml), 2026-12-26, #199. POST /v1/audio/speech
       # (wav | pcm; stream=true + pcm -> raw PCM16 24 kHz), 23 built-in voices (en default owen), extra fields lang, emotion,
       # level, strength, text_strength, seed. ONE generation at a time (others wait up to 120 s, then 503): concurrency 1.
-      - name: caesura-tts
-        url: http://caesura-tts.default.svc.cluster.local:8000
-        protocols: [openai]
-        concurrency: 1
-        models:
-          - alias: caesura-0-6b   # aliases allow no dots; the server answers to caesura-0.6b
-            model: caesura-0.6b
-            types: [speech]
+      # PARKED 2027-01-01 (#205): RTX 5090 lent to SkyCUA-27B NVFP4. Rollback = uncomment + caesura-tts replicas 1.
+      # - name: caesura-tts
+      #   url: http://caesura-tts.default.svc.cluster.local:8000
+      #   protocols: [openai]
+      #   concurrency: 1
+      #   models:
+      #     - alias: caesura-0-6b   # aliases allow no dots; the server answers to caesura-0.6b
+      #       model: caesura-0.6b
+      #       types: [speech]
       # PARKED 2026-12-26 (#199): Spero-1 replaced on the 5090 by Caesura. Rollback = uncomment + spero-tts replicas 1.
       # - name: spero-tts
       #   url: http://spero-tts.default.svc.cluster.local:8000

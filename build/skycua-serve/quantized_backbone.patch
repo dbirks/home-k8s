@@ -1,0 +1,313 @@
+diff --git a/src/skycua/native_checkpoint.py b/src/skycua/native_checkpoint.py
+index f879f06..1bf3b17 100644
+--- a/src/skycua/native_checkpoint.py
++++ b/src/skycua/native_checkpoint.py
+@@ -2,6 +2,7 @@
+ from dataclasses import replace
+ import hashlib
+ import json
++import os
+ from pathlib import Path
+ 
+ from . import native_protocol as protocol
+@@ -137,6 +138,14 @@ def verify_checkpoint(base, directory, *, format_version, system_prompt_variant=
+             or not isinstance(actual, dict) or set(actual) != set(DOMAINS)):
+         raise ValueError("Missing or incompatible checkpoint format signature")
+     expected = signatures(base, directory, metadata)
++    allow_quant = (
++        os.getenv("SKYCUA_ALLOW_QUANTIZED_BACKBONE") == "1"
++        and "quantization_config" in json.loads((Path(base) / "config.json").read_text())
++    )
+     for domain, signature in expected.items():
++        if allow_quant:
++            # Quantized backbone swaps only modify backbone/config.json (adding quantization_config);
++            # template, tokenizer, prompts, visual profile, and policy weights remain strictly checked.
++            signature = replace(signature, base_model=actual[domain]["base_model"])
+         require_format_signature(signature, actual[domain])
+     return expected
+diff --git a/src/skycua/serving/launch.py b/src/skycua/serving/launch.py
+index 070e961..414e115 100644
+--- a/src/skycua/serving/launch.py
++++ b/src/skycua/serving/launch.py
+@@ -40,7 +40,8 @@ def main():
+         if not args.base or not args.delta:
+             p.error("Supply --model, or both --base and --delta for training checkpoints")
+         base, delta = args.base.resolve(), args.delta.resolve()
+-        for f in (base/"config.json", delta/"config.json", delta/"delta.safetensors"):
++        from ..bundle import policy_weights
++        for f in (base/"config.json", delta/"config.json", policy_weights(delta)):
+             if not f.is_file():
+                 p.error(f"Missing {f.name} in the supplied local directories")
+     native_format(base)
+diff --git a/src/skycua/serving/vllm_unified/qwen35_engine.py b/src/skycua/serving/vllm_unified/qwen35_engine.py
+index 10e496d..901f5a4 100644
+--- a/src/skycua/serving/vllm_unified/qwen35_engine.py
++++ b/src/skycua/serving/vllm_unified/qwen35_engine.py
+@@ -34,26 +34,38 @@ class Qwen35Backend:
+         LLM, self.sampling = require_vllm()
+         from .vllm_overlay.qwen35_fast import Qwen35Fast
+ 
+-        cfg = json.loads((Path(model) / "config.json").read_text()).get("text_config", {})
++        full_cfg = json.loads((Path(model) / "config.json").read_text())
++        cfg = full_cfg.get("text_config", {})
++        allow_quant = os.getenv("SKYCUA_ALLOW_QUANTIZED_BACKBONE") == "1"
++        is_quantized = bool(full_cfg.get("quantization_config"))
+         # Only the two replayed dense configurations used FP8 KV. Leave
+         # other cache dtypes opt-in until separately checked.
+         shape = (cfg.get("num_hidden_layers"), cfg.get("hidden_size"))
+-        verified = (shape in {(32, 4096), (64, 5120)}
+-                    and (llm_options or {}).get("kv_cache_dtype", "fp8") == "fp8")
++        kv_dtype = os.getenv("SKYCUA_KV_CACHE_DTYPE", (llm_options or {}).get("kv_cache_dtype", "fp8"))
++        verified = shape in {(32, 4096), (64, 5120)} and kv_dtype == "fp8"
++        enforce_eager = os.getenv("SKYCUA_ENFORCE_EAGER") == "1"
+         options = {
+             "max_model_len": self.max_model_len if max_model_len is None else max_model_len,
+             "max_num_seqs": 1,
+-            "max_num_batched_tokens": 4096,
++            "max_num_batched_tokens": int(os.getenv("SKYCUA_MAX_BATCHED_TOKENS", "4096")),
+             "enable_chunked_prefill": True,
+             "enable_prefix_caching": prefix_cache_enabled(verified=verified),
+             "limit_mm_per_prompt": {"image": 10, "video": 0},
+-            "kv_cache_dtype": "fp8",
+-            "compilation_config": dict(graph_options(), decode_cudagraph_capture_request_sizes=[1]),
++            "kv_cache_dtype": kv_dtype,
+         }
++        if enforce_eager:
++            options["enforce_eager"] = True
++        else:
++            options["compilation_config"] = dict(graph_options(), decode_cudagraph_capture_request_sizes=[1])
++        if os.getenv("SKYCUA_GPU_MEMORY_UTILIZATION"):
++            options["gpu_memory_utilization"] = float(os.environ["SKYCUA_GPU_MEMORY_UTILIZATION"])
++        if os.getenv("SKYCUA_KV_CACHE_BYTES"):
++            options["kv_cache_memory_bytes"] = int(os.environ["SKYCUA_KV_CACHE_BYTES"])
+         options.update(llm_options or {})
+-        if (options.get("kv_cache_dtype") not in ("auto", "bfloat16", "fp8")
+-                or options.get("quantization") or options.get("quantization_config")):
+-            raise ValueError("Expected dense BF16 weights and auto, BF16 or FP8 KV")
++        if options.get("kv_cache_dtype") not in ("auto", "bfloat16", "fp8"):
++            raise ValueError("Expected auto, BF16 or FP8 KV")
++        if (is_quantized or options.get("quantization") or options.get("quantization_config")) and not allow_quant:
++            raise ValueError("Expected dense BF16 weights (or set SKYCUA_ALLOW_QUANTIZED_BACKBONE=1)")
+         if options.get("tensor_parallel_size", 1) != 1 or options.get("pipeline_parallel_size", 1) != 1:
+             raise ValueError("Qwen35Backend requires one local rank")
+         self.max_model_len = options["max_model_len"]
+diff --git a/src/skycua/serving/vllm_unified/vllm_overlay/qwen35_adapters.py b/src/skycua/serving/vllm_unified/vllm_overlay/qwen35_adapters.py
+index 98a21ab..c6b8866 100644
+--- a/src/skycua/serving/vllm_unified/vllm_overlay/qwen35_adapters.py
++++ b/src/skycua/serving/vllm_unified/vllm_overlay/qwen35_adapters.py
+@@ -13,8 +13,117 @@ import torch
+ from safetensors.torch import load_file
+ 
+ 
++def _is_quantized_linear(mod) -> bool:
++    if not hasattr(mod, "weight"):
++        return True
++    if mod.weight.dtype != torch.bfloat16:
++        return True
++    qm = getattr(mod, "quant_method", None)
++    return qm is not None and type(qm).__name__ != "UnquantizedLinearMethod"
++
++
++class _FusedVllmRunner:
++    """Share one fused quantized vLLM linear call across its logical HF slices."""
++
++    def __init__(self, vllm_mod, split_sizes: tuple[int, ...]):
++        self.vllm_mod = vllm_mod
++        self.split_sizes = tuple(split_sizes)
++        self._last_x = None
++        self._pending: dict[int, torch.Tensor] = {}
++
++    def forward_slice(self, x: torch.Tensor, idx: int) -> torch.Tensor:
++        if x is self._last_x and idx in self._pending:
++            out = self._pending.pop(idx)
++            if not self._pending:
++                self._last_x = None
++            return out
++        orig_shape = x.shape
++        x2d = x.reshape(-1, orig_shape[-1])
++        if x2d.dtype != torch.bfloat16:
++            x2d = x2d.to(torch.bfloat16)
++        y = self.vllm_mod(x2d)
++        if isinstance(y, tuple):
++            y = y[0]
++        chunks = y.split(self.split_sizes, dim=-1)
++        self._last_x = x
++        self._pending = {
++            i: chunks[i].reshape(*orig_shape[:-1], self.split_sizes[i]).contiguous()
++            for i in range(len(self.split_sizes))
++            if i != idx
++        }
++        return chunks[idx].reshape(*orig_shape[:-1], self.split_sizes[idx]).contiguous()
++
++
++class _VllmLinearProxy(torch.nn.Linear):
++    """nn.Linear subclass delegating forward to a live quantized vLLM linear module."""
++
++    def __init__(
++        self,
++        in_features: int,
++        out_features: int,
++        device: torch.device,
++        runner,
++        slice_idx: int | None = None,
++        truncate_out: int | None = None,
++    ):
++        torch.nn.Module.__init__(self)
++        self.in_features = in_features
++        self.out_features = out_features
++        self.register_parameter(
++            "weight",
++            torch.nn.Parameter(torch.empty(0, dtype=torch.bfloat16, device=device), requires_grad=False),
++        )
++        self.register_parameter("bias", None)
++        # Store outside _modules so HF named_parameters/state_dict/.to() never touch vLLM tensors.
++        object.__setattr__(self, "_runner", runner)
++        object.__setattr__(self, "_slice_idx", slice_idx)
++        object.__setattr__(self, "_truncate_out", truncate_out)
++
++    def forward(self, x: torch.Tensor) -> torch.Tensor:
++        if self._slice_idx is not None:
++            return self._runner.forward_slice(x, self._slice_idx)
++        orig_shape = x.shape
++        x2d = x.reshape(-1, orig_shape[-1])
++        if x2d.dtype != torch.bfloat16:
++            x2d = x2d.to(torch.bfloat16)
++        y = self._runner(x2d)
++        if isinstance(y, tuple):
++            y = y[0]
++        if self._truncate_out is not None:
++            y = y[..., : self._truncate_out]
++        return y.reshape(*orig_shape[:-1], self.out_features).contiguous()
++
++
++def _bind_or_proxy_fused(vllm_mod, hf_parent, hf_attrs: tuple[str, ...], split_sizes: tuple[int, ...],
++                         prefix: str, views: dict, proxies: list, device: torch.device):
++    if _is_quantized_linear(vllm_mod):
++        expected = tuple(getattr(hf_parent, a).out_features for a in hf_attrs)
++        if tuple(split_sizes) != expected:
++            raise ValueError(f"Quantized split mismatch on {prefix}: {split_sizes} vs {expected}")
++        runner = _FusedVllmRunner(vllm_mod, expected)
++        for idx, attr in enumerate(hf_attrs):
++            hf_lin = getattr(hf_parent, attr)
++            proxies.append((hf_parent, attr, _VllmLinearProxy(
++                hf_lin.in_features, hf_lin.out_features, device, runner, slice_idx=idx,
++            )))
++    else:
++        for attr, view in zip(hf_attrs, vllm_mod.weight.split(split_sizes, 0), strict=True):
++            views[f"{prefix}.{attr}.weight"] = view
++
++
++def _bind_or_proxy_single(vllm_mod, hf_parent, hf_attr: str, prefix: str, views: dict, proxies: list,
++                          device: torch.device):
++    if _is_quantized_linear(vllm_mod):
++        hf_lin = getattr(hf_parent, hf_attr)
++        proxies.append((hf_parent, hf_attr, _VllmLinearProxy(
++            hf_lin.in_features, hf_lin.out_features, device, vllm_mod,
++        )))
++    else:
++        views[f"{prefix}.{hf_attr}.weight"] = vllm_mod.weight
++
++
+ def projection_views(layer):
+-    """Yield HF relative paths and zero-copy slices of one live decoder layer."""
++    """Yield HF relative paths and zero-copy slices of one unquantized BF16 decoder layer."""
+     mlp = layer.mlp
+     gate, up = mlp.gate_up_proj.weight.split(mlp.gate_up_proj.output_sizes, 0)
+     yield "mlp.gate_proj", gate
+@@ -59,18 +168,72 @@ def shared_backbone(live, path):
+     with init_empty_weights(include_buffers=False):
+         base = Qwen3_5ForConditionalGeneration(config).requires_grad_(False)
+     lm = live.language_model.model
++    device = lm.embed_tokens.weight.device
+     if (
+         len(lm.layers) != config.text_config.num_hidden_layers
+         or lm.embed_tokens.weight.dtype != torch.bfloat16
+     ):
+-        raise ValueError("Expected a complete BF16 dense Qwen3.5 replica")
+-    views = {
+-        f"model.language_model.layers.{i}.{name}.weight": tensor
+-        for i, layer in enumerate(lm.layers)
+-        for name, tensor in projection_views(layer)
+-    }
++        raise ValueError("Expected a complete BF16-embedding dense Qwen3.5 replica")
++
++    views: dict[str, torch.Tensor] = {}
++    proxies: list[tuple[torch.nn.Module, str, _VllmLinearProxy]] = []
++    hf_layers = base.model.language_model.layers
++    for i, (vllm_layer, hf_layer) in enumerate(zip(lm.layers, hf_layers, strict=True)):
++        lp = f"model.language_model.layers.{i}"
++        _bind_or_proxy_fused(
++            vllm_layer.mlp.gate_up_proj, hf_layer.mlp, ("gate_proj", "up_proj"),
++            tuple(vllm_layer.mlp.gate_up_proj.output_sizes), f"{lp}.mlp", views, proxies, device,
++        )
++        _bind_or_proxy_single(
++            vllm_layer.mlp.down_proj, hf_layer.mlp, "down_proj", f"{lp}.mlp", views, proxies, device,
++        )
++        if hasattr(vllm_layer, "self_attn"):
++            attn = vllm_layer.self_attn
++            kv = attn.kv_size
++            total_out = getattr(attn.qkv_proj, "output_size", None)
++            if total_out is None:
++                total_out = sum(attn.qkv_proj.output_sizes) if hasattr(attn.qkv_proj, "output_sizes") else attn.qkv_proj.weight.shape[0]
++            q = total_out - 2 * kv
++            if q not in (attn.q_size, 2 * attn.q_size):
++                raise ValueError("Invalid gated query width")
++            _bind_or_proxy_fused(
++                attn.qkv_proj, hf_layer.self_attn, ("q_proj", "k_proj", "v_proj"),
++                (q, kv, kv), f"{lp}.self_attn", views, proxies, device,
++            )
++            _bind_or_proxy_single(
++                attn.o_proj, hf_layer.self_attn, "o_proj", f"{lp}.self_attn", views, proxies, device,
++            )
++        else:
++            gdn = vllm_layer.linear_attn
++            if gdn.qkvz_layout != "flat":
++                raise ValueError("Dense Qwen3.5 requires flat GDN packing")
++            qkvz_sizes = gdn.in_proj_qkvz.output_sizes
++            _bind_or_proxy_fused(
++                gdn.in_proj_qkvz, hf_layer.linear_attn, ("in_proj_qkv", "in_proj_z"),
++                (sum(qkvz_sizes[:-1]), qkvz_sizes[-1]), f"{lp}.linear_attn", views, proxies, device,
++            )
++            _bind_or_proxy_fused(
++                gdn.in_proj_ba, hf_layer.linear_attn, ("in_proj_b", "in_proj_a"),
++                tuple(gdn.in_proj_ba.output_sizes), f"{lp}.linear_attn", views, proxies, device,
++            )
++            _bind_or_proxy_single(
++                gdn.out_proj, hf_layer.linear_attn, "out_proj", f"{lp}.linear_attn", views, proxies, device,
++            )
++
++    if _is_quantized_linear(live.language_model.lm_head):
++        proxies.append((base, "lm_head", _VllmLinearProxy(
++            base.lm_head.in_features, base.lm_head.out_features, device,
++            live.language_model.lm_head, truncate_out=base.lm_head.out_features,
++        )))
++
++    for parent, attr, proxy in proxies:
++        setattr(parent, attr, proxy)
++
++    proxied_weights = {f"{name}.weight" for name, mod in base.named_modules() if isinstance(mod, _VllmLinearProxy)}
+     state = {}
+     for name, param in base.named_parameters():
++        if name in proxied_weights:
++            continue
+         weight = views.get(name)
+         if weight is None:
+             if name.startswith("model.visual."):
+@@ -87,9 +250,15 @@ def shared_backbone(live, path):
+             raise ValueError(f"Invalid shape for {name}: {weight.shape} vs {param.shape}")
+         # Separate Parameter identities so GDN precision promotion cannot change native weights.
+         state[name] = weight.detach()
+-    base.load_state_dict(state, assign=True, strict=True)
++    missing, unexpected = base.load_state_dict(state, assign=True, strict=False)
++    bad_missing = [k for k in missing if k not in proxied_weights]
++    if bad_missing or unexpected:
++        raise ValueError(f"Unbound backbone params: missing={bad_missing[:5]} unexpected={unexpected[:5]}")
++    meta_params = [n for n, p in base.named_parameters() if p.is_meta]
++    if meta_params:
++        raise ValueError(f"Meta tensors remain in shared backbone: {meta_params[:5]}")
+     base.generation_config = GenerationConfig.from_pretrained(path, local_files_only=True)
+-    return base.to(lm.embed_tokens.weight.device)
++    return base.to(device)
+ 
+ 
+ def load(live, model_path, delta_path):

@@ -316,7 +316,7 @@ metadata:
   namespace: default
   labels: { app.kubernetes.io/name: caesura-tts }
 spec:
-  replicas: 1
+  replicas: 0   # PARKED 2027-01-01 (#205): RTX 5090 lent to SkyCUA-27B NVFP4. Rollback = replicas 1 + uncomment Collective blocks.
   strategy: { type: Recreate }
   selector:
     matchLabels: { app.kubernetes.io/name: caesura-tts }

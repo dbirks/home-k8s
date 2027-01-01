@@ -54,7 +54,7 @@ metadata:
   namespace: default
   labels: { app.kubernetes.io/name: valen-decision }
 spec:
-  replicas: 1                                    # 2026-12-23: apps/muse-glimmer.yaml is at 0 (Glimmer moved to bigly)
+  replicas: 0                                    # PARKED 2027-01-01 (#205): RTX 5090 lent to SkyCUA-27B NVFP4; was LIVE 2026-12-23..2027-01-01. Rollback = replicas 1 + uncomment Collective blocks.
   strategy: { type: Recreate }
   selector:
     matchLabels: { app.kubernetes.io/name: valen-decision }

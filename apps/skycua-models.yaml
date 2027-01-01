@@ -1,0 +1,124 @@
+# ============================================================================
+# SkyCUA-27B hybrid NVFP4 weights on the laptop RTX 5090 (talos-8me-tcy), issue #205.
+# Backbone: RedHatAI/Qwen3.8-27B-NVFP4 @ e1c2687c627d831da064fc52c589cd5e175bf59a
+#   - compressed-tensors: visual BF16, lm_head BF16, embed_tokens BF16, GDN in_proj_a/b + norms unquantized,
+#     self_attn + linear_attn.(in_proj_qkv,in_proj_z,out_proj) + layers 56-63 MLPs in FP8, layers 0-55 MLPs NVFP4.
+#   - Byte-for-byte SHA-256 match with Accio-Lab/SkyCUA-27B/backbone on tokenizer.json, tokenizer_config.json,
+#     chat_template.jinja, and preprocessor_config.json.
+# Policy: Accio-Lab/SkyCUA-27B @ 776b59b67a309a631ce18260904ab1b257b3dd58 (policy/ only: config.json + 1.40 GB FP32 weights).
+# Layout:
+#   /models/skycua-27b-nvfp4/backbone/
+#   /models/skycua-27b-nvfp4/policy/  (with delta.safetensors -> model.safetensors symlink)
+#   /models/.verified-e1c2687c-776b59b6
+# ============================================================================
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: skycua-27b-nvfp4-models
+  namespace: default
+spec:
+  accessModes: ["ReadWriteOnce"]
+  storageClassName: local-path
+  resources:
+    requests:
+      storage: 35Gi
+---
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: skycua-27b-nvfp4-download
+  namespace: default
+spec:
+  ttlSecondsAfterFinished: 86400
+  backoffLimit: 4
+  template:
+    spec:
+      restartPolicy: OnFailure
+      enableServiceLinks: false
+      automountServiceAccountToken: false
+      nodeSelector: { kubernetes.io/hostname: talos-8me-tcy, home-k8s/egpu: rtx5090 }
+      containers:
+        - name: download
+          image: docker.io/library/python:3.12-slim@sha256:d348349087e79cfc52b4a3eda389c62ff9cee8f71f01cafb9e0f4e3e7eb70c14
+          command: ["/bin/bash", "-c"]
+          args:
+            - |
+              set -euo pipefail
+              BB_REPO=RedHatAI/Qwen3.8-27B-NVFP4
+              BB_REV=e1c2687c627d831da064fc52c589cd5e175bf59a
+              POL_REPO=Accio-Lab/SkyCUA-27B
+              POL_REV=776b59b67a309a631ce18260904ab1b257b3dd58
+              D=/models/skycua-27b-nvfp4
+              S=/models/.staging-skycua-27b-nvfp4
+              MARK=/models/.verified-e1c2687c-776b59b6
+              if [ -f "$MARK" ] && [ -f "$D/backbone/config.json" ] && [ -f "$D/policy/model.safetensors" ]; then
+                echo "already verified: $MARK"
+                ls -la "$D/backbone" "$D/policy"
+                exit 0
+              fi
+              python3 -m pip install --no-cache-dir --disable-pip-version-check "huggingface_hub[cli]==0.35.3"
+              rm -rf "$S"
+              mkdir -p "$S/backbone" "$S/policy"
+              HF_XET_HIGH_PERFORMANCE=1 hf download "$BB_REPO" --revision "$BB_REV" --local-dir "$S/backbone"
+              HF_XET_HIGH_PERFORMANCE=1 hf download "$POL_REPO" --revision "$POL_REV" \
+                policy/config.json policy/model.safetensors --local-dir "$S"
+              python3 - "$S" <<'PY'
+              import hashlib
+              from pathlib import Path
+              import sys
+
+              root = Path(sys.argv[1])
+              expected = {
+                  "backbone/model-00001-of-00002.safetensors": (19977728084, "0d748e71b77483ea270edc7852b0313aab7ed340fcd1d02b274ffd63b7878c01"),
+                  "backbone/model-00002-of-00002.safetensors": (3861367388, "bd8ad6c896bdefef83d4281a364280ccd0ca63abbcbb161f968348b182bf5f23"),
+                  "backbone/model_mtp.safetensors": (849400392, "1d8268aa85ace093a561e3e7b63b9d390dac1cd55a90cd55b5ec509c3c9da9fe"),
+                  "backbone/tokenizer.json": (12809320, "0997f410c57a1f4e53b09e4be8f4a172d90edd9564368fb0847030937229b9f3"),
+                  "backbone/preprocessor_config.json": (390, "27225450ac9c6529872ee1924fcb0962ff5634834f817040f444118116f4e516"),
+                  "backbone/chat_template.jinja": (9004, "af16f654968d47d09a6c604e00370b12dbc21f76456f59c9e98b82e84d9f6375"),
+                  "backbone/tokenizer_config.json": (9984, "207c03c41a06a9c3b0cc527d8a56115159c1eac6b59a4ffae85b646e773d074e"),
+                  "policy/model.safetensors": (1403335188, "91da7b6bc2256f658dbbe401a0e23a2b02bc5a66292cf597c9cc928dfaf205d4"),
+              }
+              errors = []
+              for rel, (exp_sz, exp_sha) in expected.items():
+                  p = root / rel
+                  if not p.is_file():
+                      errors.append(f"missing {rel}")
+                      continue
+                  sz = p.stat().st_size
+                  if sz != exp_sz:
+                      errors.append(f"size {rel}: {sz} != {exp_sz}")
+                      continue
+                  h = hashlib.sha256()
+                  with p.open("rb") as f:
+                      for chunk in iter(lambda: f.read(8 * 1024 * 1024), b""):
+                          h.update(chunk)
+                  if h.hexdigest() != exp_sha:
+                      errors.append(f"sha256 {rel}: {h.hexdigest()} != {exp_sha}")
+                  else:
+                      print(f"OK {rel} ({sz} bytes)")
+              if errors:
+                  print("\n".join(errors), file=sys.stderr)
+                  raise SystemExit(1)
+              print(f"verified {len(expected)} pinned files OK")
+              PY
+              ln -sf model.safetensors "$S/policy/delta.safetensors"
+              rm -rf "$S/backbone/.cache" "$S/.cache" "$D"
+              mv "$S" "$D"
+              touch "$MARK"
+              ls -la "$D/backbone" "$D/policy"
+              df -h /models
+          env:
+            - { name: HF_HUB_DISABLE_TELEMETRY, value: "1" }
+            - { name: HF_HUB_ENABLE_HF_TRANSFER, value: "0" }
+            - { name: HF_XET_HIGH_PERFORMANCE, value: "1" }
+            - { name: HF_HOME, value: /tmp/hf }
+            - name: HF_TOKEN
+              valueFrom: { secretKeyRef: { name: hf-token, key: HF_TOKEN } }
+          resources:
+            requests: { cpu: "500m", memory: 1Gi }
+            limits: { cpu: "2", memory: 4Gi }
+          volumeMounts:
+            - { name: models, mountPath: /models }
+      volumes:
+        - name: models
+          persistentVolumeClaim: { claimName: skycua-27b-nvfp4-models }

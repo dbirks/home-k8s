@@ -444,14 +444,15 @@ data:
       # Caesura 0.6B v1.3 TTS, laptop RTX 5090 beside Valen (apps/caesura-tts.yaml), 2026-12-26, #199. POST /v1/audio/speech
       # (wav | pcm; stream=true + pcm -> raw PCM16 24 kHz), 23 built-in voices (en default owen), extra fields lang, emotion,
       # level, strength, text_strength, seed. ONE generation at a time (others wait up to 120 s, then 503): concurrency 1.
-      - name: caesura-tts
-        url: http://caesura-tts.default.svc.cluster.local:8000
-        protocols: [openai]
-        concurrency: 1
-        models:
-          - alias: caesura-0-6b   # aliases allow no dots; the server answers to caesura-0.6b
-            model: caesura-0.6b
-            types: [speech]
+      # PARKED 2027-01-01 (#205): RTX 5090 lent to SkyCUA-27B NVFP4. Rollback = uncomment + caesura-tts replicas 1.
+      # - name: caesura-tts
+      #   url: http://caesura-tts.default.svc.cluster.local:8000
+      #   protocols: [openai]
+      #   concurrency: 1
+      #   models:
+      #     - alias: caesura-0-6b   # aliases allow no dots; the server answers to caesura-0.6b
+      #       model: caesura-0.6b
+      #       types: [speech]
       # PARKED 2026-12-26 (#199): Spero-1 replaced on the 5090 by Caesura. Rollback = uncomment + spero-tts replicas 1.
       # - name: spero-tts
       #   url: http://spero-tts.default.svc.cluster.local:8000
@@ -475,15 +476,16 @@ data:
       # (apps/valen-decision.yaml), 2026-12-23, #196 for hello-computer. POST /v1/systemone only: noul / choice / bbox
       # with base64 images (top-level "images" or state.messages image_url; the hosted API's "assets" form is rejected).
       # bbox is normalized [x1,y1,x2,y2]. Measured: 1280x800 screenshot + 3 questions = 1,138 tokens, ~0.12 s. 2 seqs.
-      - name: valen-decision
-        url: http://valen-decision.default.svc.cluster.local:8000
-        protocols: [openai]
-        concurrency: 2         # = --max-num-seqs 2
-        models:
-          - alias: valen-decision-1-5-9b
-            model: valen
-            types: [decision]
-            inputs: [text, image]
+      # PARKED 2027-01-01 (#205): RTX 5090 lent to SkyCUA-27B NVFP4. Rollback = uncomment + valen-decision replicas 1.
+      # - name: valen-decision
+      #   url: http://valen-decision.default.svc.cluster.local:8000
+      #   protocols: [openai]
+      #   concurrency: 2         # = --max-num-seqs 2
+      #   models:
+      #     - alias: valen-decision-1-5-9b
+      #       model: valen
+      #       types: [decision]
+      #       inputs: [text, image]
       # PARKED 2026-12-23 (issue 196): card 0 freed for Valen-Decision / Glimmer.
       # - name: nemotron-decision
       #   url: http://nemotron-decision.default.svc.cluster.local:8000
