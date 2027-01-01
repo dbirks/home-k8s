@@ -11,7 +11,7 @@ on:
         default: "41490cd327296e3fdfae4b166487cea679f2cfa6"
         required: true
       tag:
-        description: "Image tag to push (ghcr.io/dbirks/skycua-serve:<tag>)"
+        description: "Image tag to push (ghcr.io/dbirks/skycua:<tag>)"
         default: "cuda130-nvfp4-v1"
         required: true
 
@@ -38,14 +38,17 @@ jobs:
       - name: Build
         run: |
           docker build \
+            --provenance=false \
+            --sbom=false \
             --build-arg SKYCUA_REV=${{ inputs.skycua_rev }} \
             --label org.opencontainers.image.source=https://github.com/${{ github.repository }} \
-            -t ghcr.io/dbirks/skycua-serve:${{ inputs.tag }} \
+            -t ghcr.io/dbirks/skycua:${{ inputs.tag }} \
             build/skycua-serve
+          docker image ls ghcr.io/dbirks/skycua:${{ inputs.tag }}
 
       - name: Smoke check imports and quantized proxy + PEFT LoRA
         run: |
-          docker run --rm ghcr.io/dbirks/skycua-serve:${{ inputs.tag }} /opt/skycua/bin/python -c '
+          docker run --rm ghcr.io/dbirks/skycua:${{ inputs.tag }} /opt/skycua/bin/python -c '
           import torch, vllm, transformers, peft, fla
           from peft import LoraConfig, get_peft_model
           import skycua.serving.launch
@@ -86,5 +89,5 @@ jobs:
 
       - name: Push to GHCR
         run: |
-          docker push ghcr.io/dbirks/skycua-serve:${{ inputs.tag }}
-          docker inspect --format '{{index .RepoDigests 0}}' ghcr.io/dbirks/skycua-serve:${{ inputs.tag }}
+          docker push ghcr.io/dbirks/skycua:${{ inputs.tag }}
+          docker inspect --format '{{index .RepoDigests 0}}' ghcr.io/dbirks/skycua:${{ inputs.tag }}
