@@ -101,13 +101,16 @@ spec:
             - { name: TORCHINDUCTOR_CACHE_DIR, value: "/cache/torch" }
             - { name: VLLM_CACHE_ROOT, value: "/cache/vllm" }
             - { name: FLASHINFER_WORKSPACE_BASE, value: "/cache/flashinfer" }
+            - { name: MAX_JOBS, value: "2" }
+            - { name: FLASHINFER_NVCC_THREADS, value: "1" }
+            - { name: TORCHINDUCTOR_COMPILE_THREADS, value: "2" }
           ports:
             - { name: http, containerPort: 8000 }
           startupProbe:
             httpGet: { path: /readyz, port: http }
             periodSeconds: 5
             timeoutSeconds: 5
-            failureThreshold: 120
+            failureThreshold: 240
           readinessProbe:
             httpGet: { path: /readyz, port: http }
             periodSeconds: 10
@@ -119,7 +122,7 @@ spec:
             failureThreshold: 6
           resources:
             requests: { cpu: "2", memory: 4Gi }
-            limits: { nvidia.com/gpu: "1", nvidia.com/gpumem: "32500", cpu: "8", memory: 22Gi }
+            limits: { nvidia.com/gpu: "1", nvidia.com/gpumem: "32500", cpu: "8", memory: 27Gi }
           volumeMounts:
             - { name: models, mountPath: /models, readOnly: true }
             - { name: cache, mountPath: /cache }
