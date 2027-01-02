@@ -14,7 +14,7 @@
 # GPU: Whole laptop RTX 5090 (32,607 MiB). Valen-Decision and Caesura-TTS are parked at replicas 0.
 #      HAMi ledger = 32500 MiB with CUDA_DISABLE_CONTROL=true (no gpucores).
 #
-# Endpoints (ClusterIP svc/skycua:8000):
+# Endpoints (ClusterIP svc/skycua:8000 & tailnet https://skycua.beluga-wyvern.ts.net):
 #   GET  /healthz, /readyz, /v1/cua/info
 #   POST /v1/cua/act  (SkyCUA V1 wire format — not OpenAI /v1/chat/completions)
 #
@@ -150,3 +150,28 @@ spec:
   selector: { app.kubernetes.io/name: skycua }
   ports:
     - { name: http, port: 8000, targetPort: http }
+---
+# Tailscale Ingress — reachable only over the tailnet as
+# https://skycua.beluga-wyvern.ts.net (auto-renewing Let's Encrypt cert, never public).
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: skycua-ts
+  namespace: default
+  labels: { app.kubernetes.io/name: skycua }
+spec:
+  ingressClassName: tailscale
+  tls:
+    - hosts:
+        - skycua
+  rules:
+    - host: skycua
+      http:
+        paths:
+          - path: /
+            pathType: Prefix
+            backend:
+              service:
+                name: skycua
+                port:
+                  number: 8000
