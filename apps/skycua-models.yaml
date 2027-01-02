@@ -29,7 +29,7 @@ spec:
 apiVersion: batch/v1
 kind: Job
 metadata:
-  name: skycua-27b-nvfp4-inferact-download
+  name: skycua-27b-nvfp4-inferact-dl2
   namespace: default
 spec:
   ttlSecondsAfterFinished: 86400
@@ -60,8 +60,8 @@ spec:
                 exit 0
               fi
               python3 -m pip install --no-cache-dir --disable-pip-version-check "huggingface_hub[cli]==0.35.3"
-              # Free space from any previous backbone swap while preserving already-downloaded policy/ if present.
-              rm -rf "$S" /models/.staging-skycua-27b-nvfp4 /models/.verified-e1c2687c-776b59b6
+              # Free space from any previous backbone swap while preserving staging cache for resume + policy/.
+              rm -rf /models/.staging-skycua-27b-nvfp4 /models/.verified-e1c2687c-776b59b6
               mkdir -p "$S/backbone" "$S/policy"
               if [ -f "$D/policy/model.safetensors" ] && [ -f "$D/policy/config.json" ]; then
                 cp -a "$D/policy/config.json" "$D/policy/model.safetensors" "$S/policy/"
@@ -82,7 +82,7 @@ spec:
                   "backbone/model-00001-of-00006.safetensors": (4013662656, "4b71c5d9d5027c88d1df9f53b93ad77b8d5e428d5d6f75ae42063704d94930b9"),
                   "backbone/model-00002-of-00006.safetensors": (4104675536, "d0ceb042ef003ec63e00203823eb70d4815c9fc0430ba04a5442b6b8bde19093"),
                   "backbone/model-00003-of-00006.safetensors": (4028901296, "b633a26c1d3b97bf061585363b99d4c01650b4e3f6d0cbb18e7c7e03ca2de1e4"),
-                  "backbone/model-00004-of-00006.safetensors": (4003421984, "485ea312626e2d1f3a820d9f7545809cef1e2e77414e9377a61d32dacd370bd0"),
+                  "backbone/model-00004-of-00006.safetensors": (4003421984, "485ea312626e2d1f3a820d9f7545809cef1e2e77414e3977a61d32dacd370bd0"),
                   "backbone/model-00005-of-00006.safetensors": (4000515080, "2aa61bab1ed252fe3cdb479286b5b7add7e8ad567501add5f6eeef3987b03d31"),
                   "backbone/model-00006-of-00006.safetensors": (5380672368, "8214cd21a46832380c06be552c42d9514c6cc9f27d98e09e2a09e36a8bd6e6ce"),
                   "backbone/nvfp4_experts_mtp.safetensors": (849400392, "c2b7cb6987e40f13b1ab6e552958afe47a759f86cac0c3c4a1c29f606dc080ef"),
