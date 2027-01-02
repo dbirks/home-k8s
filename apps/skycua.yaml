@@ -2,8 +2,8 @@
 # SkyCUA-27B (NVFP4 hybrid) on the laptop RTX 5090 (talos-8me-tcy), issue #205.
 #
 # Model:
-#   backbone/: RedHatAI/Qwen3.8-27B-NVFP4 @ e1c2687c627d831da064fc52c589cd5e175bf59a
-#              (visual/lm_head/embed/GDN-norms BF16/FP32, attn+last-8-MLPs FP8, layers 0-55 MLPs NVFP4, ~22.2 GiB)
+#   backbone/: Inferact/Qwen3.8-27B-NVFP4 @ 6128240ebaf4eaa7bad2b3d1c72c37d677c5f462
+#              (ModelOpt NVFP4 without AWQ layernorm folding; visual/lm_head/embed/GDN in_proj BF16, ~23.8 GiB)
 #   policy/:   Accio-Lab/SkyCUA-27B @ 776b59b67a309a631ce18260904ab1b257b3dd58
 #              (FP32 spatial head + 8 latent slots + toggleable PEFT LoRA, ~1.30 GiB)
 #   PVC:       skycua-27b-nvfp4-models (apps/skycua-models.yaml)
@@ -62,7 +62,7 @@ spec:
       initContainers:
         - name: wait-models
           image: docker.io/library/python:3.12-slim@sha256:d348349087e79cfc52b4a3eda389c62ff9cee8f71f01cafb9e0f4e3e7eb70c14
-          command: ["sh", "-c", "until [ -f /models/.verified-e1c2687c-776b59b6 ]; do echo waiting for SkyCUA-27B NVFP4 weights; sleep 15; done"]
+          command: ["sh", "-c", "until [ -f /models/.verified-6128240e-776b59b6 ]; do echo waiting for SkyCUA-27B Inferact NVFP4 weights; sleep 15; done"]
           resources:
             requests: { cpu: 10m, memory: 16Mi }
             limits: { memory: 64Mi }
@@ -84,14 +84,14 @@ spec:
             - --port
             - "8000"
             - --max-model-len
-            - "32768"
+            - "16384"
           env:
             - { name: NVIDIA_VISIBLE_DEVICES, value: "all" }
             - { name: CUDA_DISABLE_CONTROL, value: "true" }
             - { name: PYTORCH_CUDA_ALLOC_CONF, value: "expandable_segments:True" }
             - { name: SKYCUA_ALLOW_QUANTIZED_BACKBONE, value: "1" }
             - { name: SKYCUA_KV_CACHE_DTYPE, value: "fp8" }
-            - { name: SKYCUA_KV_CACHE_BYTES, value: "2147483648" }
+            - { name: SKYCUA_KV_CACHE_BYTES, value: "1342177280" }
             - { name: VLLM_LOGGING_LEVEL, value: "INFO" }
             - { name: HF_HUB_OFFLINE, value: "1" }
             - { name: TRANSFORMERS_OFFLINE, value: "1" }

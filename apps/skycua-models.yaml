@@ -1,15 +1,18 @@
 # ============================================================================
 # SkyCUA-27B hybrid NVFP4 weights on the laptop RTX 5090 (talos-8me-tcy), issue #205.
-# Backbone: RedHatAI/Qwen3.8-27B-NVFP4 @ e1c2687c627d831da064fc52c589cd5e175bf59a
-#   - compressed-tensors: visual BF16, lm_head BF16, embed_tokens BF16, GDN in_proj_a/b + norms unquantized,
-#     self_attn + linear_attn.(in_proj_qkv,in_proj_z,out_proj) + layers 56-63 MLPs in FP8, layers 0-55 MLPs NVFP4.
-#   - Byte-for-byte SHA-256 match with Accio-Lab/SkyCUA-27B/backbone on tokenizer.json, tokenizer_config.json,
-#     chat_template.jinja, and preprocessor_config.json.
-# Policy: Accio-Lab/SkyCUA-27B @ 776b59b67a309a631ce18260904ab1b257b3dd58 (policy/ only: config.json + 1.40 GB FP32 weights).
+# Backbone: Inferact/Qwen3.8-27B-NVFP4 @ 6128240ebaf4eaa7bad2b3d1c72c37d677c5f462
+#   - ModelOpt NVFP4 WITHOUT AWQ/SmoothQuant folding into layernorms (critical: AWQ-folded
+#     checkpoints like RedHatAI/Qwen3.8-27B-NVFP4 rescale input_layernorm by ~20x, blowing up
+#     SkyCUA's frozen BF16-trained PEFT LoRA deltas and collapsing fast-path Click Grid to 25%).
+#   - Precision contract: model.visual.* BF16, lm_head BF16, embed_tokens BF16, all 48 GDN
+#     in_proj_qkv/z/a/b + conv1d + norms BF16/FP32; only mlp/self_attn/linear_attn.out_proj NVFP4.
+#   - chat_template.jinja + tokenizer_config.json overlaid from Accio-Lab/SkyCUA-27B/backbone/
+#     so all 4 format-signature files match SkyCUA byte-for-byte.
+# Policy: Accio-Lab/SkyCUA-27B @ 776b59b67a309a631ce18260904ab1b257b3dd58 (policy/ only, 1.40 GB FP32).
 # Layout:
 #   /models/skycua-27b-nvfp4/backbone/
 #   /models/skycua-27b-nvfp4/policy/  (with delta.safetensors -> model.safetensors symlink)
-#   /models/.verified-e1c2687c-776b59b6
+#   /models/.verified-6128240e-776b59b6
 # ============================================================================
 apiVersion: v1
 kind: PersistentVolumeClaim
@@ -26,7 +29,7 @@ spec:
 apiVersion: batch/v1
 kind: Job
 metadata:
-  name: skycua-27b-nvfp4-download
+  name: skycua-27b-nvfp4-inferact-download
   namespace: default
 spec:
   ttlSecondsAfterFinished: 86400
@@ -44,23 +47,30 @@ spec:
           args:
             - |
               set -euo pipefail
-              BB_REPO=RedHatAI/Qwen3.8-27B-NVFP4
-              BB_REV=e1c2687c627d831da064fc52c589cd5e175bf59a
+              BB_REPO=Inferact/Qwen3.8-27B-NVFP4
+              BB_REV=6128240ebaf4eaa7bad2b3d1c72c37d677c5f462
               POL_REPO=Accio-Lab/SkyCUA-27B
               POL_REV=776b59b67a309a631ce18260904ab1b257b3dd58
               D=/models/skycua-27b-nvfp4
-              S=/models/.staging-skycua-27b-nvfp4
-              MARK=/models/.verified-e1c2687c-776b59b6
+              S=/models/.staging-skycua-27b-nvfp4-inferact
+              MARK=/models/.verified-6128240e-776b59b6
               if [ -f "$MARK" ] && [ -f "$D/backbone/config.json" ] && [ -f "$D/policy/model.safetensors" ]; then
                 echo "already verified: $MARK"
                 ls -la "$D/backbone" "$D/policy"
                 exit 0
               fi
               python3 -m pip install --no-cache-dir --disable-pip-version-check "huggingface_hub[cli]==0.35.3"
-              rm -rf "$S"
+              # Free space from any previous backbone swap while preserving already-downloaded policy/ if present.
+              rm -rf "$S" /models/.staging-skycua-27b-nvfp4 /models/.verified-e1c2687c-776b59b6
               mkdir -p "$S/backbone" "$S/policy"
+              if [ -f "$D/policy/model.safetensors" ] && [ -f "$D/policy/config.json" ]; then
+                cp -a "$D/policy/config.json" "$D/policy/model.safetensors" "$S/policy/"
+              fi
+              rm -rf "$D/backbone"
               HF_XET_HIGH_PERFORMANCE=1 hf download "$BB_REPO" --revision "$BB_REV" --local-dir "$S/backbone"
+              # Overlay SkyCUA's exact chat_template.jinja + tokenizer_config.json + policy/ (if not already copied).
               HF_XET_HIGH_PERFORMANCE=1 hf download "$POL_REPO" --revision "$POL_REV" \
+                backbone/chat_template.jinja backbone/tokenizer_config.json \
                 policy/config.json policy/model.safetensors --local-dir "$S"
               python3 - "$S" <<'PY'
               import hashlib
@@ -69,9 +79,13 @@ spec:
 
               root = Path(sys.argv[1])
               expected = {
-                  "backbone/model-00001-of-00002.safetensors": (19977728084, "0d748e71b77483ea270edc7852b0313aab7ed340fcd1d02b274ffd63b7878c01"),
-                  "backbone/model-00002-of-00002.safetensors": (3861367388, "bd8ad6c896bdefef83d4281a364280ccd0ca63abbcbb161f968348b182bf5f23"),
-                  "backbone/model_mtp.safetensors": (849400392, "1d8268aa85ace093a561e3e7b63b9d390dac1cd55a90cd55b5ec509c3c9da9fe"),
+                  "backbone/model-00001-of-00006.safetensors": (4013662656, "4b71c5d9d5027c88d1df9f53b93ad77b8d5e428d5d6f75ae42063704d94930b9"),
+                  "backbone/model-00002-of-00006.safetensors": (4104675536, "d0ceb042ef003ec63e00203823eb70d4815c9fc0430ba04a5442b6b8bde19093"),
+                  "backbone/model-00003-of-00006.safetensors": (4028901296, "b633a26c1d3b97bf061585363b99d4c01650b4e3f6d0cbb18e7c7e03ca2de1e4"),
+                  "backbone/model-00004-of-00006.safetensors": (4003421984, "485ea312626e2d1f3a820d9f7545809cef1e2e77414e9377a61d32dacd370bd0"),
+                  "backbone/model-00005-of-00006.safetensors": (4000515080, "2aa61bab1ed252fe3cdb479286b5b7add7e8ad567501add5f6eeef3987b03d31"),
+                  "backbone/model-00006-of-00006.safetensors": (5380672368, "8214cd21a46832380c06be552c42d9514c6cc9f27d98e09e2a09e36a8bd6e6ce"),
+                  "backbone/nvfp4_experts_mtp.safetensors": (849400392, "c2b7cb6987e40f13b1ab6e552958afe47a759f86cac0c3c4a1c29f606dc080ef"),
                   "backbone/tokenizer.json": (12809320, "0997f410c57a1f4e53b09e4be8f4a172d90edd9564368fb0847030937229b9f3"),
                   "backbone/preprocessor_config.json": (390, "27225450ac9c6529872ee1924fcb0962ff5634834f817040f444118116f4e516"),
                   "backbone/chat_template.jinja": (9004, "af16f654968d47d09a6c604e00370b12dbc21f76456f59c9e98b82e84d9f6375"),

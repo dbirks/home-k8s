@@ -174,7 +174,7 @@ def act(
         "episode_id": uuid4().hex,
         "request_id": uuid4().hex,
         "step": 0,
-        "profile": "",
+        "profile": "default",
         "max_new_tokens": max_new_tokens,
         "observation": {
             "width": width,
@@ -189,9 +189,6 @@ def act(
         "routing": {
             "stall_detected": stall,
             "verify_before_finish": False,
-            "consecutive_fast_steps": 0,
-            "slow_steps_in_ep": 0,
-            "max_slow_steps_per_ep": 0,
         },
         "context": {},
     }
