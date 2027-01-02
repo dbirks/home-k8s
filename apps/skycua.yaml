@@ -91,6 +91,7 @@ spec:
             - { name: PYTORCH_CUDA_ALLOC_CONF, value: "expandable_segments:True" }
             - { name: SKYCUA_ALLOW_QUANTIZED_BACKBONE, value: "1" }
             - { name: SKYCUA_ENFORCE_EAGER, value: "1" }
+            - { name: SKYCUA_VIT_CACHE, value: "16" }
             - { name: SKYCUA_KV_CACHE_DTYPE, value: "fp8" }
             - { name: SKYCUA_KV_CACHE_BYTES, value: "1342177280" }
             - { name: VLLM_LOGGING_LEVEL, value: "INFO" }
