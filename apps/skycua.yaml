@@ -90,8 +90,9 @@ spec:
             - { name: CUDA_DISABLE_CONTROL, value: "true" }
             - { name: PYTORCH_CUDA_ALLOC_CONF, value: "expandable_segments:True" }
             - { name: SKYCUA_ALLOW_QUANTIZED_BACKBONE, value: "1" }
+            - { name: SKYCUA_ENFORCE_EAGER, value: "1" }
             - { name: SKYCUA_KV_CACHE_DTYPE, value: "fp8" }
-            - { name: SKYCUA_KV_CACHE_BYTES, value: "1342177280" }
+            - { name: SKYCUA_KV_CACHE_BYTES, value: "1073741824" }
             - { name: VLLM_LOGGING_LEVEL, value: "INFO" }
             - { name: HF_HUB_OFFLINE, value: "1" }
             - { name: TRANSFORMERS_OFFLINE, value: "1" }
