@@ -93,6 +93,9 @@ kubectl create secret generic sops-age --namespace=flux-system \
   `spero-1`, `/v1/audio/speech`, voices spero-f1/spero-m1, one synthesis at a time). Skill: spero-tts.
   2026-12-26 (#199): Spero PARKED; **Caesura 0.6B v1.3** took its slot (`apps/caesura-tts.yaml`, Collective `caesura-0-6b`,
   23 voices, emotion/level/seed controls, enforced 10 GiB HAMi slice). Skill: caesura-tts.
+  2027-01-01 (#205): Valen + Caesura PARKED; **SkyCUA-27B NVFP4** took the full laptop RTX 5090 (`apps/skycua.yaml`,
+  `svc/skycua:8000` SkyCUA V1 `/v1/cua/act`, `Inferact/Qwen3.8-27B-NVFP4` unsmoothed backbone + FP32 `Accio-Lab/SkyCUA-27B/policy/`,
+  `ghcr.io/dbirks/skycua:cuda130-nvfp4-v1`). Skill: skycua.
 - **Emergency direct doors** (engine without the Collective — LAN `http://10.0.0.204:8001/v1`, tailnet
   `https://pennyroyal.beluga-wyvern.ts.net/v1`, served model id `pennyroyal`, no auth):
   `apps/pennyroyal-emergency-access.yaml`; pi providers `home-lan` / `home-tailnet`. pennyroyal-flashnext skill.
